@@ -1,0 +1,23 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { Database } from '../database';
+import { dateRange } from '../analytics/metrics';
+import { trackingConfigured } from '../analytics/tracking.service';
+import { AutomationService } from './automation.service';
+
+@Injectable()
+export class AutomationReports {
+ constructor(readonly db:Database,readonly workflows:AutomationService){}
+ async report(w:string,id:string,q:Record<string,string>){await this.workflows.get(w,id);const range=dateRange(q),where={workspaceId:w,workflowId:id,enrolledAt:{gte:range.start,lt:range.end}},enrollment={workspaceId:w,workflowId:id,enrolledAt:{gte:range.start,lt:range.end}},recipientWhere={workspaceId:w,job:{automationExecution:{enrollment}}};
+ const [groups,outcomes,branches,queued,accepted,captured,eventCounts,capable,setting,duration,trend,pending]=await Promise.all([
+ this.db.automationEnrollment.groupBy({where,by:['status'],_count:true}),this.db.automationExecution.groupBy({where:{workspaceId:w,enrollment},by:['status'],_count:true}),this.db.automationExecution.groupBy({where:{workspaceId:w,enrollment,nodeType:{in:['split','condition']},status:'SUCCEEDED'},by:['nodeId','branch'],_count:true}),this.db.campaignRecipient.count({where:recipientWhere}),this.db.campaignRecipient.count({where:{...recipientWhere,acceptedAt:{not:null}}}),this.db.campaignRecipient.count({where:{...recipientWhere,state:'CAPTURED'}}),
+ Promise.all((['DELIVERED','HARD_BOUNCE','SOFT_BOUNCE','UNSUBSCRIBED','OPENED','CLICKED','COMPLAINT'] as const).map(eventType=>this.db.analyticsEvent.count({where:{workspaceId:w,eventType,recipient:{job:{automationExecution:{enrollment}}}}}))),
+ this.db.campaignSendJob.findFirst({where:{workspaceId:w,automationExecution:{enrollment},mode:'SMTP',relay:{webhookProvider:{in:['signed','sendgrid']}}},select:{id:true}}),this.db.analyticsSetting.findUnique({where:{workspaceId:w}}),
+ this.db.$queryRaw<{seconds:number|null}[]>(Prisma.sql`SELECT AVG(EXTRACT(EPOCH FROM ("completedAt"-"enrolledAt")))::float AS seconds FROM "AutomationEnrollment" WHERE "workspaceId"=${w} AND "workflowId"=${id} AND status='COMPLETED' AND "enrolledAt">=${range.start} AND "enrolledAt"<${range.end}`),
+ this.db.$queryRaw<{date:string;enrolled:number;completed:number}[]>(Prisma.sql`SELECT to_char("enrolledAt" AT TIME ZONE ${range.timezone},'YYYY-MM-DD') AS date,COUNT(*)::int AS enrolled,COUNT(*) FILTER(WHERE status='COMPLETED')::int AS completed FROM "AutomationEnrollment" WHERE "workspaceId"=${w} AND "workflowId"=${id} AND "enrolledAt">=${range.start} AND "enrolledAt"<${range.end} GROUP BY date ORDER BY date`),this.db.analyticsOutbox.count({where:{workspaceId:w}})
+ ]);
+ const [confirmed,hardBounce,softBounce,unsubscribed,opened,clicked,complaints]=eventCounts;
+ const states=Object.fromEntries(groups.map(g=>[g.status,g._count])),total=groups.reduce((n,g)=>n+g._count,0),metrics={emailsQueued:queued,acceptedByProvider:accepted,localCaptures:captured,confirmedDeliveries:capable||confirmed?confirmed:null,hardBounces:hardBounce||capable?hardBounce:null,softBounces:softBounce||capable?softBounce:null,unsubscribes:unsubscribed,observedOpens:opened||trackingConfigured()&&setting?.openTracking&&setting.privacyAcknowledged?opened:null,observedClicks:clicked||trackingConfigured()&&setting?.clickTracking&&setting.privacyAcknowledged?clicked:null,confirmedComplaints:capable||complaints?complaints:null};
+ return {range:{from:range.start,toExclusive:range.end,timezone:range.timezone},totalEnrollments:total,activeEnrollments:(states.ACTIVE||0)+(states.WAITING||0),completed:states.COMPLETED||0,exited:states.EXITED||0,failed:states.FAILED||0,cancelled:states.CANCELLED||0,completionRate:total?(states.COMPLETED||0)/total:null,averageCompletionSeconds:duration[0]?.seconds??null,states,stepOutcomes:Object.fromEntries(outcomes.map(o=>[o.status,o._count])),branches:branches.map(b=>({nodeId:b.nodeId,branch:b.branch,executions:b._count})),trend,metrics,pendingAnalyticsChanges:pending,asOf:new Date(),definitions:{basis:'Enrollment cohort selected by enrolled date, with all known outcomes. Each email action has one durable recipient; retries are not additional recipients.',acceptedByProvider:'Successful SMTP or Gmail API acceptance; this does not confirm recipient delivery.',confirmedDeliveries:'Authenticated supported provider delivery evidence only; unavailable without source coverage.',engagement:'Observed requests with authorized optional tracking. Missing sources are unavailable; requests do not prove human engagement.',completionRate:'Completed enrollments divided by all enrollments in the selected cohort.',averageCompletionSeconds:'Mean elapsed time for completed enrollments only.'}};
+ }
+}

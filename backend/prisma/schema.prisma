@@ -1,0 +1,1446 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  CAMPAIGN_MANAGER
+  EDITOR
+  ANALYST
+}
+
+enum MemberStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  UNPAID
+  INCOMPLETE
+}
+
+enum ContactStatus {
+  SUBSCRIBED
+  UNSUBSCRIBED
+  BOUNCED
+  COMPLAINED
+  PENDING
+}
+
+enum CampaignStatus {
+  DRAFT
+  IN_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+  READY_TO_SEND
+  CANCELLED
+  SENT
+  FAILED
+  PENDING_APPROVAL
+  SCHEDULED
+  SENDING
+  PAUSED
+  COMPLETED
+  CANCELED
+}
+
+enum VerificationStatus {
+  PENDING
+  SYNTAX_INVALID
+  DNS_INVALID
+  SMTP_ACCEPTED
+  SMTP_REJECTED
+  RISKY
+  UNKNOWN
+  VALID
+  INVALID
+  ERROR
+}
+
+enum SendingDomainStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  SUSPENDED
+}
+
+enum UsageType {
+  EMAIL_SEND
+  EMAIL_VERIFICATION
+}
+
+model User {
+  id             String       @id @default(uuid())
+  email          String       @unique
+  displayName    String?
+  passwordHash   String       // prototype auth; verify email before public signup
+  createdAt      DateTime     @default(now())
+  memberships    Membership[]
+  auditEvents    AuditEvent[]
+  verificationJobs VerificationJob[]
+  campaignRevisions CampaignRevision[]
+  campaignApprovalsRequested CampaignApproval[] @relation("RequestedApproval")
+  campaignApprovalsReviewed CampaignApproval[] @relation("ReviewedApproval")
+  campaignSchedules CampaignSchedule[]
+  emailTemplates EmailTemplate[]
+  campaignCaptures CampaignTestCapture[]
+  campaignsCreated Campaign[] @relation("CampaignCreator")
+  campaignsEdited Campaign[] @relation("CampaignEditor")
+  campaignsApproved Campaign[] @relation("CampaignApprover")
+  campaignSendJobs CampaignSendJob[]
+  googleConnections GoogleEmailConnection[]
+  googleOAuthStates GoogleOAuthState[]
+}
+
+model Workspace {
+  experiments Experiment[]
+  id              String              @id @default(uuid())
+  name            String
+  slug            String              @unique
+  createdAt       DateTime            @default(now())
+  members         Membership[]
+  invitations     Invitation[]
+  subscriptions   Subscription[]
+  contacts        Contact[]
+  tags            Tag[]
+  segments        Segment[]
+  importJobs      ContactImportJob[]
+  sendingDomains  SendingDomain[]
+  senderAddresses SenderAddress[]
+  campaigns       Campaign[]
+  campaignSeparationOfDuties Boolean @default(false)
+  sendingSetting WorkspaceSendingSetting?
+  smtpRelays SmtpRelayConnection[]
+  campaignSendJobs CampaignSendJob[]
+  sendingHealthEvents SendingHealthEvent[]
+  emailTemplates EmailTemplate[]
+  verificationJobs VerificationJob[]
+  verificationSetting VerificationSetting?
+  suppressions    Suppression[]
+  usageEvents     UsageEvent[]
+  reservations    UsageReservation[]
+  auditEvents     AuditEvent[]
+  deliveryEvents  DeliveryEvent[]
+  googleConnections GoogleEmailConnection[]
+  googleOAuthStates GoogleOAuthState[]
+  onboarding WorkspaceOnboarding?
+  analyticsSettings AnalyticsSetting?
+  analyticsEvents AnalyticsEvent[]
+  analyticsOutbox AnalyticsOutbox[]
+  analyticsProjections AnalyticsRecipientProjection[]
+  analyticsAggregates CampaignAnalyticsAggregate[]
+  domainHealthSnapshots DomainHealthSnapshot[]
+  deliverabilityAlerts DeliverabilityAlert[]
+  postmasterConnections PostmasterConnection[]
+  postmasterStates PostmasterOAuthState[]
+  reputationSnapshots ReputationSnapshot[]
+  trackingLinks TrackingLink[]
+  automationWorkflows AutomationWorkflow[]
+  automationVersions AutomationWorkflowVersion[]
+  automationEvents AutomationEvent[]
+  automationEnrollments AutomationEnrollment[]
+  automationExecutions AutomationExecution[]
+  automationLogs AutomationActionLog[]
+}
+
+model Membership {
+  id          String       @id @default(uuid())
+  workspaceId String
+  userId      String
+  role        WorkspaceRole
+  status      MemberStatus @default(ACTIVE)
+  joinedAt    DateTime     @default(now())
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([workspaceId, userId])
+  @@index([userId, status])
+}
+
+model Invitation {
+  id          String        @id @default(uuid())
+  workspaceId String
+  email       String
+  role        WorkspaceRole
+  tokenHash   String        @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime      @default(now())
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, email])
+}
+
+model Plan {
+  id                   String         @id @default(uuid())
+  code                 String         @unique
+  name                 String
+  contactLimit         Int
+  sendLimitMonthly     Int
+  verifyLimitMonthly   Int
+  contributorLimit     Int
+  domainLimit          Int
+  segmentLimit         Int? // null means unlimited
+  paymentPriceId       String?        @unique
+  subscriptions        Subscription[]
+}
+
+model Subscription {
+  id                     String             @id @default(uuid())
+  workspaceId            String
+  planId                 String
+  status                 SubscriptionStatus @default(INCOMPLETE)
+  billingCustomerId      String?            @unique
+  billingSubscriptionId  String?            @unique
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean            @default(false)
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  workspace              Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  plan                   Plan               @relation(fields: [planId], references: [id])
+  @@index([workspaceId, status])
+}
+
+model Contact {
+  suppressed Boolean @default(false)
+  @@index([workspaceId,suppressed,status],map:"Contact_workspace_suppression_idx")
+  @@index([workspaceId,updatedAt,id],map:"Contact_workspace_updated_idx")
+  id           String         @id @default(uuid())
+  workspaceId  String
+  email        String
+  normalizedEmail String
+  firstName    String?
+  lastName     String?
+  phone        String?
+  company      String?
+  country      String?
+  source       String?
+  customFields Json           @default("{}")
+  status       ContactStatus  @default(PENDING)
+  consentAt    DateTime?
+  consentSource String?
+  verificationStatus VerificationStatus @default(PENDING)
+  verifiedAt   DateTime?
+  verificationEvidence Json?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  segmentMembers SegmentMember[]
+  deliveryEvents DeliveryEvent[]
+  tags         ContactTag[]
+  consentEvents ConsentEvent[]
+  verificationRecords EmailRecord[]
+  campaignRecipients CampaignRecipient[]
+  automationEnrollments AutomationEnrollment[]
+  @@unique([workspaceId, normalizedEmail])
+  @@unique([id, workspaceId])
+  @@index([workspaceId, status])
+  @@index([workspaceId, createdAt, id])
+  @@index([workspaceId, verificationStatus, verifiedAt])
+}
+
+model Segment {
+  id           String          @id @default(uuid())
+  workspaceId  String
+  name         String
+  description  String?
+  filterJson   Json? // validated server-side against allowlisted contact fields
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @default(now()) @updatedAt
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members      SegmentMember[]
+  campaigns    Campaign[]
+  @@unique([workspaceId, name])
+  @@unique([id, workspaceId])
+}
+
+model Tag {
+  id           String        @id @default(uuid())
+  workspaceId  String
+  name         String
+  normalizedName String
+  color        String        @default("#64748B")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contacts     ContactTag[]
+  @@unique([workspaceId, normalizedName])
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt])
+}
+
+model ContactTag {
+  workspaceId String
+  contactId   String
+  tagId       String
+  contact     Contact @relation(fields: [contactId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  tag         Tag     @relation(fields: [tagId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  @@id([contactId, tagId])
+  @@index([workspaceId, tagId])
+}
+
+model SegmentMember {
+  workspaceId  String
+  segmentId    String
+  contactId    String
+  segment      Segment @relation(fields: [segmentId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  contact      Contact @relation(fields: [contactId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  @@id([segmentId, contactId])
+  @@index([workspaceId, contactId])
+}
+
+model SendingDomain {
+  id           String              @id @default(uuid())
+  workspaceId  String
+  domain       String              @unique // one owner across platform
+  status       SendingDomainStatus @default(PENDING)
+  challengeHash String?
+  dnsVerifiedAt DateTime?
+  spfStatus    String?
+  dkimStatus   String?
+  dmarcStatus  String?
+  ownershipToken String?
+  dkimSelector String @default("default")
+  dnsEvidence Json?
+  lastCheckedAt DateTime?
+  disabledAt DateTime?
+  updatedAt DateTime @default(now()) @updatedAt
+  createdAt    DateTime            @default(now())
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  senderAddresses SenderAddress[]
+  healthSnapshots DomainHealthSnapshot[]
+  postmasterConnection PostmasterConnection?
+  reputationSnapshots ReputationSnapshot[]
+  @@unique([id, workspaceId])
+  @@index([workspaceId, status])
+}
+
+model SenderAddress {
+  id              String         @id @default(uuid())
+  workspaceId     String
+  sendingDomainId String?
+  email           String
+  verifiedAt      DateTime?
+  displayName String @default("")
+  replyTo String @default("")
+  postalAddress String @default("")
+  verificationStatus String @default("PENDING")
+  confirmationHash String?
+  confirmationExpiresAt DateTime?
+  confirmedRelayVersion Int?
+  relayId String?
+  version Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  disabledAt DateTime?
+  workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sendingDomain   SendingDomain?  @relation(fields: [sendingDomainId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  campaigns       Campaign[]
+  relay SmtpRelayConnection? @relation(fields:[relayId,workspaceId],references:[id,workspaceId])
+  sendJobs CampaignSendJob[]
+  @@unique([workspaceId, email])
+  @@unique([id, workspaceId])
+}
+
+model Campaign {
+  experiments Experiment[]
+  id             String         @id @default(uuid())
+  workspaceId    String
+  name           String
+  subject        String
+  htmlBody       String         @default("")
+  status         CampaignStatus @default(DRAFT)
+  senderAddressId String?
+  segmentId      String?
+  scheduledAt    DateTime?
+  preheader      String @default("")
+  senderName     String @default("")
+  replyTo        String @default("")
+  verificationFilter String @default("")
+  version        Int @default(1)
+  templateId     String?
+  systemTemplateKey String?
+  approvedAt     DateTime?
+  approvedBy     String?
+  createdBy      String?
+  updatedBy      String?
+  deletedAt      DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  workspace      Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  senderAddress  SenderAddress? @relation(fields: [senderAddressId, workspaceId], references: [id, workspaceId])
+  segment        Segment?       @relation(fields: [segmentId, workspaceId], references: [id, workspaceId])
+  deliveryEvents DeliveryEvent[]
+  template EmailTemplate? @relation(fields:[templateId, workspaceId],references:[id,workspaceId])
+  content CampaignContent?
+  revisions CampaignRevision[]
+  approvals CampaignApproval[]
+  schedules CampaignSchedule[]
+  captures CampaignTestCapture[]
+  sendJobs CampaignSendJob[]
+  analyticsEvents AnalyticsEvent[]
+  analyticsProjections AnalyticsRecipientProjection[]
+  creator User? @relation("CampaignCreator",fields:[createdBy],references:[id],onDelete:SetNull)
+  editor User? @relation("CampaignEditor",fields:[updatedBy],references:[id],onDelete:SetNull)
+  approver User? @relation("CampaignApprover",fields:[approvedBy],references:[id],onDelete:SetNull)
+  @@unique([id, workspaceId])
+  @@index([workspaceId, status])
+  @@index([workspaceId, deletedAt, updatedAt, id])
+}
+
+model CampaignContent {
+  campaignId String @id
+  workspaceId String
+  document Json
+  html String
+  plainText String
+  version Int
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  @@unique([campaignId,workspaceId])
+}
+
+model EmailTemplate {
+  id String @id @default(uuid())
+  workspaceId String
+  name String
+  description String @default("")
+  category String
+  document Json
+  html String
+  plainText String
+  thumbnail String?
+  createdBy String
+  version Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  creator User @relation(fields:[createdBy],references:[id])
+  campaigns Campaign[]
+  @@unique([id,workspaceId])
+  @@index([workspaceId,deletedAt,category,updatedAt])
+}
+
+model CampaignRevision {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  version Int
+  snapshot Json
+  actorUserId String
+  createdAt DateTime @default(now())
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  actor User @relation(fields:[actorUserId],references:[id])
+  approvals CampaignApproval[]
+  schedules CampaignSchedule[]
+  captures CampaignTestCapture[]
+  sendJobs CampaignSendJob[]
+  @@unique([campaignId,version])
+  @@unique([id,workspaceId])
+  @@index([workspaceId,campaignId,createdAt])
+}
+
+model CampaignApproval {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  revisionId String
+  requestedBy String
+  reviewedBy String?
+  status String @default("REQUESTED")
+  comments String @default("")
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  revision CampaignRevision @relation(fields:[revisionId,workspaceId],references:[id,workspaceId])
+  requester User @relation("RequestedApproval",fields:[requestedBy],references:[id])
+  reviewer User? @relation("ReviewedApproval",fields:[reviewedBy],references:[id])
+  sendJobs CampaignSendJob[]
+  @@unique([id,workspaceId])
+  @@index([workspaceId,campaignId,createdAt])
+}
+
+model CampaignSchedule {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  revisionId String
+  scheduledAt DateTime
+  timezone String
+  localDateTime String
+  scheduledBy String
+  status String @default("SCHEDULED")
+  snapshot Json
+  createdAt DateTime @default(now())
+  cancelledAt DateTime?
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  revision CampaignRevision @relation(fields:[revisionId,workspaceId],references:[id,workspaceId])
+  actor User @relation(fields:[scheduledBy],references:[id])
+  @@index([workspaceId,campaignId,status])
+  @@index([status,scheduledAt])
+}
+
+model CampaignTestCapture {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  revisionId String
+  actorUserId String
+  recipient String
+  subject String
+  html String
+  plainText String
+  validation Json
+  createdAt DateTime @default(now())
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  revision CampaignRevision @relation(fields:[revisionId,workspaceId],references:[id,workspaceId])
+  actor User @relation(fields:[actorUserId],references:[id])
+  @@index([workspaceId,campaignId,createdAt])
+}
+
+model DeliveryEvent {
+  id             String    @id @default(uuid())
+  workspaceId    String
+  campaignId     String
+  contactId      String?
+  contactWorkspaceId String?
+  recipientId String?
+  details Json?
+  providerEventId String? @unique
+  eventType      String // accepted, delivered, bounced, complained, etc.
+  occurredAt     DateTime @default(now())
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  campaign       Campaign @relation(fields: [campaignId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  contact        Contact? @relation(fields: [contactId, contactWorkspaceId], references: [id, workspaceId], onDelete: SetNull)
+  recipient CampaignRecipient? @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@index([workspaceId, campaignId, occurredAt])
+}
+
+model GoogleEmailConnection {
+  id String @id @default(uuid())
+  workspaceId String
+  connectedByUserId String
+  relayId String @unique
+  googleSubject String
+  accountKey String
+  email String
+  displayName String
+  hostedDomain String?
+  encryptedTokens String?
+  grantedScopes String[] @default([])
+  tokenExpiresAt DateTime?
+  status String @default("REAUTH_REQUIRED")
+  version Int @default(1)
+  perMinute Int @default(6)
+  perDay Int @default(50)
+  maxCampaignSize Int @default(50)
+  lastConnectedAt DateTime @default(now())
+  lastSuccessfulApiAt DateTime?
+  lastFailureCode String?
+  disconnectedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  connectedBy User @relation(fields:[connectedByUserId],references:[id])
+  relay SmtpRelayConnection @relation(fields:[relayId,workspaceId],references:[id,workspaceId])
+  reservations GoogleSendReservation[]
+  @@unique([workspaceId,googleSubject])
+  @@unique([relayId,workspaceId])
+  @@unique([id,workspaceId])
+  @@index([accountKey,status])
+  @@index([workspaceId,status,createdAt])
+}
+
+model GoogleOAuthState {
+  id String @id @default(uuid())
+  workspaceId String
+  userId String
+  connectionId String?
+  stateHash String @unique
+  browserHash String
+  sessionHash String
+  nonceHash String
+  encryptedVerifier String
+  redirectUri String
+  expiresAt DateTime
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  user User @relation(fields:[userId],references:[id])
+  @@index([workspaceId,userId,expiresAt])
+}
+
+model GoogleAccountControl {
+  accountKey String @id
+  blockedUntil DateTime?
+  reason String?
+  updatedAt DateTime @updatedAt
+}
+
+model GoogleSendReservation {
+  id String @id
+  workspaceId String
+  connectionId String
+  recipientId String
+  accountKey String
+  reservedAt DateTime @default(now())
+  connection GoogleEmailConnection @relation(fields:[connectionId,workspaceId],references:[id,workspaceId])
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@index([accountKey,reservedAt])
+  @@index([workspaceId,reservedAt])
+}
+
+model WorkspaceOnboarding {
+  workspaceId String @id
+  currentStep Int @default(0)
+  completedSteps String[] @default([])
+  skippedSteps String[] @default([])
+  campaignId String?
+  paused Boolean @default(false)
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+}
+
+model WorkspaceSendingSetting {
+  workspaceId String @id
+  smtpEnabled Boolean @default(false)
+  suspended Boolean @default(false)
+  suspensionReason String?
+  perMinute Int @default(30)
+  perDay Int @default(500)
+  maxRecipients Int @default(10000)
+  bouncePercent Int @default(5)
+  bounceMinimum Int @default(20)
+  complaintLimit Int @default(1)
+  authorizedAt DateTime?
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+}
+
+model SmtpRelayConnection {
+  id String @id @default(uuid())
+  workspaceId String
+  label String
+  host String
+  port Int
+  tlsMode String
+  mode String @default("SMTP")
+  credentials String?
+  version Int @default(1)
+  enabled Boolean @default(true)
+  status String @default("UNTESTED")
+  perMinute Int @default(20)
+  perDay Int @default(500)
+  maxConnections Int @default(1)
+  allowedDomains String[] @default([])
+  providerReference String @default("")
+  dkimAttested Boolean @default(false)
+  webhookProvider String @default("signed")
+  webhookPublicKey String?
+  lastTestAt DateTime?
+  lastSuccessAt DateTime?
+  lastFailure String?
+  testedVersion Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  identities SenderAddress[]
+  jobs CampaignSendJob[]
+  tests RelayConnectionTest[]
+  googleConnection GoogleEmailConnection?
+  @@unique([id,workspaceId])
+  @@index([workspaceId,enabled,createdAt])
+}
+
+model RelayConnectionTest {
+  id String @id @default(uuid())
+  workspaceId String
+  relayId String
+  relayVersion Int
+  status String
+  duration Int
+  createdAt DateTime @default(now())
+  relay SmtpRelayConnection @relation(fields:[relayId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  @@index([workspaceId,relayId,createdAt])
+}
+
+model CampaignSendJob {
+  experimentVariantId String? @unique
+  @@unique([experimentVariantId,workspaceId])
+  experimentVariant ExperimentVariant? @relation(fields:[experimentVariantId,workspaceId],references:[id,workspaceId])
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  revisionId String
+  approvalId String
+  senderId String
+  relayId String
+  relayVersion Int
+  actorUserId String
+  mode String
+  state String @default("PREPARING")
+  snapshot Json
+  idempotencyKey String
+  dispatchScope String @default("CAMPAIGN")
+  automationExecutionId String? @unique
+  dueAt DateTime @default(now())
+  preparedAt DateTime?
+  completedAt DateTime?
+  preparationCursor String?
+  leaseToken String?
+  leaseUntil DateTime?
+  total Int @default(0)
+  processed Int @default(0)
+  reason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId])
+  revision CampaignRevision @relation(fields:[revisionId,workspaceId],references:[id,workspaceId])
+  approval CampaignApproval @relation(fields:[approvalId,workspaceId],references:[id,workspaceId])
+  sender SenderAddress @relation(fields:[senderId,workspaceId],references:[id,workspaceId])
+  relay SmtpRelayConnection @relation(fields:[relayId,workspaceId],references:[id,workspaceId])
+  actor User @relation(fields:[actorUserId],references:[id])
+  recipients CampaignRecipient[]
+  automationExecution AutomationExecution? @relation(fields:[automationExecutionId,workspaceId],references:[id,workspaceId])
+  @@unique([automationExecutionId,workspaceId])
+  @@unique([id,workspaceId])
+  @@unique([workspaceId,idempotencyKey])
+  @@unique([campaignId,revisionId,mode,dispatchScope],map:"CampaignSendJob_revision_scope_key")
+  @@index([state,dueAt,leaseUntil])
+  @@index([workspaceId,campaignId,createdAt])
+}
+
+model CampaignRecipient {
+  experimentAssignment ExperimentAssignment?
+  id String @id @default(uuid())
+  workspaceId String
+  jobId String
+  contactId String?
+  contactWorkspaceId String?
+  email String
+  normalizedEmail String
+  destinationDomain String
+  messageId String @unique
+  state String @default("QUEUED")
+  attemptCount Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseToken String?
+  leaseUntil DateTime?
+  submissionStartedAt DateTime?
+  acceptedAt DateTime?
+  deliveredAt DateTime?
+  bouncedAt DateTime?
+  complainedAt DateTime?
+  unsubscribedAt DateTime?
+  processedAt DateTime?
+  reason String?
+  providerMessageId String?
+  queuedAt DateTime @default(now())
+  job CampaignSendJob @relation(fields:[jobId,workspaceId],references:[id,workspaceId])
+  contact Contact? @relation(fields:[contactId,contactWorkspaceId],references:[id,workspaceId],onDelete:SetNull)
+  attempts DeliveryAttempt[]
+  events DeliveryEvent[]
+  unsubscribeTokens UnsubscribeToken[]
+  googleReservations GoogleSendReservation[]
+  analyticsEvents AnalyticsEvent[]
+  analyticsProjection AnalyticsRecipientProjection?
+  trackingLinks TrackingLink[]
+  @@unique([id,workspaceId])
+  @@unique([jobId,normalizedEmail])
+  @@index([state,nextAttemptAt,leaseUntil])
+  @@index([workspaceId,jobId,state])
+  @@index([workspaceId,queuedAt],map:"CampaignRecipient_workspace_queued_idx")
+}
+
+model DeliveryAttempt {
+  id String @id @default(uuid())
+  workspaceId String
+  recipientId String
+  number Int
+  state String @default("PREPARED")
+  smtpCode Int?
+  enhancedCode String?
+  response String?
+  errorCode String?
+  startedAt DateTime @default(now())
+  finishedAt DateTime?
+  captureMime String?
+  providerMessageId String?
+  httpStatus Int?
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@unique([recipientId,number])
+  @@index([workspaceId,recipientId,startedAt])
+}
+
+model UnsubscribeToken {
+  id String @id @default(uuid())
+  workspaceId String
+  recipientId String
+  normalizedEmail String
+  tokenHash String @unique
+  createdAt DateTime @default(now())
+  usedAt DateTime?
+  revokedAt DateTime?
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@index([workspaceId,normalizedEmail])
+}
+
+model SendRateBucket {
+  key String @id
+  count Int @default(0)
+  resetAt DateTime
+  nextAt DateTime @default(now())
+}
+
+model SendingHealthEvent {
+  id String @id @default(uuid())
+  workspaceId String
+  jobId String?
+  code String
+  severity String
+  message String
+  metadata Json?
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@index([workspaceId,createdAt])
+}
+
+model PlatformSendingControl {
+  id String @id @default("global")
+  suspended Boolean @default(false)
+  reason String @default("")
+  updatedAt DateTime @updatedAt
+}
+
+model Suppression {
+  id              String   @id @default(uuid())
+  workspaceId     String
+  normalizedEmail String
+  email           String?
+  reason          String // unsubscribed, hard_bounce, complaint
+  source          String   @default("manual")
+  createdAt       DateTime @default(now())
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([workspaceId, normalizedEmail])
+  @@index([workspaceId, createdAt])
+}
+
+model ConsentEvent {
+  @@index([workspaceId,occurredAt],map:"ConsentEvent_workspace_occurred_idx")
+  id          String   @id @default(uuid())
+  workspaceId String
+  contactId   String
+  status      String
+  source      String
+  proof       String?
+  occurredAt  DateTime @default(now())
+  contact     Contact  @relation(fields: [contactId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  @@index([workspaceId, contactId, occurredAt])
+}
+
+model ContactImportJob {
+  id          String   @id @default(uuid())
+  workspaceId String
+  filename    String
+  mode        String
+  state       String   @default("processing")
+  total       Int      @default(0)
+  accepted    Int      @default(0)
+  duplicates  Int      @default(0)
+  invalid     Int      @default(0)
+  skipped     Int      @default(0)
+  updated     Int      @default(0)
+  createdAt   DateTime @default(now())
+  completedAt DateTime?
+  processed   Int      @default(0)
+  payload     Json?
+  headers     Json?
+  mapping     Json?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  errors      ContactImportError[]
+  @@index([workspaceId, createdAt])
+  @@unique([id, workspaceId])
+}
+
+model ContactImportError {
+  id          String   @id @default(uuid())
+  jobId       String
+  workspaceId String
+  rowNumber   Int
+  email       String?
+  message     String
+  job         ContactImportJob @relation(fields: [jobId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  @@index([jobId, rowNumber])
+}
+
+model VerificationJob {
+  id            String   @id @default(uuid())
+  workspaceId   String
+  filename      String
+  total         Int      @default(0)
+  processed     Int      @default(0)
+  state         String   @default("pending")
+  createdAt     DateTime @default(now())
+  createdBy     String?
+  sourceType    String @default("upload")
+  depth         String @default("basic")
+  valid         Int @default(0)
+  invalid       Int @default(0)
+  risky         Int @default(0)
+  unknown       Int @default(0)
+  errors        Int @default(0)
+  duplicates    Int @default(0)
+  startedAt     DateTime?
+  completedAt   DateTime?
+  creator       User? @relation(fields:[createdBy],references:[id],onDelete:SetNull)
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  records       EmailRecord[]
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt])
+}
+
+model EmailRecord {
+  id           String             @id @default(uuid())
+  workspaceId  String
+  jobId        String
+  email        String
+  status       VerificationStatus @default(PENDING)
+  reason       String?
+  mxHost       String?
+  smtpCode     Int?
+  attempts     Int                @default(0)
+  contactId    String?
+  contactWorkspaceId String?
+  contact Contact? @relation(fields:[contactId,contactWorkspaceId],references:[id,workspaceId],onDelete:SetNull)
+  normalizedEmail String?
+  domain       String?
+  state        String @default("queued")
+  reasonCode   String?
+  confidence   Int @default(0)
+  syntaxValid  Boolean?
+  domainExists Boolean?
+  mxFound      Boolean?
+  nullMx       Boolean?
+  isDisposable Boolean?
+  isRoleBased  Boolean?
+  smtpChecked  Boolean @default(false)
+  smtpAccepted Boolean?
+  smtpEnhancedCode String?
+  smtpState    String @default("NOT_CHECKED")
+  catchAllStatus String @default("NOT_TESTED")
+  evidence     Json?
+  nextAttemptAt DateTime @default(now())
+  leaseToken   String?
+  leaseUntil   DateTime?
+  verifiedAt   DateTime?
+  attemptHistory VerificationAttempt[]
+  job          VerificationJob    @relation(fields: [jobId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  @@index([workspaceId, jobId, status])
+  @@unique([id, workspaceId])
+  @@index([state, nextAttemptAt, leaseUntil])
+  @@index([workspaceId, jobId, state])
+}
+
+model VerificationAttempt {
+  id String @id @default(uuid())
+  workspaceId String
+  recordId String
+  attempt Int
+  mxHost String?
+  smtpCode Int?
+  enhancedCode String?
+  errorType String?
+  duration Int
+  createdAt DateTime @default(now())
+  record EmailRecord @relation(fields:[recordId, workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  @@unique([recordId, attempt])
+  @@index([workspaceId, recordId])
+}
+
+model DomainVerificationCache {
+  domain String @id
+  evidence Json
+  expiresAt DateTime
+  checkedAt DateTime @default(now())
+}
+
+model VerificationSetting {
+  workspaceId String @id
+  smtpEnabled Boolean @default(false)
+  catchAllEvidence Json @default("{}")
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+}
+
+model SmtpLease {
+  id String @id @default(uuid())
+  domain String
+  mxHost String
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model VerificationDestination {
+  key String @id
+  nextStartAt DateTime @default(now())
+  cooldownUntil DateTime @default(now())
+  failures Int @default(0)
+  policyBlocked Boolean @default(false)
+}
+
+model UsageEvent {
+  id           String    @id @default(uuid())
+  workspaceId  String
+  type         UsageType
+  quantity     Int
+  occurredAt   DateTime  @default(now())
+  eventKey     String    @unique // idempotency, e.g. relay message ID or verification attempt ID
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, type, occurredAt])
+}
+
+model UsageReservation {
+  id           String    @id @default(uuid())
+  workspaceId  String
+  type         UsageType
+  quantity     Int
+  periodKey    String // e.g. payment billing period ID
+  status       String @default("reserved")
+  reservationKey String @unique
+  createdAt    DateTime @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, type, periodKey, status])
+}
+
+model AuditEvent {
+  id           String    @id @default(uuid())
+  workspaceId  String
+  actorUserId  String?
+  action       String
+  metadata     Json?
+  createdAt    DateTime @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actor        User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  @@index([workspaceId, createdAt])
+}
+
+model BillingWebhookEvent {
+  id           String @id // provider event ID
+  eventType    String
+  processedAt  DateTime @default(now())
+}
+
+enum AnalyticsEventType {
+  QUEUED
+  SUBMITTED
+  ACCEPTED_BY_RELAY
+  ACCEPTED_BY_PROVIDER
+  DELIVERED
+  DEFERRED
+  HARD_BOUNCE
+  SOFT_BOUNCE
+  REJECTED
+  FAILED
+  COMPLAINT
+  UNSUBSCRIBED
+  OPENED
+  CLICKED
+  CAPTURED
+  RATE_LIMITED
+  UNKNOWN
+}
+enum DeliverabilityAlertStatus {
+  ACTIVE
+  RESOLVED
+}
+model AnalyticsOutbox {
+  id BigInt @id @default(autoincrement())
+  workspaceId String
+  recipientId String
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@index([workspaceId,id])
+}
+model AnalyticsSetting {
+  workspaceId String @id
+  version Int @default(1)
+  alertsEnabled Boolean @default(true)
+  bouncePercent Float @default(5)
+  complaintPercent Float @default(0.1)
+  rejectionPercent Float @default(10)
+  minimumSample Int @default(100)
+  cooldownMinutes Int @default(60)
+  openTracking Boolean @default(false)
+  clickTracking Boolean @default(false)
+  privacyAcknowledged Boolean @default(false)
+  trackingHosts String[] @default([])
+  retentionDays Int @default(30)
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+}
+model AnalyticsEvent {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  recipientId String
+  provider String
+  providerMessageId String?
+  eventType AnalyticsEventType
+  occurredAt DateTime
+  source String
+  confidence String
+  idempotencyKey String
+  metadata Json
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId])
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@unique([workspaceId,idempotencyKey])
+  @@unique([workspaceId,recipientId,eventType])
+  @@index([workspaceId,campaignId,occurredAt,id])
+  @@index([workspaceId,provider,eventType,occurredAt])
+}
+model AnalyticsRecipientProjection {
+  recipientId String @id
+  workspaceId String
+  campaignId String
+  provider String
+  domain String
+  cohortAt DateTime
+  counters Json
+  state String
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId])
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@unique([recipientId,workspaceId])
+  @@index([workspaceId,campaignId,cohortAt])
+}
+model CampaignAnalyticsAggregate {
+  id String @id
+  workspaceId String
+  campaignId String
+  provider String
+  domain String
+  hour DateTime
+  counters Json
+  states Json
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@index([workspaceId,hour,campaignId,provider])
+}
+model DomainHealthSnapshot {
+  id String @id @default(uuid())
+  workspaceId String
+  domainId String
+  status String
+  evidence Json
+  checkedAt DateTime @default(now())
+  expiresAt DateTime
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  domain SendingDomain @relation(fields:[domainId,workspaceId],references:[id,workspaceId])
+  @@index([workspaceId,domainId,checkedAt])
+}
+model DeliverabilityAlert {
+  id String @id @default(uuid())
+  workspaceId String
+  key String
+  code String
+  severity String
+  status DeliverabilityAlertStatus @default(ACTIVE)
+  title String
+  explanation String
+  action String
+  campaignId String?
+  domainId String?
+  evidence Json
+  firstSeenAt DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
+  resolvedAt DateTime?
+  occurrences Int @default(1)
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@unique([workspaceId,key])
+  @@index([workspaceId,status,severity,lastSeenAt])
+}
+model TrackingLink {
+  id String @id @default(uuid())
+  workspaceId String
+  recipientId String
+  kind String
+  destination String?
+  destinationHash String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId])
+  @@unique([recipientId,kind,destinationHash])
+  @@index([expiresAt])
+}
+model PostmasterConnection {
+  id String @id @default(uuid())
+  workspaceId String
+  domainId String @unique
+  googleSubject String
+  email String
+  encryptedTokens String?
+  tokenExpiresAt DateTime?
+  scopes String[]
+  status String
+  lastSyncedAt DateTime?
+  nextSyncAt DateTime?
+  lastFailureCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  domain SendingDomain @relation(fields:[domainId,workspaceId],references:[id,workspaceId])
+  @@unique([id,workspaceId])
+  @@unique([domainId,workspaceId])
+  @@index([workspaceId,status])
+}
+model PostmasterOAuthState {
+  id String @id @default(uuid())
+  workspaceId String
+  domainId String
+  userId String
+  stateHash String @unique
+  sessionHash String
+  browserHash String
+  nonceHash String
+  encryptedVerifier String
+  expiresAt DateTime
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@index([expiresAt])
+}
+model ReputationSnapshot {
+  id String @id @default(uuid())
+  workspaceId String
+  domainId String
+  date String
+  statistics Json
+  compliance Json?
+  source String @default("GOOGLE_POSTMASTER_V2")
+  fetchedAt DateTime @default(now())
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  domain SendingDomain @relation(fields:[domainId,workspaceId],references:[id,workspaceId])
+  @@unique([workspaceId,domainId,date])
+  @@index([workspaceId,domainId,fetchedAt])
+}
+
+// Milestone 7: immutable journey releases and a PostgreSQL durable step queue.
+model AutomationWorkflow {
+  id String @id @default(uuid())
+  workspaceId String
+  name String
+  description String @default("")
+  status String @default("DRAFT")
+  draftRevision Int @default(1)
+  draft Json
+  publishedVersion Int?
+  activatedBy String?
+  createdBy String
+  updatedBy String
+  activatedAt DateTime?
+  pausedAt DateTime?
+  archivedAt DateTime?
+  dateCursor String?
+  dateComplete Boolean @default(false)
+  createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  versions AutomationWorkflowVersion[]
+  enrollments AutomationEnrollment[]
+  @@unique([id,workspaceId])
+  @@index([workspaceId,status,updatedAt,id])
+}
+
+model AutomationWorkflowVersion {
+  id String @id @default(uuid())
+  workspaceId String
+  workflowId String
+  version Int
+  snapshot Json
+  validation Json
+  publishedBy String
+  publishedAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  workflow AutomationWorkflow @relation(fields:[workflowId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  enrollments AutomationEnrollment[]
+  @@unique([workflowId,version])
+  @@unique([id,workspaceId])
+}
+
+model AutomationEvent {
+  id String @id @default(uuid())
+  workspaceId String
+  contactId String
+  type String
+  source String
+  idempotencyKey String
+  metadata Json @default("{}")
+  occurredAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  processedAt DateTime?
+  nextAttemptAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  attempts Int @default(0)
+  lastError String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  enrollments AutomationEnrollment[]
+  @@unique([workspaceId,idempotencyKey])
+  @@index([processedAt,occurredAt,id])
+  @@index([processedAt,nextAttemptAt,occurredAt,id])
+  @@unique([id,workspaceId])
+  @@index([workspaceId,contactId,occurredAt])
+}
+
+model AutomationEnrollment {
+  id String @id @default(uuid())
+  workspaceId String
+  workflowId String
+  versionId String
+  contactId String?
+  contactWorkspaceId String?
+  eventId String
+  entryKey String @unique
+  status String @default("ACTIVE")
+  currentNode String
+  nextAt DateTime?
+  enrolledAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  completedAt DateTime?
+  reason String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  workflow AutomationWorkflow @relation(fields:[workflowId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  version AutomationWorkflowVersion @relation(fields:[versionId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  contact Contact? @relation(fields:[contactId,contactWorkspaceId],references:[id,workspaceId],onDelete:SetNull)
+  event AutomationEvent @relation(fields:[eventId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  executions AutomationExecution[]
+  logs AutomationActionLog[]
+  @@unique([id,workspaceId])
+  @@index([workspaceId,workflowId,status,enrolledAt,id])
+  @@index([workflowId,contactId,enrolledAt])
+}
+
+model AutomationExecution {
+  id String @id @default(uuid())
+  workspaceId String
+  enrollmentId String
+  nodeId String
+  nodeType String
+  status String @default("PENDING")
+  attempt Int @default(0)
+  dueAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  leaseToken String?
+  leaseUntil DateTime?
+  startedAt DateTime?
+  completedAt DateTime?
+  branch String?
+  errorCode String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  enrollment AutomationEnrollment @relation(fields:[enrollmentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  sendJob CampaignSendJob?
+  logs AutomationActionLog[]
+  @@unique([enrollmentId,nodeId])
+  @@unique([id,workspaceId])
+  @@index([status,dueAt,leaseUntil])
+  @@index([workspaceId,enrollmentId,startedAt])
+}
+
+model AutomationActionLog {
+  id String @id @default(uuid())
+  workspaceId String
+  enrollmentId String
+  executionId String?
+  code String
+  message String
+  metadata Json @default("{}")
+  occurredAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  enrollment AutomationEnrollment @relation(fields:[enrollmentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  execution AutomationExecution? @relation(fields:[executionId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  @@index([workspaceId,enrollmentId,occurredAt,id])
+}
+model Experiment {
+  id String @id @default(uuid())
+  workspaceId String
+  campaignId String
+  name String
+  type String
+  status String @default("DRAFT")
+  version Int @default(1)
+  draft Json
+  approvedSnapshot Json?
+  seed String
+  createdBy String
+  updatedBy String
+  approvedBy String?
+  approvedAt DateTime?
+  startedAt DateTime?
+  evaluateAt DateTime?
+  completedAt DateTime?
+  createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Restrict)
+  campaign Campaign @relation(fields:[campaignId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  variants ExperimentVariant[]
+  assignments ExperimentAssignment[]
+  decisions ExperimentDecision[]
+  @@unique([id,workspaceId])
+  @@index([workspaceId,status,updatedAt,id])
+}
+model ExperimentVariant {
+  id String @id @default(uuid())
+  workspaceId String
+  experimentId String
+  label String
+  allocation Int
+  snapshot Json
+  scheduledAt DateTime?
+  experiment Experiment @relation(fields:[experimentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  sendJob CampaignSendJob?
+  assignments ExperimentAssignment[]
+  @@unique([experimentId,label])
+  @@unique([id,workspaceId])
+  @@unique([id,experimentId,workspaceId])
+}
+model ExperimentAssignment {
+  id String @id @default(uuid())
+  workspaceId String
+  experimentId String
+  variantId String
+  contactId String
+  recipientId String @unique
+  @@unique([recipientId,workspaceId])
+  eligibility Json
+  assignedAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  experiment Experiment @relation(fields:[experimentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  variant ExperimentVariant @relation(fields:[variantId,experimentId,workspaceId],references:[id,experimentId,workspaceId],onDelete:Restrict)
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  @@unique([experimentId,contactId])
+  @@index([workspaceId,experimentId,variantId])
+}
+model ExperimentDecision {
+  id String @id @default(uuid())
+  workspaceId String
+  experimentId String
+  variantLabel String
+  method String
+  reason String
+  evidence Json
+  decidedBy String
+  createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
+  experiment Experiment @relation(fields:[experimentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
+  @@index([workspaceId,experimentId,createdAt])
+}

@@ -1,0 +1,5 @@
+// Read-only operational summary. No credentials or recipient addresses are printed.
+const path=require('node:path');process.loadEnvFile(path.join(__dirname,'../.env'));
+if(process.env.TEST_SCHEMA){if(!/^campaignos_test_\d+$/.test(process.env.TEST_SCHEMA))throw Error('Invalid QA schema');const url=new URL(process.env.DATABASE_URL);url.searchParams.set('schema',process.env.TEST_SCHEMA);process.env.DATABASE_URL=url.toString();}
+const db=new(require('@prisma/client').PrismaClient)();
+(async()=>{console.log(JSON.stringify({jobs:await db.campaignSendJob.findMany({orderBy:{createdAt:'desc'},take:20,select:{id:true,mode:true,state:true,reason:true,total:true,processed:true,createdAt:true,completedAt:true}}),recipients:await db.campaignRecipient.groupBy({by:['state'],_count:true}),recentHealth:await db.sendingHealthEvent.findMany({orderBy:{createdAt:'desc'},take:10,select:{code:true,severity:true,createdAt:true}})},null,2));})().catch(()=>{console.error('Unable to read sending health. Check the configured database connection.');process.exitCode=1;}).finally(()=>db.$disconnect());

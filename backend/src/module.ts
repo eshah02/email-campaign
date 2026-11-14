@@ -1,0 +1,34 @@
+import { AudienceService } from './audience/audience.service';
+import { ExperimentService } from './experiments/experiment.service';
+import { ExperimentController } from './experiments/experiment.controller';
+import { OptimizationService } from './experiments/intelligence.service';
+import { AutomationService } from './automation/automation.service';
+import { AutomationEngine } from './automation/automation.engine';
+import { AutomationReports } from './automation/automation.reports';
+import { AutomationController } from './automation/automation.controller';
+import { AnalyticsService } from './analytics/analytics.service';
+import { AnalyticsController } from './analytics/analytics.controller';
+import { IntelligenceService } from './analytics/intelligence.service';
+import { DomainHealthService } from './analytics/domain-health';
+import { TrackingService } from './analytics/tracking.service';
+import { PostmasterService } from './analytics/postmaster.service';
+import { Module } from '@nestjs/common';
+import { SaaSController } from './saas.controller';
+import { Database } from './database';
+import { ContactImportService } from './contact-import.service';
+import { VerificationController } from './verification/verification.controller';
+import { VerificationService } from './verification/verification.service';
+import { CampaignController } from './campaigns/campaign.controller';
+import { CampaignService } from './campaigns/campaign.service';
+import { SendingSetupService } from './sending/sending-setup.service';
+import { SendingService } from './sending/sending.service';
+import { SendingEventsService } from './sending/sending-events.service';
+import { SendingController } from './sending/sending.controller';
+import { GoogleApi } from './google/google-api';
+import { GoogleService } from './google/google.service';
+import { GmailAdapter } from './google/gmail-adapter';
+import { OnboardingService } from './google/onboarding.service';
+import { GoogleController } from './google/google.controller';
+import { ProviderRouter } from './sending/provider-router';
+@Module({ controllers: [ExperimentController, AutomationController, SaaSController, VerificationController, CampaignController, SendingController, GoogleController, AnalyticsController], providers: [AudienceService, ExperimentService, OptimizationService, AutomationService, AutomationEngine, AutomationReports, Database, ContactImportService, VerificationService, CampaignService, SendingSetupService, SendingService, SendingEventsService, GoogleApi, GoogleService, GmailAdapter, OnboardingService, ProviderRouter, AnalyticsService, IntelligenceService, DomainHealthService, TrackingService, PostmasterService] })
+export class AppModule {}

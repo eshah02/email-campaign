@@ -1,0 +1,109 @@
+{
+  "recordedAt": "2026-11-13T10:29:42.997Z",
+  "unitTests": {
+    "passed": 93,
+    "new": 12,
+    "failed": 0
+  },
+  "m8FullIntegration": {
+    "passed": 21,
+    "failed": 0
+  },
+  "m1To7ApiRegression": {
+    "passed": 112,
+    "failed": 0
+  },
+  "finalM8AndCoreApi": {
+    "passed": 48,
+    "failed": 0,
+    "largeLoadExcludedFromThisRerun": true
+  },
+  "browser": {
+    "passed": 25,
+    "m8": 4,
+    "failed": 0,
+    "viewports": [
+      1440,
+      820,
+      390
+    ],
+    "themes": [
+      "dark",
+      "light"
+    ]
+  },
+  "builds": {
+    "backend": true,
+    "frontend": true,
+    "frontendRootKb": 98.3,
+    "frontendFirstLoadKb": 201
+  },
+  "prisma": {
+    "version": "6.19.3",
+    "valid": true,
+    "appliedMigrations": 13,
+    "schemaDrift": "No difference detected"
+  },
+  "load": {
+    "passed": true,
+    "schema": "campaignos_test_1794560237037",
+    "contacts": 10000,
+    "matches": 10000,
+    "assignments": 10000,
+    "variantCounts": [
+      4914,
+      5086
+    ],
+    "segmentMs": 247,
+    "assignmentMs": 18982,
+    "aggregationMs": 89,
+    "recoveredAssignments": 10000,
+    "duplicateAssignments": 0,
+    "externalEmailsSent": 0,
+    "totalMs": 24360,
+    "diskBytesBefore": [
+      806412288,
+      117509652480
+    ]
+  },
+  "health": {
+    "healthy": 1,
+    "data_directory": "D:/PostgreSQL/18/data",
+    "timezone": "Asia/Karachi",
+    "database_bytes": "867497663"
+  },
+  "existingRecordsPreserved": true,
+  "existingCounts": {
+    "user": 4,
+    "workspace": 2,
+    "membership": 3,
+    "invitation": 2,
+    "contact": 0,
+    "tag": 0,
+    "segment": 0,
+    "suppression": 0,
+    "campaign": 1,
+    "campaignRevision": 1,
+    "campaignApproval": 0,
+    "campaignSendJob": 0,
+    "campaignRecipient": 0,
+    "analyticsEvent": 0,
+    "automationWorkflow": 0,
+    "automationEnrollment": 0
+  },
+  "storage": {
+    "cFreeBytes": 1193689088,
+    "dFreeBytes": 117422653440
+  },
+  "runtime": {
+    "backendHttp": 200,
+    "frontendHttp": 200,
+    "experimentExecution": false,
+    "automationExecution": false,
+    "externalSending": false,
+    "qaServersStopped": true
+  },
+  "environmentWritten": false,
+  "databaseReset": false,
+  "externalEmailsSent": 0
+}

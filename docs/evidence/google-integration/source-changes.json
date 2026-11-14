@@ -1,0 +1,176 @@
+{
+  "checkpoint": ".checkpoints/before-google-integration-20261111-210800",
+  "generatedAt": "2026-11-11T17:28:09.839Z",
+  "changes": [
+    {
+      "path": "backend/src/campaigns/campaign.controller.ts",
+      "status": "modified",
+      "sha256": "cdf6544e3c2989c750a1961ff6b3a4d133d89ab5dc9ef217e5a20e9786a9f0ce"
+    },
+    {
+      "path": "backend/src/campaigns/campaign.service.ts",
+      "status": "modified",
+      "sha256": "0d66a4aeea224ea4ba1a464825c51c3782e7b6caa4d0a0b675042d0d72df84f9"
+    },
+    {
+      "path": "backend/src/google/gmail-adapter.ts",
+      "status": "new",
+      "sha256": "8c2aadaac9f0b9b0fc7484e54009a403d631f438c501b2183febb14d5597b583"
+    },
+    {
+      "path": "backend/src/google/google-api.ts",
+      "status": "new",
+      "sha256": "a7c4e210af1cd9ccc844a8b0a9e34247133fac15ce120579c2d626c515fb3b84"
+    },
+    {
+      "path": "backend/src/google/google.controller.ts",
+      "status": "new",
+      "sha256": "378a8ded9722ab9a7be12f5e38b54d7200771fbf94cde86095410c9c8624c513"
+    },
+    {
+      "path": "backend/src/google/google.service.ts",
+      "status": "new",
+      "sha256": "8ce4b59c6b687a5bca84d5977bc488ad380ddc3c2d20b4ee21a0c95719c5ebb5"
+    },
+    {
+      "path": "backend/src/google/onboarding.service.ts",
+      "status": "new",
+      "sha256": "00ccd2e6073033dc3bf2108a27eb935a97d6ab0bff239c2644e5681de4cf16f3"
+    },
+    {
+      "path": "backend/src/module.ts",
+      "status": "modified",
+      "sha256": "b488f95941fd941b5e7930e87ba00690ac5c9046360a5d0fda90c7cf19c2df50"
+    },
+    {
+      "path": "backend/src/sending/provider-router.ts",
+      "status": "new",
+      "sha256": "9f43f733b3bd1612d777924dbcad78f9fee49bbed1b52da4c70b728522285121"
+    },
+    {
+      "path": "backend/src/sending/relay-adapter.ts",
+      "status": "modified",
+      "sha256": "8c8239a5c0259ea0531c3f803c6d67a4afb1d1403c87ddbb34b8d5f8df12b7a4"
+    },
+    {
+      "path": "backend/src/sending/security.ts",
+      "status": "modified",
+      "sha256": "ddcfd068a2803c8f1d63c505d698474d010aa869c80c6a5b05d190aaaa9e398a"
+    },
+    {
+      "path": "backend/src/sending/sending-setup.service.ts",
+      "status": "modified",
+      "sha256": "887a15a4c658975095a71a5becfe05b261f96032c65adc9beefd1df17ebaa8c4"
+    },
+    {
+      "path": "backend/src/sending/sending.service.ts",
+      "status": "modified",
+      "sha256": "5ac747173af997aaa2d7cd4cc6c54bb5591abdbe26a7dc410f4adb9b4edb5c71"
+    },
+    {
+      "path": "backend/prisma/migrations/20261111170000_google_integration/migration.sql",
+      "status": "new",
+      "sha256": "c3ab681c3b76fe17c66f1184b3855c4e8acc5ebf891982f54081e65c06c39fa1"
+    },
+    {
+      "path": "backend/prisma/schema.prisma",
+      "status": "modified",
+      "sha256": "530e201c97c4d76a6ac572a5a57dbc4150d0a6c544d256fa9e87ee30ec520853"
+    },
+    {
+      "path": "backend/test/google-fake.cjs",
+      "status": "new",
+      "sha256": "5859586e830958536304dd48128855b30679834246cd26b61d1c07c1c3b60d52"
+    },
+    {
+      "path": "backend/test/google-integration.cjs",
+      "status": "new",
+      "sha256": "133b52e7a3ff6ffb86a337381827cebfd1e2bae0814ffb321d691fc6d8ac39e4"
+    },
+    {
+      "path": "backend/test/google.test.cjs",
+      "status": "new",
+      "sha256": "618704923525d47d970f577536db3a36a20a468ec572967faede6eaafba32b60"
+    },
+    {
+      "path": "backend/test/resume-capture.cjs",
+      "status": "new",
+      "sha256": "50ab70bb4cf14fe5de6a0dd487f7f0c5051c9771711f6d9185549b458431cfe5"
+    },
+    {
+      "path": "backend/test/serve-google-ui.cjs",
+      "status": "new",
+      "sha256": "e14b8221fef3562f988ed610815f20c8762cd763b99f4eb053fa34e52d336a49"
+    },
+    {
+      "path": "backend/scripts/record-google-evidence.cjs",
+      "status": "new",
+      "sha256": "157b5fc14099f38afe1f0c0ec2b1971bb9657609c829268065e597aa8e682ff2"
+    },
+    {
+      "path": "frontend/app/api/integrations/google/callback/route.ts",
+      "status": "new",
+      "sha256": "92220dd5010a9412b0224562242b9c3924242fde887115b445f15e0cadeebb9c"
+    },
+    {
+      "path": "frontend/app/google.css",
+      "status": "new",
+      "sha256": "9c84e35249416716dc21db98d9f8615dda9e491380429cedc215ef9b8c8f1e12"
+    },
+    {
+      "path": "frontend/app/layout.tsx",
+      "status": "modified",
+      "sha256": "8cc646393e35d2b02f2b0388177d6d2e39006bef7224dcedab85dc74ac475cdc"
+    },
+    {
+      "path": "frontend/components/campaign-dashboard.tsx",
+      "status": "modified",
+      "sha256": "c42cb614f232bf02392980a5aceb2dab4f956694f30d7bd935b9cd9b4464252d"
+    },
+    {
+      "path": "frontend/components/campaigns/campaigns-dashboard.tsx",
+      "status": "modified",
+      "sha256": "c17527ada7ab3806f3ba62c31e53d6b6e068a72c4782f97d7ebd86fe1beeedd5"
+    },
+    {
+      "path": "frontend/components/google/google-onboarding.tsx",
+      "status": "new",
+      "sha256": "3f08d64aa3596173de1e073e36ed46642c56b6eb2592927582a006ceedb026b7"
+    },
+    {
+      "path": "frontend/components/sending/campaign-delivery.tsx",
+      "status": "modified",
+      "sha256": "db24c68ddd4e9ed286b7d2c789b015515ab2ba5d99a5e9d92156f3fb0211d692"
+    },
+    {
+      "path": "frontend/test/google.spec.ts",
+      "status": "new",
+      "sha256": "1ecc37e5f96f0a02760092ad9e7097709ddf621e50713c84f8834d78a66efddd"
+    },
+    {
+      "path": "backend/package.json",
+      "status": "modified",
+      "sha256": "1bb6f6097743fcf9870b2759a6b46b5d33657c13bee9300306151529dbb42e1a"
+    },
+    {
+      "path": "backend/package-lock.json",
+      "status": "modified",
+      "sha256": "bab7c5bb0f6b35dbb0bfa8c59bcc6015ef391a03e8f0a3894a6f9a756f6a0e99"
+    },
+    {
+      "path": "README.md",
+      "status": "modified",
+      "sha256": "3bed32d7dc22268470f68c1613f8c97d6ec2973e32da8b4265f4bce6d1ed6f53"
+    },
+    {
+      "path": ".env.example",
+      "status": "modified",
+      "sha256": "d85432019c6b6ba29f7246f6211c88e3f857eae231dfe8bb728e60d44d188ecf"
+    },
+    {
+      "path": "GOOGLE-INTEGRATION.md",
+      "status": "new",
+      "sha256": "7a20c9f81ced71c93be08a1efa3c7f52672ed293a39f01c3e1de0f5380459986"
+    }
+  ]
+}

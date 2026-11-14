@@ -1,0 +1,47 @@
+{
+  "applied": true,
+  "nonDestructive": true,
+  "health": {
+    "data_directory": "D:/PostgreSQL/18/data",
+    "database_bytes": "853194431"
+  },
+  "before": {
+    "user": 4,
+    "workspace": 2,
+    "membership": 3,
+    "invitation": 2,
+    "contact": 0,
+    "tag": 0,
+    "segment": 0,
+    "suppression": 0,
+    "campaign": 1,
+    "campaignRevision": 1,
+    "campaignApproval": 0,
+    "campaignSendJob": 0,
+    "campaignRecipient": 0,
+    "analyticsEvent": 0,
+    "automationWorkflow": 0,
+    "automationEnrollment": 0
+  },
+  "after": {
+    "user": 4,
+    "workspace": 2,
+    "membership": 3,
+    "invitation": 2,
+    "contact": 0,
+    "tag": 0,
+    "segment": 0,
+    "suppression": 0,
+    "campaign": 1,
+    "campaignRevision": 1,
+    "campaignApproval": 0,
+    "campaignSendJob": 0,
+    "campaignRecipient": 0,
+    "analyticsEvent": 0,
+    "automationWorkflow": 0,
+    "automationEnrollment": 0
+  },
+  "recordsPreserved": true,
+  "suppressionInconsistencies": 0,
+  "environmentUnchanged": true
+}

@@ -1,0 +1,13 @@
+{
+  "passed": true,
+  "schema": "campaignos_test_1794506230057",
+  "enrolled": 10000,
+  "scheduledWaits": 10000,
+  "recoveredAfterRestart": 10000,
+  "completedRecoveredSample": 1,
+  "enrollmentMs": 222931,
+  "schedulingMs": 28034,
+  "reportMs": 1274,
+  "databaseGrowthBytes": 82845696,
+  "externalEmailsSent": 0
+}

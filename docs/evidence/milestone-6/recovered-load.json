@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "schema": "campaignos_test_1794421107078",
+  "rawRecipientsBefore": 10002,
+  "rawRecipientsAfter": 10002,
+  "sourceEventsPreserved": 5,
+  "syntheticCaptures": 10000,
+  "submitted": 2,
+  "confirmedDelivery": 1,
+  "pendingChanges": 0,
+  "recoveryDurationMs": 4502,
+  "cachedReportMs": 97,
+  "recoveredAfterDiskFull": true,
+  "externalSubmissions": 0
+}

@@ -1,0 +1,18 @@
+{
+  "environment": "Windows, PostgreSQL 18, Node 24.18.0, Prisma 6.19.3",
+  "customerConfigurationChanged": false,
+  "externalMessagesSent": 0,
+  "database": {
+    "prismaValidate": "passed",
+    "migrateStatus": "8 applied migrations; up to date",
+    "databaseToModelDiff": "empty migration",
+    "migrationSafety": "additive tables, fields, indexes and tenant checks; existing delivery contact references backfilled and made nullable to retain history"
+  },
+  "unit": {"command": "node --test test/*.test.cjs", "passed": 48, "failed": 0},
+  "milestones1to4Regression": {"command": "node --test test/integration.cjs", "schema": "campaignos_test_1794341834557", "passedIncludingParent": 29, "failed": 0, "syntheticVerificationRecords": 10000, "syntheticVerificationDurationMs": 260425},
+  "sendingLoad": {"command": "node --test test/sending-integration.cjs", "schema": "campaignos_test_1794340828610", "passedIncludingParentAtLoadRun": 12, "failed": 0, "recipients": 10000, "finalState": "COMPLETED", "captured": 10000, "uniqueMessageIds": 10000, "retainedMimeSamples": 20, "acceptedByRelay": 0, "deliveryEvents": 0, "durationMs": 784205, "additionalApiWorkerProcess": true},
+  "sendingFocusedFinal": {"command": "node --test --test-skip-pattern=\"10,000-recipient synthetic capture\" test/sending-integration.cjs", "schema": "campaignos_test_1794343861506", "note": "The load case is independently recorded above.", "passedIncludingParent": 16, "failed": 0},
+  "browser": {"command": "npx playwright test", "passed": 11, "failed": 0, "viewports": ["1440x1000", "820x1180", "390x844"], "apiSchema": "campaignos_test_1794340828610"},
+  "builds": {"backend": "passed", "frontend": "passed", "typescriptBackend": "passed", "typescriptFrontend": "passed"},
+  "testBoundaries": ["All PostgreSQL fixtures are in unique retained QA schemas.", "Actual SMTP wire tests use loopback TLS/STARTTLS servers.", "SMTP queue tests use an injected isolated adapter.", "No live customer relay, provider webhook delivery, DNS ownership or DKIM alignment was asserted.", "An initial verification regression process failed under Windows memory pressure. After stopping the old frontend development process, the full rerun passed."]
+}

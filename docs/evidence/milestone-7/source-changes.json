@@ -1,0 +1,171 @@
+{
+  "checkpoint": ".checkpoints/before-milestone-7-20261112",
+  "generatedAt": "2026-11-12T18:50:16.542Z",
+  "changes": [
+    {
+      "path": "backend/src/automation/automation.controller.ts",
+      "status": "new",
+      "sha256": "38c70723564f9eb58163364fd620ed25d5044156de135c7ce528c37cceee3aa5"
+    },
+    {
+      "path": "backend/src/automation/automation.engine.ts",
+      "status": "new",
+      "sha256": "affb2211b4831abe8719db90e7054246ed4ba1214263122f17fab253f612273e"
+    },
+    {
+      "path": "backend/src/automation/automation.reports.ts",
+      "status": "new",
+      "sha256": "7ff40b20cfb253c083b8fa31cf20edc4465de3f598afaf6c40598a640fd98325"
+    },
+    {
+      "path": "backend/src/automation/automation.service.ts",
+      "status": "new",
+      "sha256": "84289f5ff86981271a6fcd4830c5225b42fe9f88f942522de4c4664c2debd73f"
+    },
+    {
+      "path": "backend/src/automation/workflow.ts",
+      "status": "new",
+      "sha256": "6961cc8ee730c859543e6b68d45f6d1d03bfafd40113304687588d2eae22291d"
+    },
+    {
+      "path": "backend/src/module.ts",
+      "status": "modified",
+      "sha256": "fa4dded9078a41bbc6d1fbcd0819e1d1d6880479aca3251917c4554d486e9e67"
+    },
+    {
+      "path": "backend/src/sending/sending.service.ts",
+      "status": "modified",
+      "sha256": "dd5e60f1d776a51343d6717e7ced4a562847e4a528bd3ef4cde55c923e5f2b36"
+    },
+    {
+      "path": "backend/prisma/migrations/20261112010000_marketing_automation/migration.sql",
+      "status": "new",
+      "sha256": "80a8003f39322ce420f933058787c66350509dbcc7ea970f5c5981519e7075cd"
+    },
+    {
+      "path": "backend/prisma/migrations/20261112013000_automation_utc_defaults/migration.sql",
+      "status": "new",
+      "sha256": "c97541c9e3def7618975d10f9822bdeb08325d30b51889c5addb41fbbc9c6797"
+    },
+    {
+      "path": "backend/prisma/schema.prisma",
+      "status": "modified",
+      "sha256": "81c9dc682175831b84bed385320f5b725cf851c92a3b07a6731b01d3de2def72"
+    },
+    {
+      "path": "backend/test/automation-extra.cjs",
+      "status": "new",
+      "sha256": "bb1b88710c9364c3b4c4f0426389f8ee16fdd09348dabe475d61ae2cdf98a2aa"
+    },
+    {
+      "path": "backend/test/automation-integration.cjs",
+      "status": "new",
+      "sha256": "ae37eddcc14d93a1ffb4765a6f534394485047cb02891c9a67b6748033753491"
+    },
+    {
+      "path": "backend/test/automation-qa-status.cjs",
+      "status": "new",
+      "sha256": "7a4f751dd4e640ee40eabce5dd71500442c5abc91587c97559d2638cd883c5b0"
+    },
+    {
+      "path": "backend/test/automation.test.cjs",
+      "status": "new",
+      "sha256": "4a2163da15f9fb09baefd108357de63095a934bc2f207c2ac9e0b58d49459abe"
+    },
+    {
+      "path": "backend/test/resume-automation-load.cjs",
+      "status": "new",
+      "sha256": "1bcf32bdf35b130a4bee5164671f117ed4313897882dc318e4850d3b8881a21f"
+    },
+    {
+      "path": "backend/test/serve-automation-ui.cjs",
+      "status": "new",
+      "sha256": "b73bbe1eafa2805f11f9f7dc83414fcf838a0b3e350b2b261d3f4e91986049b5"
+    },
+    {
+      "path": "backend/scripts/m7-database-health.cjs",
+      "status": "new",
+      "sha256": "1ca9141e14f1d31ce90ef426510446831164bb7c78d2638ff53e3d4bbe4b6920"
+    },
+    {
+      "path": "backend/scripts/record-m7-evidence.cjs",
+      "status": "new",
+      "sha256": "ed04aeedc1afae663a44b52e6f3ab99ef81f4bee4323bd9e24fae6bc368c234b"
+    },
+    {
+      "path": "frontend/app/automation.css",
+      "status": "new",
+      "sha256": "1e2b7ed32e04ba81a751d5d8d698d809947206b5dc36b30118a979c1b74da51f"
+    },
+    {
+      "path": "frontend/app/layout.tsx",
+      "status": "modified",
+      "sha256": "6bae8d68f63779e0475e2f50671824c835131e97f1b0ca67dd1bab7eeef2655f"
+    },
+    {
+      "path": "frontend/components/automation/automation-dashboard.tsx",
+      "status": "new",
+      "sha256": "c611f8f173d324628437f5ea1355e99a2684c97bcfa4828783ffb239ea277271"
+    },
+    {
+      "path": "frontend/components/automation/journey-editor.tsx",
+      "status": "new",
+      "sha256": "05fc67da53d81e08df12ec07d04d17fedb8e3b8941dd943af758e23dd40d535c"
+    },
+    {
+      "path": "frontend/components/automation/journey-reports.tsx",
+      "status": "new",
+      "sha256": "7b2322b566884c9f648149009c24571040965f337ab295580bc2a627a8f69e7c"
+    },
+    {
+      "path": "frontend/components/automation/types.ts",
+      "status": "new",
+      "sha256": "9ca93da99df4e636bd5864c619433553cd52e4bf5305039a1940604e0cd0ecb8"
+    },
+    {
+      "path": "frontend/components/campaign-dashboard.tsx",
+      "status": "modified",
+      "sha256": "fd2e6ccf57d61ce16910e07a37f2735c103cf828c240a76793c612e173726d6d"
+    },
+    {
+      "path": "frontend/components/ui/primitives.tsx",
+      "status": "modified",
+      "sha256": "735b8e13aae260ac5832707d34b48e5d2d10a47d2e119262f916495dea404150"
+    },
+    {
+      "path": "frontend/test/automation.spec.ts",
+      "status": "new",
+      "sha256": "6431c6e9b8d43a8dff4336f9440e7bd88e5d45b5c4a91a8c620564e134ff1e8d"
+    },
+    {
+      "path": "backend/package.json",
+      "status": "modified",
+      "sha256": "eb40dc9e7af55bea6754c1e64a00d611665faec5ec669b47e022f29864da1802"
+    },
+    {
+      "path": "frontend/package.json",
+      "status": "modified",
+      "sha256": "334d994ca92aa5d3801bba1c6d6546d209a6ac0caf24d431ed230495eacb1999"
+    },
+    {
+      "path": "frontend/package-lock.json",
+      "status": "modified",
+      "sha256": "44840c368a52ab45d97652e78142379b125ca0b734ed198985e3b6addcddaf82"
+    },
+    {
+      "path": "README.md",
+      "status": "modified",
+      "sha256": "a2bb99861cd8021c64e145f62d2b68bd2b540ec8696c54a046e121fbf156d2f0"
+    },
+    {
+      "path": ".env.example",
+      "status": "modified",
+      "sha256": "6df7bc038efe689d3dcc043687f6b85bd1efd1bfc982dd7612f81478eb0e9319"
+    },
+    {
+      "path": "MILESTONE-7.md",
+      "status": "new",
+      "sha256": "2ab6191d387d05bfbd4ce66db8bc1daa5b33b5eb6fb6dcf3ea81560f0d477c3f"
+    }
+  ]
+}

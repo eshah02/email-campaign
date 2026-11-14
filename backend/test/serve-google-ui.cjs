@@ -1,0 +1,7 @@
+require('reflect-metadata');
+const path=require('node:path');
+process.loadEnvFile(path.join(__dirname,'../.env'));
+if(!/^campaignos_test_\d+$/.test(process.env.TEST_SCHEMA||''))throw Error('An isolated test schema is required');
+const url=new URL(process.env.DATABASE_URL);url.searchParams.set('schema',process.env.TEST_SCHEMA);process.env.DATABASE_URL=url.toString();
+Object.assign(process.env,{APP_ORIGIN:'http://localhost:3001',GOOGLE_OAUTH_CLIENT_ID:'isolated.apps.googleusercontent.com',GOOGLE_OAUTH_CLIENT_SECRET:'isolated-client-secret',GOOGLE_OAUTH_REDIRECT_URI:'http://localhost:3001/api/integrations/google/callback',GOOGLE_GMAIL_SENDING_ENABLED:'false',GOOGLE_GMAIL_TEST_MODE:'true',ENABLE_CAMPAIGN_SENDING:'false',SMTP_CREDENTIAL_KEYS:JSON.stringify({v1:Buffer.alloc(32,4).toString('base64'),v2:Buffer.alloc(32,5).toString('base64')}),SMTP_ACTIVE_KEY_ID:'v2',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://mail.example.test'});
+(async()=>{const {NestFactory}=require('@nestjs/core'),{AppModule}=require('../dist/module'),{ApiErrors}=require('../dist/api-errors'),{GoogleApi}=require('../dist/google/google-api');const app=await NestFactory.create(AppModule,{logger:false});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());require('./google-fake.cjs')(app.get(GoogleApi));await app.listen(4012,'127.0.0.1');console.log('Isolated Google UI API on 4012; Google mocked, sending disabled');})().catch(()=>{console.error('Isolated Google UI server failed');process.exitCode=1;});

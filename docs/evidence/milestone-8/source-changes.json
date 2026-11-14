@@ -1,0 +1,181 @@
+{
+  "checkpoint": ".checkpoints/before-milestone-8-20261113",
+  "generatedAt": "2026-11-13T10:30:51.210Z",
+  "changes": [
+    {
+      "path": "backend/src/audience/audience.service.ts",
+      "status": "new",
+      "sha256": "160041079a35eb233f07c42de5b1bec4805ca2af7394cf7939c612c3bda7ebea"
+    },
+    {
+      "path": "backend/src/audience/rules.ts",
+      "status": "new",
+      "sha256": "8cfc769351ba84aa1018c4154b285a480f74aa174b4c09cb2081e83486b844a7"
+    },
+    {
+      "path": "backend/src/campaigns/campaign.service.ts",
+      "status": "modified",
+      "sha256": "f45dc4f900ae4d80677add2aa33820ba7880fe57d396927a979dac882a19bff5"
+    },
+    {
+      "path": "backend/src/experiments/experiment.controller.ts",
+      "status": "new",
+      "sha256": "09085868f7dc08d63eb54433db76846c1a24e31fff5c1301fc65d4960b99d91d"
+    },
+    {
+      "path": "backend/src/experiments/experiment.service.ts",
+      "status": "new",
+      "sha256": "35b93e94d5a1991ed86630c97f6a1d7929580b94b6abe989b80004927e353f08"
+    },
+    {
+      "path": "backend/src/experiments/intelligence.service.ts",
+      "status": "new",
+      "sha256": "6ae6dba8e4d1407920dd0dc1a41d03842f6f8331a329dfc3166b6c0822ecc8b3"
+    },
+    {
+      "path": "backend/src/experiments/statistics.ts",
+      "status": "new",
+      "sha256": "0523b81525253c39fd88f3f9a05bb78b50f931515499fa24d75a63b3018c2806"
+    },
+    {
+      "path": "backend/src/module.ts",
+      "status": "modified",
+      "sha256": "2700100280e5dd3146db11d457c193c5e5f81a9f7988d411bb39b296e8c36851"
+    },
+    {
+      "path": "backend/src/saas.controller.ts",
+      "status": "modified",
+      "sha256": "e243875847b5cac3f8dddee53ea81949bd418123d584efe4e1d09c5c2877259e"
+    },
+    {
+      "path": "backend/src/sending/sending.service.ts",
+      "status": "modified",
+      "sha256": "a801d79378a1ee7c13ae3928f271819d8e56b9d417d6568eb6dc2217aa2ab970"
+    },
+    {
+      "path": "backend/src/verification/verification.service.ts",
+      "status": "modified",
+      "sha256": "539980301ca57043c5b69afbadb32a4726214ab027ea446867c53933266ba22d"
+    },
+    {
+      "path": "backend/prisma/migrations/20261113010000_audience_experiments/migration.sql",
+      "status": "new",
+      "sha256": "b891edaf689bdb89e7df7796770936ffc4b3b84b4235f30d34d775276ce8fc7f"
+    },
+    {
+      "path": "backend/prisma/schema.prisma",
+      "status": "modified",
+      "sha256": "451c434a432135f0d9a2304b239df614bc1ac3d59cbf7e8203e2cff69d8ff49d"
+    },
+    {
+      "path": "backend/test/contact-policy.test.cjs",
+      "status": "modified",
+      "sha256": "dd470b992eca6f213e4ad4129e679170bdc7ed0d6e17d585ffd99039a9360f93"
+    },
+    {
+      "path": "backend/test/experiments-extra.cjs",
+      "status": "new",
+      "sha256": "2c85203e1e157cc318ae3e56f7471a186ddc45fbc2288e51e9d79f5401019676"
+    },
+    {
+      "path": "backend/test/experiments-integration.cjs",
+      "status": "new",
+      "sha256": "ecbdbedb8b37432744626743c834155cc2add13dbe780b50b5eb03d946316576"
+    },
+    {
+      "path": "backend/test/experiments.test.cjs",
+      "status": "new",
+      "sha256": "127d69604e5fb1b9057ef250bdcce06c819d0c1eb71c0fd1bd9a7d747d997838"
+    },
+    {
+      "path": "backend/test/serve-experiments-ui.cjs",
+      "status": "new",
+      "sha256": "ba1f73f8356df9c1c0d7cb7c38c89f22525557cc8bb71045cae6dcbb3892e6a9"
+    },
+    {
+      "path": "backend/scripts/apply-m8-safe.cjs",
+      "status": "new",
+      "sha256": "5419f5d84229091c49e0c6b50a49948d7b3d152950788b5088bde7235fd9234a"
+    },
+    {
+      "path": "backend/scripts/m8-qa-servers.ps1",
+      "status": "new",
+      "sha256": "7c46fa3be2a7a983e35db1089abc1d6ba493022c500b16674fa7c81d0801eb8e"
+    },
+    {
+      "path": "backend/scripts/prepare-m8-regression-ui.cjs",
+      "status": "new",
+      "sha256": "1e24b117c77cc9f0b243046948e31bd127cb46b2fd67a2c78b6898d0b1ac3438"
+    },
+    {
+      "path": "backend/scripts/record-m8-evidence.cjs",
+      "status": "new",
+      "sha256": "58414885af942ad97d88e591f50ecab3f8945fb643d6e577e267b6a246200986"
+    },
+    {
+      "path": "backend/scripts/verify-m8-final.cjs",
+      "status": "new",
+      "sha256": "23643a31670c3b947f7632bad4338a0f46165fcd31133c61a9dc234c100985f4"
+    },
+    {
+      "path": "frontend/app/experiments.css",
+      "status": "new",
+      "sha256": "2950f46cdcb1a01f78dc9ec60bd85af991e44140cb1420ee0fbf7c56759a440b"
+    },
+    {
+      "path": "frontend/app/layout.tsx",
+      "status": "modified",
+      "sha256": "0e4ff83fb8218fbffbfd529d138ec60c3183b26c5a07df8909f64a733ed13904"
+    },
+    {
+      "path": "frontend/components/campaign-dashboard.tsx",
+      "status": "modified",
+      "sha256": "60d6c70af1e94cd64e02ff7b097f50f287445243d1d66b72c475e6a867bc6aef"
+    },
+    {
+      "path": "frontend/components/experiments/audience-studio.tsx",
+      "status": "new",
+      "sha256": "30d9d36e5e6d780ac023a67fd75eb7dcb3294916448768eec1c372a07d244613"
+    },
+    {
+      "path": "frontend/components/experiments/experiment-studio.tsx",
+      "status": "new",
+      "sha256": "26aab4045b303422bc74b819a80a896f7bdacf084ac7034a39584724e139b1ad"
+    },
+    {
+      "path": "frontend/components/experiments/optimization-center.tsx",
+      "status": "new",
+      "sha256": "2e62164c1c0160ab833c7d1e6651581d112a865689fcba03a243a34a9dbbc553"
+    },
+    {
+      "path": "frontend/components/experiments/rule-value.tsx",
+      "status": "new",
+      "sha256": "9d61a058c5a9385b48c1a57b56ffc8f186445860112afec60f791e624780cde2"
+    },
+    {
+      "path": "frontend/test/experiments.spec.ts",
+      "status": "new",
+      "sha256": "42814579d05eb44a3ae14c4f5c0464569614dbc05a90464b4121759a50aafe59"
+    },
+    {
+      "path": "backend/package.json",
+      "status": "modified",
+      "sha256": "c39d495e9b9c5bc3d7f9eb38defcd96522219c7b606faf59a3690aaa6c80546b"
+    },
+    {
+      "path": "README.md",
+      "status": "modified",
+      "sha256": "68e71e11c278031782f877805a480732ce49be91e620482bf6394339d24a3250"
+    },
+    {
+      "path": ".env.example",
+      "status": "modified",
+      "sha256": "3025b6cc82426732e13374abcbb73bd253e6eb888716b84964ac1908e0edffa0"
+    },
+    {
+      "path": "MILESTONE-8.md",
+      "status": "new",
+      "sha256": "fc5a7ac1c9a960deb9697bbce508d974d81b904b87c15e8a7baf663d59336b77"
+    }
+  ]
+}
