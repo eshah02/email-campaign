@@ -17,6 +17,8 @@
 
 *.dump
 *.sql
+# Preserve Prisma schema migrations
+!backend/prisma/migrations/**/migration.sql
 *.log
 **/.next-qa/
 **/*.tsbuildinfo
