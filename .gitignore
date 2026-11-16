@@ -19,8 +19,11 @@
 *.sql
 # Preserve Prisma schema migrations
 !backend/prisma/migrations/**/migration.sql
+!backend/scripts/auth-schema-catalog.sql
 *.log
 **/.next-qa/
+**/.next-security/
+**/.next-auth75/
 **/*.tsbuildinfo
 .logs/
 .npm-cache/

@@ -13,6 +13,11 @@ import { DomainHealthService } from './analytics/domain-health';
 import { TrackingService } from './analytics/tracking.service';
 import { PostmasterService } from './analytics/postmaster.service';
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { AuthController } from './auth/auth.controller';
+import { AuthService } from './auth/auth.service';
+import { AuthGuard } from './auth/auth.guard';
+import { TransactionalEmail } from './auth/transactional-email';
 import { SaaSController } from './saas.controller';
 import { Database } from './database';
 import { ContactImportService } from './contact-import.service';
@@ -30,5 +35,5 @@ import { GmailAdapter } from './google/gmail-adapter';
 import { OnboardingService } from './google/onboarding.service';
 import { GoogleController } from './google/google.controller';
 import { ProviderRouter } from './sending/provider-router';
-@Module({ controllers: [ExperimentController, AutomationController, SaaSController, VerificationController, CampaignController, SendingController, GoogleController, AnalyticsController], providers: [AudienceService, ExperimentService, OptimizationService, AutomationService, AutomationEngine, AutomationReports, Database, ContactImportService, VerificationService, CampaignService, SendingSetupService, SendingService, SendingEventsService, GoogleApi, GoogleService, GmailAdapter, OnboardingService, ProviderRouter, AnalyticsService, IntelligenceService, DomainHealthService, TrackingService, PostmasterService] })
+@Module({ controllers: [AuthController, ExperimentController, AutomationController, SaaSController, VerificationController, CampaignController, SendingController, GoogleController, AnalyticsController], providers: [AuthService, TransactionalEmail, {provide:APP_GUARD,useClass:AuthGuard}, AudienceService, ExperimentService, OptimizationService, AutomationService, AutomationEngine, AutomationReports, Database, ContactImportService, VerificationService, CampaignService, SendingSetupService, SendingService, SendingEventsService, GoogleApi, GoogleService, GmailAdapter, OnboardingService, ProviderRouter, AnalyticsService, IntelligenceService, DomainHealthService, TrackingService, PostmasterService] })
 export class AppModule {}

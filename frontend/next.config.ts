@@ -1,20 +1,29 @@
 
 import type { NextConfig } from 'next';
+import { apiOrigin } from './lib/server/api-origin.cjs';
 
-const apiOrigin =
-  process.env.API_PROXY_ORIGIN ||
-  'http://127.0.0.1:4000';
+const backendOrigin = apiOrigin();
 
 const config: NextConfig = {
   outputFileTracingRoot: process.cwd(),
 
   distDir: process.env.NEXT_DIST_DIR || '.next',
 
+  async headers() {
+    return [{ source: '/:path*', headers: [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Referrer-Policy', value: 'no-referrer' },
+      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      { key: 'Content-Security-Policy', value: "base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'" },
+    ] }];
+  },
+
   async rewrites() {
     return [
       {
         source: '/api/:path*',
-        destination: `${apiOrigin}/api/:path*`,
+        destination: `${backendOrigin}/api/:path*`,
       },
     ];
   },

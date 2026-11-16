@@ -11,7 +11,7 @@ test.beforeEach(async({page})=>{
     await route.fulfill({response});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Already have an account? Sign in'}).click();
+
   await page.getByLabel('Email address').fill('owner@example.test');
   await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');
   await page.getByRole('button',{name:'Sign in',exact:true}).click();

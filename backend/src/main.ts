@@ -1,7 +1,7 @@
 
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
-import express from 'express';
+import { bodyParsers } from './http-parsers';
 import { AppModule } from './module';
 import { ApiErrors } from './api-errors';
 import { existsSync } from 'node:fs';
@@ -20,19 +20,12 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bodyParser: false,
   });
+  const proxyHops = Number(process.env.AUTH_TRUST_PROXY_HOPS || 0);
+  if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 2) throw new Error('AUTH_TRUST_PROXY_HOPS must be 0, 1 or 2');
+  app.getHttpAdapter().getInstance().set('trust proxy', proxyHops || false);
+  app.getHttpAdapter().getInstance().disable('x-powered-by');
 
-  app.use(
-    '/api/webhooks/email-provider',
-    express.json({
-      limit: '256kb',
-      verify: (req, _res, buffer) => {
-        (req as any).rawBody = Buffer.from(buffer);
-      },
-    }),
-  );
-
-  app.use(express.json({ limit: '8mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+  app.use(bodyParsers());
 
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new ApiErrors());

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'ignoreErrors'});});
 test.beforeEach(async({page})=>{
   await page.route('**/api/**',async route=>{const url=new URL(route.request().url());const response=await route.fetch({url:`http://127.0.0.1:4011${url.pathname}${url.search}`,headers:{...route.request().headers(),origin:'http://localhost:3000'}});await route.fulfill({response});});
-  await page.goto('/');await page.getByRole('button',{name:'Already have an account? Sign in'}).click();await page.getByLabel('Email address').fill('owner@example.test');await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+  await page.goto('/');await page.getByLabel('Email address').fill('owner@example.test');await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
   fs.mkdirSync('test-results/verification-evidence',{recursive:true});
 });
 async function openVerification(page:Page){if((page.viewportSize()?.width||1440)<=800)await page.getByRole('button',{name:'Open navigation'}).click();await page.getByRole('navigation').getByRole('button',{name:'Email verification',exact:true}).click();await expect(page.getByRole('heading',{name:'Email verification',exact:true})).toBeVisible();await expect(page.locator('.verification-stat-processed > strong')).not.toHaveText('—');}

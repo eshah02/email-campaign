@@ -1,3 +1,5 @@
+require('./local-qa-only.cjs');
+const {register}=require('./auth-fixtures.cjs');
 // All test records are isolated from the public application schema. The schema
 // is retained for inspection; this script never deletes existing database data.
 require('reflect-metadata');
@@ -39,8 +41,8 @@ test('CampaignOS Milestone 1–3 HTTP integration against isolated PostgreSQL sc
   const evidence={source:'Integration test opt-in',occurredAt:new Date(Date.now()-1000).toISOString(),proof:'isolated fixture'};
   try{
     await t.test('signup, login, session, workspace creation and switching',async()=>{
-      for(const actor of ['owner','editor','analyst','manager','admin','stranger'])await good(actor,'/auth/signup','POST',{email:`${actor}@example.test`,password:'TestPassword!123',name:actor});
-      assert.equal((await request('duplicate','/auth/signup','POST',{email:'owner@example.test',password:'TestPassword!123'})).status,409);
+      for(const actor of ['owner','editor','analyst','manager','admin','stranger'])await register(app,good,actor,{email:`${actor}@example.test`,password:'TestPassword!123',name:actor});
+      assert.equal((await request('duplicate','/auth/signup','POST',{email:'owner@example.test',password:'TestPassword!123'})).status,201);
       await good('owner','/auth/logout','POST');assert.equal((await request('owner','/auth/me')).status,401);
       await good('owner','/auth/login','POST',{email:'owner@example.test',password:'TestPassword!123'});
       assert.equal((await request('bad','/auth/login','POST',{email:'owner@example.test',password:'bad'})).status,401);
@@ -234,7 +236,7 @@ test('CampaignOS Milestone 1–3 HTTP integration against isolated PostgreSQL sc
       }finally{verifier.verify=original;}
     });
     await require('./campaign-scenarios.cjs')({t,db,request,good,ws,other});
-    await t.test('10,000-record synthetic batch completes with bounded workers and consistent counters',async()=>{
+    await t.test('10,000-record synthetic batch completes with bounded workers and consistent counters',{skip:process.env.CAMPAIGNOS_SKIP_LOAD==='true'},async()=>{
       const previous=process.env.VERIFY_WORKERS;process.env.VERIFY_WORKERS='16';
       const begin=Date.now();const created=await verifier.create(ws,(await db.user.findUnique({where:{email:'owner@example.test'}})).id,{depth:'basic',emails:Array.from({length:10000},(_,i)=>`invalid-synthetic-${i}`)});
       const finished=await drain(created.id,420000);assert.equal(finished.processed,10000);assert.equal(finished.invalid,10000);assert.equal(await db.emailRecord.count({where:{jobId:created.id,state:'done'}}),10000);

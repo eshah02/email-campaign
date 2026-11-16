@@ -4,13 +4,12 @@ import { Body, Controller, Delete, Get, HttpException, HttpStatus, Param, Patch,
 import type { Request, Response } from 'express';
 import { randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import * as bcrypt from 'bcryptjs';
-import * as jwt from 'jsonwebtoken';
 import { Database } from './database';
 import { ContactImportService } from './contact-import.service';
 import { ContactStatus, Prisma, WorkspaceRole } from '@prisma/client';
 
-type Session = { sub: string; purpose: 'session' };
+import { session, protectOrigin } from './auth/request-security';
+export { session, protectOrigin } from './auth/request-security';
 const ROLES: WorkspaceRole[] = ['OWNER','ADMIN','CAMPAIGN_MANAGER','EDITOR','ANALYST'];
 const MAY_INVITE: WorkspaceRole[] = ['OWNER','ADMIN'];
 function fail(status: number, message: string): never { throw new HttpException({message}, status); }
@@ -23,29 +22,6 @@ function cleanEmail(email: unknown): string {
 function getString(value: unknown, label: string, max=120): string {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail(400,`${label} required (max ${max})`);
   return (value as string).trim();
-}
-function cookieValue(req: Request, key: string): string | undefined {
-  const all=req.headers.cookie?.split(';') || [];
-  const item=all.find(x=>x.trim().startsWith(key+'='));
-  return item ? decodeURIComponent(item.trim().slice(key.length+1)) : undefined;
-}
-export function session(req: Request): Session {
-  const token=cookieValue(req,'saas_session');
-  if (!token) return fail(401,'Sign in required');
-  try {
-    const payload=jwt.verify(token, process.env.JWT_SECRET!, {algorithms:['HS256'],issuer:'email-saas'}) as Session;
-    if (payload.purpose !== 'session') fail(401,'Invalid session');
-    return payload;
-  } catch { return fail(401,'Invalid or expired session'); }
-}
-export function protectOrigin(req: Request): void {
-  const origin=req.headers.origin;
-  let allowed=new Set(['http://localhost:3000','http://127.0.0.1:3000']);
-  if(process.env.APP_ORIGIN){try{const configured=new URL(process.env.APP_ORIGIN);if(configured.username||configured.password||configured.pathname!=='/'||configured.search||configured.hash||!['https:','http:'].includes(configured.protocol)||process.env.NODE_ENV==='production'&&configured.protocol!=='https:')throw Error();allowed=new Set([configured.origin]);}catch{fail(503,'Configure a valid exact APP_ORIGIN');}}
-  else if(process.env.NODE_ENV==='production')fail(503,'Configure APP_ORIGIN for production');
-  if (origin && !allowed.has(origin)) fail(403,'Invalid origin');
-  const site=req.headers['sec-fetch-site'];
-  if (site === 'cross-site') fail(403,'Cross-site request denied');
 }
 function tokenHash(token: string): string { return createHash('sha256').update(token).digest('hex'); }
 const CONTACT_STATUSES: ContactStatus[] = ['SUBSCRIBED','UNSUBSCRIBED','PENDING','BOUNCED','COMPLAINED'];
@@ -93,53 +69,6 @@ export class SaaSController {
   }
 
   @Get('health') health() {return {ok:true,service:'email-saas-api'};}
-
-  @Post('auth/signup')
-  async signup(@Req() req: Request, @Body() body: any, @Res({passthrough:true}) res: Response) {
-    protectOrigin(req);
-    const email=cleanEmail(body?.email);
-    const password=getString(body?.password,'Password',128);
-    if (password.length < 12) fail(400,'Password must be at least 12 characters');
-    const displayName=typeof body?.name==='string' ? body.name.trim().slice(0,100) : null;
-    // Public registration needs email ownership verification + anti-abuse controls before launch.
-    const existing=await this.db.user.findUnique({where:{email}});
-    if (existing) fail(409,'An account already uses this email');
-    const passwordHash=await bcrypt.hash(password,12);
-    const user=await this.db.user.create({data:{email,displayName,passwordHash}});
-    this.setSession(res,user.id);
-    return {user:{id:user.id,email:user.email,displayName:user.displayName}};
-  }
-
-  @Post('auth/login')
-  async login(@Req() req: Request,@Body() body: any,@Res({passthrough:true}) res: Response) {
-    protectOrigin(req);
-    const email=cleanEmail(body?.email);
-    const password=typeof body?.password==='string' ? body.password : '';
-    const user=await this.db.user.findUnique({where:{email}});
-    if (!user || !(await bcrypt.compare(password,user.passwordHash))) fail(401,'Invalid credentials');
-    this.setSession(res,user.id);
-    return {user:{id:user.id,email:user.email,displayName:user.displayName}};
-  }
-
-  @Post('auth/logout')
-  logout(@Req() req: Request,@Res({passthrough:true}) res: Response) {
-    protectOrigin(req);res.clearCookie('saas_session',{path:'/'});return {ok:true};
-  }
-
-  private setSession(res: Response, userId: string) {
-    const token=jwt.sign({sub:userId,purpose:'session'},process.env.JWT_SECRET!,{
-      algorithm:'HS256',expiresIn:'8h',issuer:'email-saas'
-    });
-    res.cookie('saas_session',token,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:8*60*60*1000});
-  }
-
-  @Get('auth/me')
-  async me(@Req() req: Request) {
-    const {sub}=session(req);
-    const user=await this.db.user.findUnique({where:{id:sub},select:{id:true,email:true,displayName:true}});
-    if (!user) fail(401,'User no longer exists');
-    return {user};
-  }
 
   @Get('workspaces')
   async workspaces(@Req() req: Request) {

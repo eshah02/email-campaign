@@ -84,7 +84,20 @@ model User {
   id             String       @id @default(uuid())
   email          String       @unique
   displayName    String?
-  passwordHash   String       // prototype auth; verify email before public signup
+  passwordHash   String
+  emailVerifiedAt DateTime?
+  legacyAccount Boolean @default(true)
+  authVersion Int @default(0)
+  mfaSecret String?
+  mfaEnabledAt DateTime?
+  mfaLastStep BigInt @default(-1)
+  mfaPendingSecret String?
+  mfaPendingUntil DateTime?
+  authSessions AuthSession[]
+  authTokens AuthToken[]
+  authRecoveryCodes AuthRecoveryCode[]
+  authMail AuthMail[]
+  authEvents AuthSecurityEvent[]
   createdAt      DateTime     @default(now())
   memberships    Membership[]
   auditEvents    AuditEvent[]
@@ -101,6 +114,73 @@ model User {
   campaignSendJobs CampaignSendJob[]
   googleConnections GoogleEmailConnection[]
   googleOAuthStates GoogleOAuthState[]
+}
+
+model AuthSession {
+  id String @id @default(uuid())
+  userId String
+  tokenHash String @unique
+  authVersion Int
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+  lastSeenAt DateTime @default(now())
+  userAgent String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, revokedAt, expiresAt])
+}
+
+model AuthToken {
+  id String @id @default(uuid())
+  userId String
+  purpose String
+  tokenHash String @unique
+  authVersion Int
+  expiresAt DateTime
+  consumedAt DateTime?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, purpose, consumedAt])
+}
+
+model AuthRecoveryCode {
+  id String @id @default(uuid())
+  userId String
+  codeHash String @unique
+  consumedAt DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, consumedAt])
+}
+
+model AuthRateBucket {
+  id String @id
+  count Int @default(0)
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model AuthMail {
+  id String @id @default(uuid())
+  userId String
+  kind String
+  state String @default("PENDING")
+  attempts Int @default(0)
+  createdAt DateTime @default(now())
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([state, nextAttemptAt])
+}
+
+model AuthSecurityEvent {
+  id String @id @default(uuid())
+  userId String?
+  kind String
+  subjectHash String?
+  createdAt DateTime @default(now())
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, createdAt])
+  @@index([kind, createdAt])
 }
 
 model Workspace {

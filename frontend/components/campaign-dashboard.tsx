@@ -3,6 +3,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusTrap } from '../hooks/use-focus-trap';
 import { api } from '../lib/api';
+import { AuthPortal } from './auth/auth-portal';
+import { AccountSecurity } from './auth/account-security';
 import { Dialog } from './ui/dialog';
 import { Icon, Badge, EmptyState } from './ui/primitives';
 import { VerificationDashboard, VerificationEvidence } from './verification/verification-dashboard';
@@ -68,10 +70,6 @@ const navItems = [
 export default function CampaignDashboard() {
   const [user, setUser] = useState<User | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [signUp, setSignUp] = useState(true);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [workspaces, setWorkspaces] = useState<Membership[]>([]);
   const [active, setActive] = useState('');
   const [googleReturn,setGoogleReturn]=useState<{result:string;workspace:string}|null>(null);
@@ -252,14 +250,6 @@ export default function CampaignDashboard() {
     finally { setFormBusy(false); }
   }
 
-  async function authenticate(event: FormEvent) {
-    event.preventDefault();
-    await runAction(async () => {
-      const result = await api<{ user: User }>(signUp ? '/auth/signup' : '/auth/login', { method: 'POST', body: JSON.stringify({ name, email, password }) });
-      setUser(result.user); setPassword(''); await refreshWorkspaces();
-    });
-  }
-
   async function createWorkspace(event: FormEvent) {
     event.preventDefault();
     await runAction(async () => {
@@ -410,27 +400,12 @@ export default function CampaignDashboard() {
   }[page] || 'Overview');
 
   if (!loaded) return <div className="auth-loading"><div className="brand-mark">C</div><p>Loading CampaignOS…</p></div>;
-  if (!user) return <main className="auth-screen">
-    <div className="auth-brand"><div className="brand-mark">C</div><span>CampaignOS</span></div>
-    <section className="auth-card">
-      <p className="eyebrow">YOUR AUDIENCE, IN FOCUS</p>
-      <h1>{signUp ? 'Create your workspace' : 'Welcome back'}</h1>
-      <p className="muted">{signUp ? 'Start organizing your contacts and audiences.' : 'Sign in to continue to CampaignOS.'}</p>
-      <form className="form-stack" onSubmit={authenticate}>
-        {signUp && <label>Your name<input value={name} onChange={event => setName(event.target.value)} maxLength={100} /></label>}
-        <label>Email address<input type="email" required autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} /></label>
-        <label>Password<input type="password" required minLength={signUp ? 12 : 1} autoComplete={signUp ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} /></label>
-        <button className="button button-primary button-wide" disabled={formBusy}>{formBusy ? 'Please wait…' : signUp ? 'Create account' : 'Sign in'}</button>
-      </form>
-      <button className="text-button auth-switch" onClick={() => setSignUp(!signUp)}>{signUp ? 'Already have an account? Sign in' : 'New to CampaignOS? Create an account'}</button>
-      {error && <p className="form-error" role="alert">{error}</p>}
-    </section>
-    <p className="auth-footnote">Local development release · External sending requires explicit configuration.</p>
-  </main>;
+  if (!user) return <AuthPortal onAuthenticated={async account => { setUser(account); await refreshWorkspaces(); }}/>;
 
   if (!workspace) return <main className="auth-screen">
     <div className="auth-brand"><div className="brand-mark">C</div><span>CampaignOS</span></div>
     <section className="auth-card">
+      <a href="/account/security">Account security</a>
       <p className="eyebrow">ONE TEAM, ONE AUDIENCE</p><h1>Create a workspace</h1>
       <p className="muted">Create a workspace or accept an invitation to get started.</p>
       <form className="form-stack" onSubmit={createWorkspace}><label>Workspace name<input required value={workspaceName} onChange={event => setWorkspaceName(event.target.value)} maxLength={80} /></label><button className="button button-primary" disabled={formBusy}>Create workspace</button></form>
@@ -539,6 +514,7 @@ export default function CampaignDashboard() {
           {['OWNER', 'ADMIN'].includes(workspace.role) && <form className="invite-form" onSubmit={inviteContributor}><h3>Invite a contributor</h3><div className="invite-fields"><input type="email" required placeholder="name@company.com" value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} /><select value={inviteRole} onChange={event => setInviteRole(event.target.value)}>{(workspace.role === 'OWNER' ? ['ADMIN', 'CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST'] : ['CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST']).map(role => <option key={role}>{role}</option>)}</select><button className="button button-primary" disabled={formBusy}>Create invitation</button></div>{inviteToken && <textarea readOnly value={inviteToken} aria-label="Development invitation token" />}</form>}
         </section>}
 
+        {page === 'settings' && <AccountSecurity/>}
         {page === 'settings' && <section className="panel settings-panel"><div className="panel-heading"><div><h2>Workspace settings</h2><p>Workspace and account details.</p></div></div><div className="settings-row"><div><strong>Workspace name</strong><small>Current workspace</small></div><span>{workspace.workspace.name}</span></div><div className="settings-row"><div><strong>Your role</strong><small>Access level in this workspace</small></div><Badge status={workspace.role}>{workspace.role.replace('_', ' ')}</Badge></div><div className="settings-row"><div><strong>Theme</strong><small>Appearance preference is saved on this browser</small></div><button className="button button-secondary" onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} />Use {theme === 'dark' ? 'light' : 'dark'} theme</button></div></section>}
 
         {['analytics','deliverability','reputation','alerts'].includes(page)&&<AnalyticsDashboard key={active+':'+page} workspaceId={active} role={workspace.role} view={page as 'analytics'|'deliverability'|'reputation'|'alerts'} onNavigate={changePage} onCampaign={id=>{setOnboardingCampaign({workspace:active,id});changePage('campaigns');}}/>}
