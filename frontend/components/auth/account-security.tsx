@@ -1,13 +1,14 @@
 'use client';
 import { FormEvent,useEffect,useState } from 'react';
-import { api } from '../../lib/api';
+import { authApi as api } from './auth-api';
 export function AccountSecurity(){
   const [user,setUser]=useState<any>(null),[sessions,setSessions]=useState<any[]>([]),[config,setConfig]=useState<any>(null);
   const [password,setPassword]=useState(''),[code,setCode]=useState(''),[setup,setSetup]=useState<any>(null),[codes,setCodes]=useState<string[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  async function refresh(){const [me,list,c]=await Promise.all([api<any>('/auth/me'),api<any>('/auth/sessions'),api<any>('/auth/config')]);setUser(me.user);setSessions(list.sessions);setConfig(c);}
+  async function refresh(){try{const [me,list,c]=await Promise.all([api<any>('/auth/me'),api<any>('/auth/sessions'),api<any>('/auth/config')]);setUser(me.user);setSessions(list.sessions);setConfig(c);}catch(reason){setUser(null);throw reason;}}
   useEffect(()=>{try{const theme=localStorage.getItem('campaignos-theme');if(theme==='light'||theme==='dark')document.documentElement.dataset.theme=theme;}catch{}void refresh().catch(reason=>setError(reason.message));},[]);
   async function run(action:()=>Promise<void>){if(busy)return;setBusy(true);setError('');setNotice('');try{await action();}catch(reason){setError(reason instanceof Error?reason.message:'Unable to update account security.');}finally{setBusy(false);}}
   async function change(action:string){await run(async()=>{const result=await api<any>('/auth/mfa/'+action,{method:'POST',body:JSON.stringify({password,code})});setCodes(result.recoveryCodes);setSetup(null);setPassword('');setCode('');setNotice(action==='disable'?'Authenticator disabled. Other devices were signed out.':'Authenticator updated. Save your recovery codes now. Other devices were signed out.');await refresh();});}
+  if(!user)return <section className="account-security" aria-label="Account security"><p role="status">{error?'Account security is unavailable until your session is verified.':'Checking your session…'}</p>{error&&<a className="text-button" href="/auth/login">Sign in to continue</a>}</section>;
   return <section className="account-security" aria-labelledby="account-security-title"><div className="panel-heading"><div><p className="eyebrow">PERSONAL ACCOUNT</p><h2 id="account-security-title">Account security</h2><p>Manage email verification, your authenticator and signed-in devices.</p></div></div>
     {error&&<p className="form-error" role="alert">{error}</p>}{notice&&<p className="auth-status" role="status">{notice}</p>}
     <div className="account-security-grid"><article className="panel"><h3>Email ownership</h3><p>{user?.email}</p><p>{user?.emailVerified?'Your email is verified.':user?.legacyAccount?'Your existing account remains accessible. Verify your email to add an authenticator or connect new external accounts.':'Verification is required before signing in.'}</p>{!user?.emailVerified&&<button className="button button-secondary" disabled={busy} onClick={()=>void run(async()=>{const r=await api<any>('/auth/resend-verification',{method:'POST',body:JSON.stringify({email:user.email})});setNotice(r.message);})}>Send verification email</button>}<a className="text-button" href="/auth/forgot-password">Reset your password</a></article>

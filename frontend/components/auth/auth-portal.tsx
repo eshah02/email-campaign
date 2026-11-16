@@ -1,6 +1,6 @@
 'use client';
 import { FormEvent,useEffect,useState } from 'react';
-import { api } from '../../lib/api';
+import { authApi as api } from './auth-api';
 type Mode='login'|'signup'|'forgot'|'reset'|'verify';
 export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenticated?:(user:any)=>Promise<void>}){
   const [config,setConfig]=useState<{registrationMode:string;emailDeliveryAvailable:boolean}|null>(null);
