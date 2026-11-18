@@ -7,6 +7,7 @@ import { Database } from '../database';
 import { TransactionalEmail } from './transactional-email';
 import { base32,checkPassword,decryptMfa,deny,digest,email,encryptMfa,hashPassword,mfaConfigured,password,randomToken,recoveryHash,totpStep } from './crypto';
 import { cookieValue,Session,setAuthenticated } from './request-security';
+import { extensionsEnabled } from './security-settings';
 type Tx=Prisma.TransactionClient;
 const neutral={message:'If the account is eligible and email delivery is available, a link will be sent. Check your inbox and spam folder.'};
 const publicUser=(u:User)=>({id:u.id,email:u.email,displayName:u.displayName,emailVerified:!!u.emailVerifiedAt,legacyAccount:u.legacyAccount,mfaEnabled:!!u.mfaEnabledAt});
@@ -14,16 +15,22 @@ const publicUser=(u:User)=>({id:u.id,email:u.email,displayName:u.displayName,ema
 export class AuthService {
   private dummy?:Promise<string>;
   constructor(readonly db:Database,readonly mail:TransactionalEmail){}
-  config(){return{registrationMode:this.registrationMode(),emailDeliveryAvailable:this.mail.mode()!=='off',mfaAvailable:mfaConfigured()};}
+  async assertExtensionsReady(){
+    if(!extensionsEnabled())return;
+    const rows=await this.db.$queryRaw<{count:bigint}[]>`SELECT count(*) AS count FROM pg_tables WHERE schemaname=current_schema() AND tablename IN ('AuthMailEnvelope','AuthPasswordHistory','WorkspaceAuthPolicy')`;
+    if(Number(rows[0]?.count)!==3)throw Error('Reviewed auth completion migration required before AUTH_SECURITY_EXTENSIONS_ENABLED');
+  }
+  config(){return{registrationMode:this.registrationMode(),emailDeliveryAvailable:this.mail.mode()!=='off',mfaAvailable:mfaConfigured(),workspaceMfaPolicyAvailable:extensionsEnabled()};}
   registrationMode(){const mode=process.env.AUTH_REGISTRATION_MODE||'closed';return mode==='allowlist'?'allowlist':mode==='open'&&(process.env.NODE_ENV!=='production'||process.env.AUTH_SECURITY_REVIEW_APPROVED==='true')?'open':'closed';}
   async lock(tx:Tx,id:string){await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth:'+id}))`;}
   async event(kind:string,userId?:string,subjectHash?:string){await this.db.authSecurityEvent.create({data:{kind,userId,subjectHash}});}
-  async limit(key:string,max:number,windowMs:number){
+  async limit(key:string,max:number,windowMs:number,progressive=false){
     const id=digest('auth-limit:'+key);
     const rows=await this.db.$queryRaw<{count:number}[]>`INSERT INTO "AuthRateBucket" ("id","count","expiresAt") VALUES (${id},1,${new Date(Date.now()+windowMs)}) ON CONFLICT ("id") DO UPDATE SET "count"=CASE WHEN "AuthRateBucket"."expiresAt" < NOW() THEN 1 ELSE "AuthRateBucket"."count"+1 END,"expiresAt"=CASE WHEN "AuthRateBucket"."expiresAt" < NOW() THEN EXCLUDED."expiresAt" ELSE "AuthRateBucket"."expiresAt" END RETURNING "count"`;
     if(rows[0].count>max){await this.event('AUTH_THROTTLED',undefined,id);deny('Too many attempts. Try again later.',429);}
+    if(progressive&&rows[0].count>3)await new Promise(resolve=>setTimeout(resolve,Math.min(1500,100*2**(rows[0].count-4))));
   }
-  async limits(req:Request,operation:string,address?:string){await this.limit(`${operation}:network:${req.ip||req.socket?.remoteAddress||'unknown'}`,process.env.NODE_ENV==='production'?60:600,60000);if(address)await this.limit(`${operation}:subject:${address}`,operation==='login'?10:5,900000);}
+  async limits(req:Request,operation:string,address?:string){await this.limit(`${operation}:network:${req.ip||req.socket?.remoteAddress||'unknown'}`,process.env.NODE_ENV==='production'?60:600,60000);if(address)await this.limit(`${operation}:subject:${address}`,operation==='login'?10:5,900000,operation==='login');}
   async authenticate(req:Request){
     const token=cookieValue(req,'saas_session');if(!token)return;
     let claims:Session;
@@ -113,6 +120,8 @@ export class AuthService {
       if(purpose==='RESET'){
         // Password recovery never bypasses or disables an existing second factor.
         await this.secondFactor(tx,user,b.code);
+        await this.assertNewPassword(tx,user,b.password);
+        await this.rememberPassword(tx,user);
         await tx.user.update({where:{id:user.id},data:{passwordHash:hashed!,authVersion:{increment:1}}});
         await tx.authSession.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:new Date()}});
         await tx.authToken.updateMany({where:{userId:user.id,consumedAt:null},data:{consumedAt:new Date()}});
@@ -123,6 +132,74 @@ export class AuthService {
     return{message:purpose==='RESET'?'Password updated. Sign in again on each device.':'Email verified. You can now sign in.'};
   }
   async sessions(actor:Session){return{sessions:(await this.db.authSession.findMany({where:{userId:actor.sub,revokedAt:null,expiresAt:{gt:new Date()}},select:{id:true,createdAt:true,lastSeenAt:true,expiresAt:true,userAgent:true},orderBy:{createdAt:'desc'},take:100})).map(row=>({...row,current:row.id===actor.sid}))};}
+  async assertNewPassword(tx:Tx,user:User,value:string){
+    if(await checkPassword(value,user.passwordHash))deny('Choose a password you have not used recently',400);
+    if(extensionsEnabled()){
+      const history=await tx.authPasswordHistory.findMany({where:{userId:user.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:5,select:{passwordHash:true}});
+      for(const old of history)if(await checkPassword(value,old.passwordHash))deny('Choose a password you have not used recently',400);
+    }
+  }
+  async rememberPassword(tx:Tx,user:User){if(extensionsEnabled())await tx.authPasswordHistory.create({data:{userId:user.id,passwordHash:user.passwordHash}});}
+  async changePassword(req:Request,actor:Session,b:any,res:Response){
+    await this.limits(req,'change-password',actor.sub);
+    const value=password(b?.newPassword);
+    if(value!==b?.confirmPassword)deny('New passwords must match',400);
+    const hashed=await hashPassword(value);
+    await this.db.$transaction(async tx=>{
+      await this.lock(tx,actor.sub);const user=await tx.user.findUniqueOrThrow({where:{id:actor.sub}});
+      await this.reauthenticate(tx,user,{password:b?.currentPassword,code:b?.code});
+      await this.assertNewPassword(tx,user,value);await this.rememberPassword(tx,user);
+      await tx.user.update({where:{id:user.id},data:{passwordHash:hashed,authVersion:{increment:1}}});
+      await tx.authSession.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:new Date()}});
+      await tx.authToken.updateMany({where:{userId:user.id,consumedAt:null},data:{consumedAt:new Date()}});
+      await this.mail.enqueue(tx,user.id,'SECURITY');
+      await tx.authSecurityEvent.create({data:{userId:user.id,kind:'PASSWORD_CHANGED'}});
+    });this.clearCookie(res);return{message:'Password changed. Sign in again on every device.'};
+  }
+  async activity(actor:Session){
+    const user=await this.db.user.findUniqueOrThrow({where:{id:actor.sub}});
+    const days=Number(process.env.AUTH_SECURITY_RETENTION_DAYS||90);
+    const visibilityDays=Number.isInteger(days)&&days>=30&&days<=365?days:90;
+    const events=await this.db.authSecurityEvent.findMany({where:{createdAt:{gte:new Date(Date.now()-visibilityDays*86400000)},OR:[{userId:user.id},{subjectHash:digest(user.email),kind:{in:['LOGIN_FAILED','LOGIN_REJECTED']}}]},select:{id:true,kind:true,createdAt:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50});
+    return{events,visibilityDays};
+  }
+  async workspacePolicy(actor:Session,workspaceId:string){
+    if(!extensionsEnabled())deny('Workspace MFA policy awaits the reviewed security migration',503);
+    const member=await this.db.membership.findUnique({where:{workspaceId_userId:{workspaceId,userId:actor.sub}}});
+    if(!member||member.status!=='ACTIVE')deny('Workspace unavailable',403);
+    const policy=await this.db.workspaceAuthPolicy.findUnique({where:{workspaceId}});
+    return{requireMfa:policy?.requireMfa||false,enforceAfter:policy?.enforceAfter||null,canManage:member.role==='OWNER'};
+  }
+  async setWorkspacePolicy(req:Request,actor:Session,workspaceId:string,b:any){
+    if(!extensionsEnabled())deny('Workspace MFA policy awaits the reviewed security migration',503);
+    if(typeof b?.requireMfa!=='boolean')deny('Choose an MFA policy',400);
+    await this.limits(req,'workspace-policy',actor.sub);
+    return this.db.$transaction(async tx=>{
+      await this.lock(tx,actor.sub);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth-policy:'+workspaceId}))`;
+      const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId,userId:actor.sub}}});
+      if(!member||member.status!=='ACTIVE'||member.role!=='OWNER')deny('Workspace owner required',403);
+      const user=await tx.user.findUniqueOrThrow({where:{id:actor.sub}});await this.reauthenticate(tx,user,b);
+      if(!user.mfaEnabledAt)deny('Enroll an authenticator before managing this policy',403);
+      if(b.requireMfa){
+        const owners=await tx.membership.findMany({where:{workspaceId,status:'ACTIVE',role:'OWNER'},select:{user:{select:{mfaEnabledAt:true}}}});
+        if(owners.some(owner=>!owner.user.mfaEnabledAt))deny('Every active owner must enroll before requiring MFA',409);
+      }
+      const current=await tx.workspaceAuthPolicy.findUnique({where:{workspaceId}});
+      const enforceAfter=b.requireMfa?(current?.requireMfa?current.enforceAfter:new Date(Date.now()+7*86400000)):null;
+      const result=await tx.workspaceAuthPolicy.upsert({where:{workspaceId},create:{workspaceId,requireMfa:b.requireMfa,enforceAfter},update:{requireMfa:b.requireMfa,enforceAfter}});
+      await tx.authSecurityEvent.create({data:{userId:actor.sub,kind:b.requireMfa?'WORKSPACE_MFA_REQUIRED':'WORKSPACE_MFA_OPTIONAL'}});
+      return{requireMfa:result.requireMfa,enforceAfter:result.enforceAfter,canManage:true};
+    });
+  }
+  async enforceWorkspace(actor:Session,workspaceId:string){
+    if(!extensionsEnabled())return;
+    const policy=await this.db.workspaceAuthPolicy.findUnique({where:{workspaceId}});
+    if(policy?.requireMfa&&policy.enforceAfter&&policy.enforceAfter<=new Date()){
+      const user=await this.db.user.findUniqueOrThrow({where:{id:actor.sub}});
+      if(!user.mfaEnabledAt)deny('This workspace requires an authenticator. Enroll in Account security to continue.',403);
+    }
+  }
   async revoke(actor:Session,id:string){const result=await this.db.authSession.updateMany({where:{userId:actor.sub,id,revokedAt:null},data:{revokedAt:new Date()}});if(!result.count)deny('Session unavailable',404);await this.event('SESSION_REVOKED',actor.sub);return{ok:true};}
   async revokeAll(actor:Session,res:Response){await this.db.$transaction(async tx=>{await this.lock(tx,actor.sub);await tx.user.update({where:{id:actor.sub},data:{authVersion:{increment:1}}});await tx.authSession.updateMany({where:{userId:actor.sub,revokedAt:null},data:{revokedAt:new Date()}});await tx.authToken.updateMany({where:{userId:actor.sub,purpose:'MFA_LOGIN',consumedAt:null},data:{consumedAt:new Date()}});await tx.authSecurityEvent.create({data:{userId:actor.sub,kind:'ALL_SESSIONS_REVOKED'}});});this.clearCookie(res);return{ok:true};}
   async reauthenticate(tx:Tx,user:User,b:any){if(!await checkPassword(b?.password,user.passwordHash))deny('Unable to authenticate');await this.secondFactor(tx,user,b?.code);}
@@ -139,7 +216,14 @@ export class AuthService {
         if(!await checkPassword(b?.password,user.passwordHash))deny();
         const secret=decryptMfa(user.id,user.mfaPendingSecret),step=totpStep(secret,b.code,-1n);if(step===null)deny('Check your authenticator code',400);
         await tx.user.update({where:{id:user.id},data:{mfaSecret:user.mfaPendingSecret,mfaEnabledAt:new Date(),mfaPendingSecret:null,mfaPendingUntil:null,mfaLastStep:step}});
-      }else{if(!user.mfaEnabledAt)deny('Authenticator is not enabled',400);await this.reauthenticate(tx,user,b);if(action==='disable')await tx.user.update({where:{id:user.id},data:{mfaSecret:null,mfaEnabledAt:null,mfaPendingSecret:null,mfaPendingUntil:null,mfaLastStep:-1n}});}
+      }else{if(!user.mfaEnabledAt)deny('Authenticator is not enabled',400);await this.reauthenticate(tx,user,b);if(action==='disable'){
+        if(extensionsEnabled()){
+          const memberships=await tx.membership.findMany({where:{userId:user.id,status:'ACTIVE'},select:{workspaceId:true},orderBy:{workspaceId:'asc'}});
+          for(const member of memberships)await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth-policy:'+member.workspaceId}))`;
+        }
+        if(extensionsEnabled()&&await tx.workspaceAuthPolicy.count({where:{requireMfa:true,workspace:{members:{some:{userId:user.id,status:'ACTIVE'}}}}}))deny('A workspace requires MFA. Ask an enrolled owner to change its policy first.',409);
+        await tx.user.update({where:{id:user.id},data:{mfaSecret:null,mfaEnabledAt:null,mfaPendingSecret:null,mfaPendingUntil:null,mfaLastStep:-1n}});
+      }}
       await tx.authRecoveryCode.updateMany({where:{userId:user.id,consumedAt:null},data:{consumedAt:new Date()}});
       const codes=action==='disable'?[]:Array.from({length:10},()=>randomBytes(10).toString('hex'));
       if(codes.length)await tx.authRecoveryCode.createMany({data:codes.map(code=>({userId:user.id,codeHash:recoveryHash(user.id,code)}))});

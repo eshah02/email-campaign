@@ -3,6 +3,7 @@ require('reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
 const {PrismaClient}=require('@prisma/client'),{NestFactory}=require('@nestjs/core');
 test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{timeout:240000},async t=>{
+  if(process.env.AUTH_QA_SCHEMA_MIGRATIONS_APPROVED!=='true')throw Error('Separate approval required before creating a QA schema and applying migrations');
   process.loadEnvFile(path.join(__dirname,'../.env'));
   const url=new URL(process.env.DATABASE_URL);
   if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname)||url.searchParams.get('schema')&&url.searchParams.get('schema')!=='public')throw Error('Only an explicitly local public database may host a new QA schema');
@@ -11,6 +12,7 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
   assert.match(storage[0].directory.replaceAll('\\','/'),/^D:\/PostgreSQL\/18\/data$/i);
   const before=await Promise.all([admin.user.count(),admin.workspace.count(),admin.membership.count(),admin.contact.count(),admin.campaign.count()]);
   const schema='campaignos_auth75_'+Date.now();assert.match(schema,/^campaignos_auth75_\d+$/);
+  Object.assign(process.env,{AUTH_SECURITY_EXTENSIONS_ENABLED:'true',AUTH_EMAIL_KEYS:JSON.stringify({qa:crypto.randomBytes(32).toString('base64')}),AUTH_EMAIL_ACTIVE_KEY_ID:'qa',VERIFY_SMTP_ENABLED:'false'});
   await admin.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
   url.searchParams.set('schema',schema);process.env.DATABASE_URL=url.href;
   Object.assign(process.env,{NODE_ENV:'test',APP_ORIGIN:'http://localhost:3000',JWT_SECRET:crypto.randomBytes(40).toString('hex'),AUTH_REGISTRATION_MODE:'open',AUTH_EMAIL_MODE:'capture',AUTH_EMAIL_CAPTURE_ENABLED:'true',AUTH_EMAIL_DELIVERY_ENABLED:'false',AUTH_MFA_KEYS:JSON.stringify({test:crypto.randomBytes(32).toString('base64')}),AUTH_MFA_ACTIVE_KEY_ID:'test',ENABLE_CAMPAIGN_SENDING:'false',ENABLE_SMTP_PROBING:'false',SMTP_PROBING_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false',GOOGLE_GMAIL_SENDING_ENABLED:'false',ENABLE_ENGAGEMENT_TRACKING:'false',ENABLE_POSTMASTER:'false'});
@@ -19,7 +21,7 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
   const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{TransactionalEmail}=require('../dist/auth/transactional-email'),{AuthService}=require('../dist/auth/auth.service'),{bodyParsers}=require('../dist/http-parsers'),{totp}=require('../dist/auth/crypto');
   const app=await NestFactory.create(AppModule,{logger:false,bodyParser:false});app.use(bodyParsers());app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');
   const base=await app.getUrl(),db=app.get(Database),mail=app.get(TransactionalEmail),auth=app.get(AuthService);mail.onModuleDestroy();
-  const cookies={},secret='  Unique test account password  ';let owner,other,workspace,otherWorkspace,recoveryCodes=[],mfaSecret;
+  const cookies={};let secret='  Unique test account password  ',owner,other,workspace,otherWorkspace,recoveryCodes=[],mfaSecret;
   t.afterEach(async()=>{await db.authRateBucket.updateMany({data:{expiresAt:new Date(Date.now()-1000)}});});
   async function request(actor,route,method='GET',body,extra={}){const res=await fetch(base+'/api'+route,{method,headers:{'Content-Type':'application/json',Origin:'http://localhost:3000',...(cookies[actor]?{Cookie:cookies[actor]}:{}),...extra},...(body===undefined?{}:{body:JSON.stringify(body)})});const cookie=res.headers.get('set-cookie');if(cookie)cookies[actor]=cookie.split(';')[0];return{status:res.status,data:await res.json(),headers:res.headers};}
   async function good(actor,route,method='GET',body){const r=await request(actor,route,method,body);assert.ok(r.status<300,`Expected success for ${method} ${route}: ${r.status}`);return r.data;}
@@ -52,7 +54,7 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
       const a=await good('anonymous','/auth/forgot-password','POST',{email:owner.email}),b=await good('anonymous','/auth/forgot-password','POST',{email:'absent@example.test'});assert.deepEqual(a,b);
       const x=await good('anonymous','/auth/resend-verification','POST',{email:owner.email}),y=await good('anonymous','/auth/resend-verification','POST',{email:'absent@example.test'});assert.deepEqual(x,y);
       const expired=await delivery(owner.email,'reset-password');await db.authToken.updateMany({where:{userId:owner.id,purpose:'RESET'},data:{expiresAt:new Date(Date.now()-1000)}});assert.equal((await request('anonymous','/auth/reset-password','POST',{token:expired,password:secret})).status,400);
-      await good('anonymous','/auth/forgot-password','POST',{email:owner.email});const token=await delivery(owner.email,'reset-password');const results=await Promise.all([request('anonymous','/auth/reset-password','POST',{token,password:secret}),request('anonymous','/auth/reset-password','POST',{token,password:secret})]);assert.deepEqual(results.map(r=>r.status).sort(),[201,400]);assert.equal((await request('owner','/auth/me')).status,401);await good('owner','/auth/login','POST',{email:owner.email,password:secret});
+      await good('anonymous','/auth/forgot-password','POST',{email:owner.email});const token=await delivery(owner.email,'reset-password');const next='  First recovered account passphrase  ';const results=await Promise.all([request('anonymous','/auth/reset-password','POST',{token,password:next}),request('anonymous','/auth/reset-password','POST',{token,password:next})]);assert.deepEqual(results.map(r=>r.status).sort(),[201,400]);secret=next;assert.equal((await request('owner','/auth/me')).status,401);await good('owner','/auth/login','POST',{email:owner.email,password:secret});
     });
     await t.test('TOTP setup needs reauthentication, verifies before enabling and protects recovery codes',async()=>{
       assert.equal((await request('owner','/auth/mfa/setup','POST',{password:'wrong'})).status,401);
@@ -65,7 +67,7 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
     });
     await t.test('password recovery cannot bypass MFA and logout-all revokes every device',async()=>{
       await good('anonymous','/auth/forgot-password','POST',{email:owner.email});const token=await delivery(owner.email,'reset-password');assert.equal((await request('anonymous','/auth/reset-password','POST',{token,password:secret})).status,401);
-      await good('anonymous','/auth/reset-password','POST',{token,password:secret,code:recoveryCodes.shift()});assert.equal((await request('mfa','/auth/me')).status,401);
+      const next='  Second recovered account passphrase  ';await good('anonymous','/auth/reset-password','POST',{token,password:next,code:recoveryCodes.shift()});secret=next;assert.equal((await request('mfa','/auth/me')).status,401);
       await good('owner','/auth/login','POST',{email:owner.email,password:secret,code:recoveryCodes.shift()});await good('mfa','/auth/login','POST',{email:owner.email,password:secret,code:recoveryCodes.shift()});await good('owner','/auth/logout-all','POST');assert.equal((await request('mfa','/auth/me')).status,401);
     });
     await t.test('MFA disable and recovery-code replacement require password plus second factor',async()=>{

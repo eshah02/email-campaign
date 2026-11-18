@@ -98,6 +98,7 @@ model User {
   authRecoveryCodes AuthRecoveryCode[]
   authMail AuthMail[]
   authEvents AuthSecurityEvent[]
+  passwordHistory AuthPasswordHistory[]
   createdAt      DateTime     @default(now())
   memberships    Membership[]
   auditEvents    AuditEvent[]
@@ -169,7 +170,34 @@ model AuthMail {
   nextAttemptAt DateTime @default(now())
   leaseUntil DateTime?
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  envelope AuthMailEnvelope?
   @@index([state, nextAttemptAt])
+}
+
+model AuthMailEnvelope {
+  jobId String @id
+  payloadCiphertext String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  providerMessageId String?
+  job AuthMail @relation(fields: [jobId], references: [id], onDelete: Restrict)
+}
+
+model AuthPasswordHistory {
+  id String @id @default(uuid())
+  userId String
+  passwordHash String
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, createdAt])
+}
+
+model WorkspaceAuthPolicy {
+  workspaceId String @id
+  requireMfa Boolean @default(false)
+  enforceAfter DateTime?
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
 }
 
 model AuthSecurityEvent {
@@ -184,6 +212,7 @@ model AuthSecurityEvent {
 }
 
 model Workspace {
+  authPolicy WorkspaceAuthPolicy?
   experiments Experiment[]
   id              String              @id @default(uuid())
   name            String

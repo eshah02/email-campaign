@@ -13,8 +13,10 @@ export class AuthGuard implements CanActivate {
       protectOrigin(req);
     }
     await this.auth.authenticate(req);
+    const workspace=req.path.match(/^\/api\/workspaces\/([^/]+)(?:\/|$)/i);
+    if(workspace){let id:string;try{id=decodeURIComponent(workspace[1]);}catch{deny('Invalid workspace path',400);}const {session}=await import('./request-security');await this.auth.enforceWorkspace(session(req),id!);}
     // New grants to Google require actual email verification, including legacy accounts.
-    if(req.method==='POST'&&/^\/api\/workspaces\/[^/]+\/(?:integrations\/google(?:\/[^/]+)?\/(?:connect|reconnect)|deliverability\/postmaster\/[^/]+\/connect)$/.test(req.path)){
+    if(req.method==='POST'&&/^\/api\/workspaces\/[^/]+\/(?:integrations\/google(?:\/[^/]+)?\/(?:connect|reconnect)|deliverability\/postmaster\/[^/]+\/connect)$/i.test(req.path)){
       const {session}=await import('./request-security');const u=await this.auth.db.user.findUnique({where:{id:session(req).sub}});
       if(!u?.emailVerifiedAt)deny('Verify your email before connecting an external account',403);
     }

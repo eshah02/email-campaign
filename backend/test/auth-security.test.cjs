@@ -26,7 +26,7 @@ test('Transactional email is off by default and capture cannot run in production
   const saved={...process.env};try{
     for(const key of ['AUTH_EMAIL_MODE','AUTH_EMAIL_DELIVERY_ENABLED','AUTH_EMAIL_API_KEY','AUTH_EMAIL_FROM','AUTH_EMAIL_CAPTURE_ENABLED'])delete process.env[key];
     const adapter=new TransactionalEmail({});assert.equal(adapter.mode(),'off');await assert.rejects(adapter.send({to:'fixture@example.test',subject:'fixture',text:'fixture'},'one'));
-    process.env.AUTH_EMAIL_MODE='capture';process.env.AUTH_EMAIL_CAPTURE_ENABLED='true';process.env.NODE_ENV='production';assert.equal(adapter.mode(),'off');process.env.NODE_ENV='test';assert.equal(adapter.mode(),'capture');await adapter.send({to:'fixture@example.test',subject:'fixture',text:'fixture'},'one');assert.equal(adapter.captures.length,1);
+    process.env.AUTH_EMAIL_MODE='capture';process.env.AUTH_EMAIL_CAPTURE_ENABLED='true';process.env.NODE_ENV='production';assert.equal(adapter.mode(),'off');process.env.NODE_ENV='test';assert.equal(adapter.mode(),'off');Object.assign(process.env,{AUTH_SECURITY_EXTENSIONS_ENABLED:'true',AUTH_EMAIL_KEYS:JSON.stringify({test:crypto.randomBytes(32).toString('base64')}),AUTH_EMAIL_ACTIVE_KEY_ID:'test'});assert.equal(adapter.mode(),'capture');await adapter.send({to:'fixture@example.test',subject:'fixture',text:'fixture'},'one');assert.equal(adapter.captures.length,1);
     process.env.APP_ORIGIN='https://app.example.test/?token=bad';assert.throws(()=>appOrigin());
   }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
 });

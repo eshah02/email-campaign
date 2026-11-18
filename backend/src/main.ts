@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { bodyParsers } from './http-parsers';
 import { AppModule } from './module';
 import { ApiErrors } from './api-errors';
+import { AuthService } from './auth/auth.service';
 import { existsSync } from 'node:fs';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
@@ -20,6 +21,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bodyParser: false,
   });
+  await app.get(AuthService).assertExtensionsReady();
   const proxyHops = Number(process.env.AUTH_TRUST_PROXY_HOPS || 0);
   if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 2) throw new Error('AUTH_TRUST_PROXY_HOPS must be 0, 1 or 2');
   app.getHttpAdapter().getInstance().set('trust proxy', proxyHops || false);

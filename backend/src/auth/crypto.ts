@@ -5,8 +5,16 @@ export function deny(message='Unable to authenticate',status=401):never { throw 
 export const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 export const randomToken=()=>randomBytes(32).toString('base64url');
 export function email(value:unknown){if(typeof value!=='string')deny('Provide a valid email address',400);const result=value.trim().toLowerCase();if(result.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result))deny('Provide a valid email address',400);return result;}
-export function password(value:unknown){if(typeof value!=='string'||value.length<12||value.length>128||['password1234','123456789012','qwerty123456','passwordpassword'].includes(value.toLowerCase()))deny('Use 12–128 characters and avoid common passwords',400);return value;}
-const derive=(value:string,salt:Buffer)=>new Promise<Buffer>((resolve,reject)=>scrypt(value,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024},(error,key)=>error?reject(error):resolve(key)));
+const commonPasswords=new Set(['password1234','123456789012','qwerty123456','passwordpassword','password12345','password123456','1234567890123','12345678901234','123456789012345','1234567890123456','qwertyuiop123','qwertyuiopasdf','letmeinletmein','welcome12345','welcome123456','administrator','iloveyou12345','changeme12345','abc123abc123','asdfghjkl123','111111111111','000000000000','123123123123']);
+export function password(value:unknown){if(typeof value!=='string'||value.length<12||value.length>128||commonPasswords.has(value.trim().toLowerCase()))deny('Use 12–128 characters and avoid common passwords',400);return value;}
+let passwordWorkers=0;
+const passwordQueue:Array<()=>void>=[];
+const derive=async(value:string,salt:Buffer)=>{
+  if(passwordWorkers>=2){if(passwordQueue.length>=16)deny('Authentication busy. Try again shortly.',503);await new Promise<void>(resolve=>passwordQueue.push(resolve));}
+  else passwordWorkers++;
+  try{return await new Promise<Buffer>((resolve,reject)=>scrypt(value,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024},(error,key)=>error?reject(error):resolve(key)));}
+  finally{const next=passwordQueue.shift();if(next)next();else passwordWorkers--;}
+};
 export async function hashPassword(value:string){const salt=randomBytes(16);return `scrypt$v1$${salt.toString('hex')}$${(await derive(value,salt)).toString('hex')}`;}
 export async function checkPassword(value:unknown,hash:string){if(typeof value!=='string'||value.length>128)return false;if(hash.startsWith('$2'))return bcrypt.compare(value,hash);const [kind,v,salt,key,...rest]=hash.split('$');if(kind!=='scrypt'||v!=='v1'||rest.length||!/^[0-9a-f]{32}$/.test(salt)||!/^[0-9a-f]{64}$/.test(key))return false;return timingSafeEqual(await derive(value,Buffer.from(salt,'hex')),Buffer.from(key,'hex'));}
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
