@@ -1,8 +1,331 @@
 # Milestone 7.5 — Authentication, account recovery and security
 
-Implemented locally on **November 15, 2026**. No Vercel/Railway deployment, public registration enablement, campaign sending, live probing, production automation/experiment enablement, or external email delivery was performed.
+## November 19 — frontend completion after backend deployment
 
-**Release status — November 16, 2026:** **LOCAL migration completed and final selected validation passed; PRODUCTION release blocked pending the checklist below.** Local `email_saas` has 14 completed migrations and an empty Prisma diff; final runs passed 104 unit, 11 auth integration and 132 API regression tests (5 load skips), three browser flows, both builds and TypeScript checks. Existing records, `.env` and backup are intact. The later production-readiness audit used anonymous public HTTP GETs and read-only npm advisory queries only; no Railway database access/migration, deployment, production signup enablement or live email occurred. Earlier blocked/pending local entries are historical.
+The owner confirms `ef00387` (including Migration 15) deployed successfully to
+Railway; origin/main was independently verified at its full SHA. Pending-backend
+and pending-production-migration statements in older dated sections are historical.
+[FRONTEND-AUTH-RELEASE.md](FRONTEND-AUTH-RELEASE.md) is the current narrow release
+record. It adds password confirmation/visibility, signup readiness gating, local
+TOTP QR/manual setup, change-password and activity UI plus server-gated workspace
+MFA policy. It preserves all 37 protected files, the existing same-origin transport
+and proxy, and all deployed Prisma SQL/runtime backend code. No new migration or
+production configuration change is included. Tests and limitations are recorded in
+the release report; local mock verification is separate from production activation.
+
+## November 19 — public authentication readiness
+
+This dated result supersedes earlier current-status/test/dependency assertions.
+See [PUBLIC-AUTH-READINESS.md](PUBLIC-AUTH-READINESS.md) for exact gates, evidence,
+configuration, changed files, release ordering and rollback. Existing public mode
+is `AUTH_REGISTRATION_MODE=open`; production also requires
+`AUTH_SECURITY_REVIEW_APPROVED=true`. Neither was activated. Private live values
+are unavailable, so the exact reason the effective mode is closed is unconfirmed.
+
+The signup portal now withholds credential controls while configuration is pending,
+closed, unreachable or email delivery unavailable. Four browser checks and nine
+production-mode HTTP parent/child checks were added without weakening existing
+tests. Mocked Resend proves sender/link/encrypted-outbox/duplicate behavior, not
+actual inbox delivery. Current results: 142 unit/security, 11 PostgreSQL auth,
+10 persistence, 13 focused browser and six real-proxy PostgreSQL browser flows
+passed; both builds/typechecks and Prisma validation/status passed.
+
+The verified production archive was restored into a fresh isolated database,
+`campaignos_launch_1795029936395_6b3d5557ac`. Migration 15 passed in 7.972 seconds:
+15 completed migrations/82 public tables. Final native checks confirm original
+restored database 14/79 unchanged, rehearsal public records unchanged, archive and
+environment unchanged. It is retained, with fixtures in separate QA schemas.
+The empty archive does not establish production historical/current account counts.
+Production was not queried or migrated. All 37 protected files match baseline/HEAD;
+20-route browser coverage does not certify all populated business workflows.
+
+Fresh audits: frontend zero; backend 18 total (three high), omit-dev nine (three
+high). The older picomatch advisory is withdrawn; no speculative patch or Prisma
+upgrade was applied. Google clearance, production deployment identity/database
+provenance, real login/email evidence and separately approved production migration
+remain blockers. No push/deployment/production activation occurred.
+
+## November 18 — current authentication repair status
+
+**Production activation/release: NO-GO.** See the latest sections of
+LAUNCH-READINESS.md and SECURITY-INVESTIGATION.md for authoritative evidence.
+The actual production login failure is not diagnosed: private Railway logs,
+active database/user aggregates, APP_ORIGIN and deployment SHA remain unavailable.
+No production POST, settings change, database write, migration or deployment was
+performed. Authentication was not rebuilt and no provider/variable was introduced.
+
+Minimal local changes add safe auth-controller availability reporting (503 for
+allowlisted connection errors, code-only diagnostics, no automatic write retries),
+real HTTP failure/recovery tests, browser session-refresh checks and test-only
+failure diagnostics. Persistence fixtures now require a separate QA schema; the
+validation driver selects that schema explicitly. Password/hash compatibility,
+verification/MFA requirements, origin checks and cookie protections remain intact.
+
+Fresh evidence: 133 unit/security tests, builds/typechecks and Prisma validation
+passed. Corrected isolated suites passed 11 PostgreSQL auth, 10 persistence and
+eight synthetic HTTP checks. Six PostgreSQL-backed browser flows passed through
+the real local Next proxy (no API interception), across three widths/both themes,
+including refresh and 20 dashboard destinations. Nine focused Playwright tests
+passed; Windows teardown needed the owned test server stopped before clean exit.
+An earlier browser timeout and a later P1001 auth-suite preflight failure remain
+recorded. A clean full automation run passed 22/22, zero skips, including 10,000
+contacts, but read-only connection probes still intermittently fail. P1001's
+underlying cause and relevance to Railway login remain unconfirmed.
+
+The diagnostic driver initially added synthetic fixtures to disposable rehearsal
+public tables; the preservation check failed correctly. Fixtures are retained,
+not deleted, and the original baseline is unchanged. The corrected run isolates
+fixtures in QA schemas. Native checks confirm email_saas and the original restored
+backup retain unchanged public records and 14 migrations/79 tables each. Both
+verified backups/environment files are unchanged. Rehearsal retains 15/82 but its
+public data is no longer pristine. No original migration was applied.
+
+All 37 protected dashboard files match the baseline. No dashboard design,
+navigation, business workflow or shared UI source was changed. Browser navigation
+does not certify populated customer workflows or live provider operations.
+
+Fresh production captures now demonstrate security headers, unsigned-account
+credential gating and 307/308 replay rejection; old pending-deployment/header
+claims are historical. Seven pages/24 assets and offline desktop/mobile tests
+found no observed credential forwarding, but do not certify the entire deployment
+or clear Google's unresolved phishing warning. Backend dependency audits now show
+10 high findings in the full tree and three high in omit-dev; no automatic Prisma
+upgrade/force fix was attempted. Existing AUTH_* / APP_ORIGIN names remain intact.
+
+Required next gates: operator read-only production inspection and exact login
+symptom, connection/browser reliability diagnosis, dependency review, verified
+current backup/provenance, explicit release/Migration 15 approval, deployment
+integrity/operator login verification and Google clearance before public launch.
+
+## Launch sprint verification — November 16, 2026
+
+This is the current status and supersedes older "no database connection" and
+pending-test statements below. **No public launch approval, production deployment
+or original-database migration is implied.** Full plan and preservation audit:
+[LAUNCH-READINESS.md](LAUNCH-READINESS.md).
+
+- Original positively verified localhost:5432/email_saas, PostgreSQL18.6,
+  D:/PostgreSQL/18/data: **14** completed matching migrations; migration
+  `20261116130000_auth_completion` remains pending there. Railway was not connected
+  to or migrated. Its 14-migration state remains owner-reported.
+- The complete **15**-migration chain passed in temporary database
+  `campaignos_launch_1794841209223_ace7415617`, under a generated role with no
+  original public-table write privileges. All three new tables, 13 columns,
+  six PK/FK constraints and four indexes were inspected. The pending migration
+  is additive/backward compatible with extensions held off. Separate approval
+  is still required for original-local or Railway application.
+- **Fresh results:** 123 unit tests; 8 synthetic HTTP auth checks; 20 real
+  PostgreSQL auth/persistence tests; 137 Milestones1–8 API/load tests; 3 mocked
+  responsive browser cases; 6 PostgreSQL-backed browser flows. Final counts:
+  zero failures/skips. Node totals include parent containers. Both builds,
+  TypeScript checks, Prisma validation and built header/callback checks pass.
+  All five 10,000-record workloads actually passed, including analytics repair.
+- Durable email restart/lease concurrency, failure/rollback, encrypted envelopes,
+  working links, history/current-password protection, login activity, session
+  revocation and owner-MFA grace/recovery were exercised against PostgreSQL.
+  Mail was captured/mocked only. Browser flows covered signup/verification,
+  workspace creation, all 20 dashboard destinations, MFA/recovery/session flows
+  at 1440/820/390px in both themes. Populated customer browser workflows and
+  real external delivery/provider grants remain unverified.
+- The original all-schema canonical DDL, history and all 79 public-table counts/
+  digests match preflight. Environment hashes and the 66,629,640-byte verified
+  backup are unchanged. Temporary DB/role were removed only after verified
+  successful tests and positive cleanup identity checks.
+- Test-only fixes address role inheritance, SQL RESTRICT error classification,
+  valid workspace-role fixtures, password-reuse-aware recovery cases and precise
+  browser selectors/capture bounds. A transient sending HTTP500 plus dependent
+  failures occurred in an intermediate attempt; repeated serial/full-load runs
+  passed without changing protected sending code. Cause remains unconfirmed.
+  Earlier failed attempts are retained, not relabeled as passes.
+- **Dashboard preservation:** all 37 protected tracked frontend files match
+  sprint-start and HEAD; no protected dashboard/shared component was changed.
+  Dedicated auth additions and global-header/config diffs predate this sprint.
+  No independent historical screenshot pixel-diff is claimed.
+- Fresh audits: frontend0; backend20 (3high/14moderate/3low), production-only9
+  (3high/6moderate). Prisma/deepmerge risk remains; omitting dev dependencies alone
+  does not remove it. See launch plan for reachability evidence and acceptance gate.
+- Anonymous production GET inspection reconfirms both health endpoints200 and
+  registration closed, email/MFA unavailable. Deployed security headers are still
+  missing; local fixes have not been pushed. Safe Browsing clearance remains
+  unresolved and **public launch is NO-GO**.
+
+Evidence: `.tmp/launch-readiness/isolated-1794840864699-82fe5cb378/report.json`,
+its attempt/test logs and `evidence/browser.json`; `public-review.json`,
+`source-review.json` and full/production audit JSON under `.tmp/launch-readiness/`.
+No commit, push, production activation, environment edit or real email occurred.
+
+## Completion follow-up — November 16, 2026
+
+This section supersedes older completion/readiness statements below. The starting
+tree was clean at `0038c96`; a source archive is preserved under the ignored D:
+`.tmp/auth75-completion/` directory. No commit, push, deployment, database connection,
+migration, customer write, real email or feature activation was performed. The
+owner's 14-migration/proxied-health confirmations are accepted context, not newly
+measured production results. Existing `.env` files and verified backups are intact.
+
+### Completed code
+
+- Restored nosniff, frame denial, no-referrer, permissions policy and restrictive
+  base/object/frame/form CSP headers. The failing tracked test was reproduced
+  (`config.headers is not a function`) and now passes without removing assertions.
+  No rewrite/origin/callback logic was changed by the header fix. Nonce-based
+  script CSP remains separate hardening: an untested `script-src` would break
+  Next's inline hydration. Built-page and both callback fallback HTTP checks pass.
+- Replaced per-attempt token/key generation with an encrypted, persistent outbox.
+  One job prepares one token and sender/recipient/body snapshot atomically, then
+  reuses `campaignos-auth/<job-id>` across processes/leases/retries. Earlier links
+  are not invalidated by retries or another resend. The 256-bit token hash remains
+  in AuthToken; the recoverable link exists only inside authenticated encrypted
+  payload storage, test memory, browser confirmation and provider transport.
+- Resend requests retain redirect rejection and a 10-second timeout. Permanent
+  errors stop; 429/5xx retries are bounded with Retry-After handling. Acceptance
+  followed by metadata failure retries the same payload/key. Unresolved ambiguity
+  or idempotency conflict becomes `UNCERTAIN`, never a fresh-key resend. Provider
+  IDs are recorded when available; `DONE` is acceptance, not inbox delivery.
+  At most three attempts run within 23 hours of job creation (reset jobs 30 minutes),
+  inside Resend's 24-hour deduplication window. Verification expiry is now at most
+  23 hours. Distinct explicit user requests can create distinct logical jobs.
+  [Resend's idempotency contract](https://resend.com/docs/dashboard/emails/idempotency-keys).
+- Added signed-in `POST /api/auth/change-password` with current password, required
+  confirmation, enrolled second factor, account lock, current-password reuse
+  rejection, session/token revocation and queued security notice in one transaction.
+  Policy deliberately signs out **every** device, including the current one.
+  Reset also rejects current/recent password reuse. With extensions enabled,
+  checks include five previous hashes; history begins on subsequent rotations,
+  without rewriting existing hashes or backfilling unverifiable password history.
+- Added password confirmation/show-hide controls; local `qrcode.react` SVG MFA
+  rendering alongside the manual key; recent account sign-in/security activity
+  (`GET /api/auth/security`), scoped to the authenticated user with no returned
+  email/IP/subject hashes. Unknown-email responses remain neutral.
+- Added optional owner-managed workspace policy at
+  `GET/POST /api/auth/workspaces/:id/policy`. It defaults absent/optional. Changes
+  require owner membership, password plus MFA, all active owners enrolled and
+  seven days of grace. Policy blocks workspace access without MFA after grace,
+  preserves account/recovery/settings access, and prevents removing a required
+  authenticator until an enrolled owner changes policy. Guard tests cover mixed
+  case and percent-encoded paths. Google/Postmaster ownership checks also cover
+  case-insensitive Express routes. Workspace policy locks coordinate with MFA
+  disabling. Encourage two enrolled owners; no support bypass was introduced.
+- Added progressive temporary login delays, a larger local common-password list
+  and bounded scrypt work (two active operations, 16 waiting, overflow 503).
+  Existing per-subject/network buckets, exact origins, cookie security and tenant
+  permissions remain. The denylist is not an exhaustive breached-password service.
+- Defined 90-day security activity visibility/retention policy (30–365 configurable),
+  with latest 50 events shown. The dry-run offline retention tool needs a separate
+  deletion approval to apply; neither mode was executed. There is no automatic
+  deletion of auth/customer data. See [recovery runbook](AUTH-RECOVERY-RUNBOOK.md)
+  for lost-factor/key incidents, independent support verification and legal holds.
+
+### Pending migration and actual configuration
+
+`20261116130000_auth_completion` is a **new, unapplied** transaction creating only
+`AuthMailEnvelope`, `AuthPasswordHistory`, `WorkspaceAuthPolicy`, one history index
+and three restrictive foreign keys. It contains no existing-row update, drop,
+reset, credential change or backfill. Offline Prisma schema diff agrees with these
+objects; validation passes. New empty-table indexes are regular indexes. Foreign
+key metadata can briefly lock referenced AuthMail/User/Workspace tables; the SQL
+uses 5-second lock and 30-second statement limits. Structural review is not a
+PostgreSQL apply/restore/locking rehearsal. **Separate reviewed migration approval
+is required even for a new QA schema.** Both existing databases remain at their
+reported 14 migrations; the repository now contains 15 migration directories.
+
+The default-off extension gate avoids querying new tables on the existing schema.
+Startup checks table availability before serving if an operator enables it. Basic
+password change/current-password reuse/activity/headers need no new tables;
+persisted mail, historical passwords and workspace policies need the new migration.
+There is no unsafe legacy delivery fallback. Capture also requires extension/key
+configuration in isolated tests. Old queued jobs have no envelope until first
+preparation: do not enable them blindly after release. Previously attempted jobs
+without an envelope are quarantined UNCERTAIN, never regenerated. Review or reconcile
+pre-existing attempted jobs against provider records under separate approval,
+because the former per-attempt implementation cannot retroactively establish
+whether those jobs were accepted or recover their exact payloads.
+
+New Railway-only settings (examples, not active configuration):
+
+| Variable | Purpose / format / safe setting |
+| --- | --- |
+| `AUTH_SECURITY_EXTENSIONS_ENABLED` | Boolean string; **false** until migration, rehearsal and release approval |
+| `AUTH_EMAIL_KEYS` | Dedicated JSON key-ID → standard base64 32-byte AES key ring; **{}** placeholder; retain old IDs and protect backups |
+| `AUTH_EMAIL_ACTIVE_KEY_ID` | Existing key ID, 1–40 `[A-Za-z0-9_-]`; blank until privately provisioned |
+| `AUTH_SECURITY_RETENTION_DAYS` | Integer 30–365; default **90**; activity window and operator-approved purge policy |
+
+Existing `AUTH_EMAIL_MODE=off`, `AUTH_EMAIL_DELIVERY_ENABLED=false`,
+`AUTH_EMAIL_CAPTURE_ENABLED=false`, registration closed/review false, dedicated
+MFA keys, APP_ORIGIN, verified proxy trust and all campaign/probe/automation holds
+remain required. No secret belongs in Vercel or NEXT_PUBLIC variables. Preserve
+the already-working Vercel API origin and Google/Postmaster callback configuration;
+do not repeat proxy setup. `AUTH_RETENTION_DELETE_APPROVED` is an offline operator
+guard, deliberately absent from the application example. QA gates and engine
+overrides must never be copied into production.
+
+### Dependency results
+
+Fresh official-registry audit before changes: frontend **0**; backend **24**
+(8 high, 11 moderate, 5 low). Scoped overrides update Multer to patched 2.5.0,
+glob's 10.x chain to 10.5.0, and external-editor's tmp to 0.2.7. Regression tests
+exercise normal/rejected/aborted multipart handling and CLI temp-file lifecycle.
+Prisma/client remain **6.19.3**; no forced audit fix or Prisma upgrade occurred.
+
+After updates: frontend **0**; backend **20** (3 high, 14 moderate, 3 low, 0 critical).
+The three high package findings are **deepmerge-ts 7.1.5 → @prisma/config → prisma**;
+the published patch is 8.0.0, a major dependency change needing compatibility
+review or an upstream backport. Moderate findings remain in Nest, glob/minimatch,
+ExcelJS/uuid, file-type, Angular tooling and ajv; low findings include webpack and
+deepmerge. Do not equate fewer high findings with a clean runtime/build supply
+chain. No exploit of the Prisma configuration path was demonstrated, and the
+unchanged version is not declared safe. A clean production-pruned/Linux audit
+and resolved release risk assessment are still needed.
+
+### Actual validation and skipped work
+
+Current evidence is under `.tmp/auth75-completion/`; browser screenshots are
+synthetic fixtures in `frontend/test-results/auth-security/`.
+
+| Check | Result |
+| --- | --- |
+| Backend unit/security/dependency suite | **123 passed**, 0 failed/skipped; includes restored header/proxy/callback assertions, outbox retry/concurrency/ambiguity/rollback, policy/ownership path boundaries, KDF capacity and throttle tests |
+| Synthetic HTTP auth integration | **8 passed**, 0 failed/skipped (7 subtests plus container); real Nest routes/guard/service/crypto and synthetic repository: signup/verification, password change, MFA enrollment/replay/recovery, reset with MFA/reuse checks, activity, sessions and origin/registration gates; no Prisma connection |
+| Responsive mock-only auth flows | **3 passed**: 1440 dark, 820 light, 390 dark; confirmation/show-hide, QR/manual key, activity, policy, password change, no horizontal overflow; external requests blocked |
+| Built HTTP smoke | Headers and both OAuth/Postmaster fallback routes passed, deliberately unreachable local backend; no provider callback exchange |
+| Backend/frontend builds and TypeScript | **Passed** |
+| Prisma validation and offline schema diff | **Passed**, no database connection |
+| Existing PostgreSQL auth integration + 132 API regressions/load/database browser suite | **NOT RUN**: these helpers create schemas/apply migrations or write data, requiring separate approval; historical totals are not reused as current passes |
+| Live provider/cookies/OAuth, Linux production build, database restore/preservation rehearsal | **NOT RUN / unverified**; requires approved staging/infrastructure and migration |
+
+Initial browser runs failed due to the Next route-announcer alert matching a broad
+locator and a label selector including option text. Assertions were scoped to the
+auth region/combobox; no product behavior was weakened. Windows sandbox cleanup
+stalled; only the identified server started by that test was terminated, then the
+successful rerun used a separately managed loopback server. Normal Prisma client
+generation hit a locked Windows query DLL even outside the sandbox. Generation
+then succeeded with an identical D: engine copy under a different filename; native
+engine mode was verified restored (no-engine generation was temporary). No running
+backend/database process was stopped or original DLL replaced. Production must
+regenerate its own Linux engines without Windows overrides.
+
+### Changed files and release gate
+
+| Area | Files |
+| --- | --- |
+| Backend | `src/auth/auth.controller.ts`, `auth.guard.ts`, `auth.service.ts`, `crypto.ts`, `transactional-email.ts`, new `security-settings.ts`, `src/main.ts` |
+| Data/config | `prisma/schema.prisma`, new auth_completion migration, `auth.env.example`, package manifest/lock; no `.env` |
+| Frontend | `next.config.ts`, `app/auth.css`, auth portal/account security, new password-field/change-password/workspace-mfa-policy components, package manifest/lock |
+| Tests/tools | new `auth-completion.test.cjs`, `auth-memory.cjs`, `auth-completion-api.cjs`, `dependency-regression.test.cjs`; updated auth security/fixtures/integration/QA guard/browser harness; new auth Playwright config/spec and offline `scripts/auth-retention.cjs` |
+| Docs | this file, `SECURITY-INVESTIGATION.md`, `README.md`, new `AUTH-RECOVERY-RUNBOOK.md` |
+
+Before activation: review these local changes and unresolved dependencies, approve
+and rehearse only the new migration with a fresh tested backup in isolation, run
+the real PostgreSQL regressions and preservation comparisons, provision dedicated
+outbox/MFA keys, verify exact-origin cookies/proxy ingress and support/key recovery,
+review old mail jobs, then obtain explicit release and controlled-delivery approval.
+Keep signup and unrelated sending/engines closed. Roll back application/config
+without dropping additive tables or deleting customer records. Google Safe Browsing
+still needs its own evidence-based investigation/review; no clearance is claimed.
+
+Core implementation was committed in **a281823** and is included in **0038c96**. The owner confirms both local and Railway databases have 14 completed migrations and Vercel `/api/health` reaches Railway. Those completed steps were not repeated. The completion changes below are local working-tree changes, not pushed or deployed.
+
+**Current status — November 16, 2026:** headers, retry safety, password change/history, QR setup, activity and optional workspace MFA code are implemented locally. **A new three-table additive migration is prepared but NOT applied, pending separate approval.** Persistent mail, password history and workspace policies remain off by default behind `AUTH_SECURITY_EXTENSIONS_ENABLED`. No database, `.env`, signup setting, external delivery, campaign feature, deployment or backup was changed. **Production activation remains blocked.** See **Completion follow-up** at the start for current validation and remaining gates. Earlier 104/11/132 test totals, pending-migration entries, untracked-file statements and HTTP snapshots are historical evidence, not current test or production assertions.
 
 ## Implemented behavior
 

@@ -1,5 +1,78 @@
 # CampaignOS
 
+**November 19 — remaining authentication release:** backend commit `ef00387` and
+Migration 15 are reported successfully deployed by the owner. This candidate is
+based on that exact GitHub main SHA; it adds the remaining authentication UI and
+tests without backend runtime/schema changes. Use
+[FRONTEND-AUTH-RELEASE.md](FRONTEND-AUTH-RELEASE.md) for the current file scope,
+validation and controlled deployment impact. Older pending-backend/migration
+statements below are historical. Signup, delivery and extensions are not enabled
+by this release. Google clearance remains unresolved; public launch stays NO-GO.
+
+**Current status — November 19: local public-auth readiness passed; production
+activation remains NO-GO.** [PUBLIC-AUTH-READINESS.md](PUBLIC-AUTH-READINESS.md)
+supersedes historical counts below and contains the exact existing signup/email
+gates, changed files, backend-first release and rollback instructions. Signup now
+collects no credentials until policy and delivery are ready. Current results:
+142 unit/security, 11 PostgreSQL auth, 10 persistence, 13 focused browser tests and
+six real-proxy PostgreSQL browser flows passed; builds/types/Prisma passed.
+A fresh retained isolated rehearsal passed Migration 15 (15 migrations/82 tables),
+with public records unchanged. All 37 protected files match the baseline/HEAD.
+Production login and real Resend inbox delivery remain unverified. Signup is closed,
+Google's phishing warning unresolved, and three high backend dependency findings
+remain. No production settings, records, migrations or deployment were changed.
+
+**Launch status (November 18): NO-GO for production release/public signup.** See
+[LAUNCH-READINESS.md](LAUNCH-READINESS.md) for the final release/configuration plan,
+Safe Browsing and dependency gates, manual Git/deployment ordering and the
+**Existing Dashboard and Milestones1–8 Preservation Audit**. Protected dashboard
+source is unchanged. Current checks passed: 133 unit/security, 8 synthetic HTTP,
+11 PostgreSQL auth, 10 persistence, 9 focused browser checks and 6 real-proxy
+PostgreSQL browser flows; builds/types/schema validation pass. The full automation
+suite passed 22/22 including 10,000 contacts, but later P1001 reproductions and an
+earlier browser timeout remain recorded. Production login's root cause is still
+unconfirmed pending private read-only Railway evidence. Original databases retain
+14 migrations; the Migration 15 rehearsal is retained locally. Its public schema
+contains synthetic fixtures from a corrected diagnostic isolation error and is
+no longer pristine. Original databases, backups and environment files remain
+unchanged. Production signup is closed, email delivery unavailable and MFA
+configuration available; successful account login and Google clearance are
+unverified. No production push, migration or deployment was performed.
+
+## Authentication and account security — Milestone 7.5
+
+Core authentication is tracked in main at `0038c96` (introduced by `a281823`).
+The owner reports 14 migrations applied locally/on Railway and a passing Vercel
+API health proxy; do not repeat that setup. The current local completion work adds
+security headers, persistent Resend retry handling, signed-in password changes,
+password confirmation/visibility, local authenticator QR rendering, login activity,
+optional workspace MFA policy and bounded password work/progressive throttling.
+Auth-only database availability errors now return a safe 503 without automatic
+write retries or logging exception details. Existing Railway variable names and
+password-hash/session/MFA protections are preserved.
+
+**Do not activate the new extensions yet.** The new
+`20261116130000_auth_completion` migration is prepared for separate review only.
+Keep `AUTH_SECURITY_EXTENSIONS_ENABLED=false`, public registration closed and
+live email/campaign/probe/automation/experiment features off. Resend now requires
+the approved migration plus a dedicated outbox key ring; it has no unsafe fallback.
+Backend settings are documented in [backend/auth.env.example](backend/auth.env.example).
+Never replace `.env` or put secret values in `NEXT_PUBLIC_*` variables.
+
+See [MILESTONE-7.5.md](MILESTONE-7.5.md) for current tests, changed files and
+migration/release gates; [SECURITY-INVESTIGATION.md](SECURITY-INVESTIGATION.md) for
+unresolved findings; and [AUTH-RECOVERY-RUNBOOK.md](AUTH-RECOVERY-RUNBOOK.md) for
+support recovery, ambiguous-email handling and operator-reviewed retention.
+
+Safe checks after building backend: `node --test test/*.test.cjs` and
+`node --test test/auth-completion-api.cjs` (synthetic repository, no PostgreSQL).
+The responsive mock-only browser suite uses
+`node node_modules/@playwright/test/cli.js test --config=playwright.auth.config.ts`
+from frontend after a production build. Existing PostgreSQL integration/regression
+suites create schemas and apply migrations; **do not run them without separate
+reviewed approval**. The common QA gate is `AUTH_QA_SCHEMA_MIGRATIONS_APPROVED`;
+setting it is not approval by itself. Historical test totals are not current results.
+
 ## Google email connection and customer onboarding
 
 Open **Getting started** for the resumable six-step workspace setup: Google authorization, sender details, existing contact importer, eight original templates, and campaign readiness. Personal Gmail and Google Workspace share a secure code/PKCE flow. The Gmail API adapter uses the existing approval, consent, suppression, scheduling and delivery queue; API acceptance is explicitly separate from confirmed delivery. Custom SMTP remains available.
@@ -173,7 +246,7 @@ Dependencies added: backend ExcelJS for server-side workbook parsing; frontend `
 
 ## Remaining scope
 
-- Local authentication still needs email ownership verification, invitation delivery, production origins, rate limiting, and deployment hardening before public use. Development invitations return their token to the authorized inviter.
+- Authentication now implements ownership verification, recovery, MFA, revocable sessions and throttling. Production key/email/proxy verification, the reviewed completion migration, remaining dependency remediation and Safe Browsing investigation remain release gates. Invitation email delivery is separate; development invitations return their token to the authorized inviter.
 - Backend audit findings remain in the existing NestJS/Prisma stack and ExcelJS dependency tree. Broad upgrades were not performed. Review `npm audit` before public deployment. The frontend dependency audit was clean after installation.
 - No separate queue service, import cancellation, retry of permanent failures, or scheduled cleanup of abandoned previews. Successful batches survive failure; use skip/update when reimporting.
 - Custom-field segment rules target strings. Rule editing uses remove/add. Import mapping covers standard profile fields, not tags/custom JSON.

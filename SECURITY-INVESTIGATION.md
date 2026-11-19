@@ -1,11 +1,560 @@
 # CampaignOS security investigation
 
-Investigation dates: **November 15–16, 2026**. Changes remain **not deployed**. The site has **not been cleared as safe**. See the latest production-readiness section for the confirmed private-IP rewrite error, current dependency audit and release gates; earlier findings describe the checkout/deployment at their recorded times. Google's warning remains unresolved pending evidence-based remediation and owner review.
+## November 19 — remaining frontend release after deployed backend ef00387
 
-## Outcome and evidence boundaries
+Backend deployment/Migration 15 success is owner-confirmed. The remaining release
+keeps same-origin/no-redirect credential transport and existing security headers
+unchanged, with signup credentials withheld until server policy and delivery are
+ready. MFA QR rendering is local SVG; no setup key is sent to a QR service.
+Additional auth forms call the already deployed endpoints; workspace policy UI
+stays hidden while the server extension flag is false. No dashboard/shared source,
+backend runtime, schema, production variables or customer records are changed.
+
+See [FRONTEND-AUTH-RELEASE.md](FRONTEND-AUTH-RELEASE.md) for current scope, tests,
+dependency results and deployment limits. Older "backend not deployed/Migration 15
+pending" statements are historical. Google's reported login-phishing warning has
+no verified clearance; this UI change is not proof of Google's root cause or a
+successful production login. No review submission or public activation is implied.
+
+## November 19 — current public-auth readiness evidence
+
+**Public activation NO-GO; actual production login unverified.**
+[PUBLIC-AUTH-READINESS.md](PUBLIC-AUTH-READINESS.md) supersedes earlier dated test
+and dependency counts and gives the manual Google review/release procedure.
+Fresh anonymous captures (November 18 19:35 UTC / November 19 00:35 Pakistan)
+again show registration closed, email delivery unavailable and MFA available.
+Seven pages/24 assets had valid TLS and no observed foreign embedded resources.
+Offline captured-asset desktop/mobile tests kept synthetic login on same-origin
+auth and blocked foreign return destinations; no production auth POST occurred.
+Private deployment identity and whole-deployment integrity remain unverified.
+
+Confirmed local fix: signup previously rendered credential fields before policy
+configuration arrived and while email delivery was offline. It now withholds
+those controls until policy/delivery readiness. Built local signup HTML has zero
+password fields; sampled deployed signup HTML still has one before hydration.
+This is not established as Google's classification cause. No protected dashboard
+file changed. All 37 match baseline/HEAD; production code was not deployed.
+
+142 unit/security, 21 PostgreSQL auth/persistence, 13 focused browser and six
+real-proxy browser flows passed, with mock/capture delivery only. Fresh isolated
+Migration 15 rehearsal passed 15/82 with public records preserved; source database,
+backup and environment unchanged. Actual Resend delivery and production login
+remain untested. Historical local P1001 evidence is not a Railway failure or a
+demonstrated connector fix.
+
+Fresh dependency audit: frontend zero; backend full 18 (3 high/14 moderate/1 low),
+omit-dev nine (3 high/6 moderate). Three high findings remain in the
+deepmerge-ts/@prisma/config/Prisma chain. The picomatch advisory is now
+[withdrawn](https://github.com/advisories/GHSA-fc5q-39xc-vjpf); proposed 4.0.8
+was unavailable in registry metadata. No package change/force upgrade was made.
+Google's reported login-phishing warning remains unresolved; no review was
+submitted or warning bypassed. Manual review follows actual approved remediation
+deployment; public signup requires clearance and explicit activation approval.
+
+## November 18, 2026 — current auth and deployed-artifact audit
+
+**Public launch NO-GO; production login root cause UNCONFIRMED.** This update
+supersedes older deployment/header/Git assertions below. No production login,
+reset, signup, migration, settings change, deployment or Google review submission
+was performed. No real account credentials were used.
+
+### Confirmed deployed evidence
+
+- Public HTTPS login/signup and proxy/backend health return 200; anonymous
+  auth/me returns 401. Registration is closed, email delivery unavailable and MFA
+  configuration available. None of these verifies an existing account's login.
+- Seven current public pages and 24 same-origin static assets were captured
+  without executing production scripts, following redirects or submitting forms.
+  TLS validation passed; no unexpected embedded resource origins were observed.
+- Captured deployed assets were executed offline at 1440/390px, with every request
+  intercepted, service workers blocked and WebSockets closed. Synthetic login
+  submitted only to `/api/auth/login`, used current-password autocomplete, ignored
+  a foreign next parameter and made zero external/production requests. Closed
+  signup displayed no password controls after hydration; unsigned Account Security
+  showed no password inputs. No browser page errors occurred.
+- Four offline tests of the captured deployed login refused both same-origin and
+  foreign 307/308 credential replays: one original POST and zero replays each.
+  PH-01/PH-02 below are therefore observably remediated in the sampled current
+  deployment, rather than merely pending local fixes. Exact deployment SHA remains
+  unverified. This is not a successful production-account login test.
+- Frontend now sends CSP, DENY framing, nosniff, no-referrer, Permissions-Policy
+  and HSTS. PH-03's missing-header evidence is historical. CSP still lacks
+  script-src/connect-src restrictions; headers do not prove absence of injection.
+  Direct Railway responses lack some frontend protections; intended browser auth
+  remains same-origin through Vercel. Do not weaken origin checks or CORS.
+
+Fresh captures, TLS metadata/hashes, offline results and redirect tests are in
+`.tmp/production-snapshot-rehearsal/1795001699832-43ce7b7b91/`
+`auth-browser-1795006847881/production-artifacts/`. Earlier same-day public header
+inspection is `.tmp/launch-readiness/public-review.json`. These are local evidence,
+not permission to publish private logs or customer information.
+
+### Local auth review and minimal repair
+
+Reviewed safeguards include exact-origin CSRF checks, request bounds, same-origin
+transport, bcrypt compatibility/scrypt, persistent throttling, eight-hour DB-backed
+sessions, JWT issuer/purpose validation, authVersion revocation and production
+HttpOnly/Secure/Lax host-only cookies. Legacy accounts do not require retroactive
+verification; new nonlegacy unverified accounts receive 403. Enrolled MFA requires
+fresh TOTP/recovery codes; configuration availability alone does not enforce MFA
+on everyone. Recovery does not bypass MFA; session cookies still require DB
+validation. These safeguards were tested locally, not with production credentials.
+
+Confirmed local P1001 failures could surface as generic 500s. The dedicated auth
+controller now maps allowlisted availability errors to a neutral 503, logs only
+the code, and never retries ambiguous authentication writes. New Nest HTTP tests
+assert no session/cookie during failure, then successful recovery with the same
+account/hash and production cookie protections. No rebuild was justified. This
+does not establish or fix the underlying production-login/connection cause.
+
+P1001 also reproduced outside the sandbox and in parallel read-only counts before
+auth fixtures. Eighty native psql connections succeeded; server logs showed
+connection resets without corresponding storage, connection-limit or restart
+errors. Explicit connect, preliminary reads, pool reduction, timeout and local SSL
+diagnostics did not reliably cure it. The full unchanged automation suite passed
+22/22 with no skips, including 10,000 contacts; later failures remain recorded.
+Do not call intermittent reliability resolved or blame Railway without evidence.
+
+### Facts still needed and risks
+
+Historical production emptiness is UNKNOWN. The November 18 archive has zero
+application records, but cannot establish the active backend's database binding
+or previous users. Wrong database, permissions, exact APP_ORIGIN, proxy-chain
+throttling, verification state, MFA key continuity and cookie handling remain
+unverified possibilities. No private Railway logs, active SHA or application-role
+inspection were available. Use the supplied operator checklist and
+`.tmp/release-production-readonly.sql`; collect only aggregates/checksums/permission
+booleans and sanitized errors. Inspect older backups/activity without restoring.
+An actual 401/403/429/5xx or cookie/redirect symptom is needed to select a repair.
+Do not reset passwords, create replacement users, disable MFA or change flags.
+
+133 unit/security tests, builds/typechecks and Prisma validation passed. Corrected
+isolated runs passed 11 PostgreSQL auth, 10 persistence and eight synthetic HTTP
+checks. Nine Playwright checks passed, with Windows server teardown requiring
+stopping the identified test server before exit 0. Six real-proxy PostgreSQL-backed
+browser flows passed at three widths/both themes, with refresh/session persistence
+and 20 dashboard destinations. An earlier browser timeout and subsequent P1001
+auth-suite setup failure are retained; not every attempt was clean.
+
+A diagnostic driver mistakenly wrote synthetic fixtures into disposable rehearsal
+public tables. Its preservation check correctly failed; fixtures remain and the
+baseline was not rewritten. Tests now reject public and select a verified QA
+schema. Native comparisons confirm original email_saas and the original restore
+remain unchanged (14 migrations/79 public tables each), both backups/env files
+unchanged, and all 37 protected dashboard files unchanged. Rehearsal remains 15/82
+but its public data is no longer pristine. See LAUNCH-READINESS.md for details.
+
+Fresh audits: frontend 0; backend full tree 23 (10 high, 12 moderate, 1 low),
+omit-dev tree 9 (3 high, 6 moderate). High roots include
+[picomatch ReDoS](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) and
+[deepmerge-ts recursion](https://github.com/advisories/GHSA-ggr8-5vv4-36mx).
+The picomatch 4.0.4 override falls within the new advisory. Inherited watcher/CLI
+and Prisma/config chains are not ten distinct HTTP exploits. High Prisma/config
+packages were not loaded by the inspected application import graph; build/config
+exposure remains. No force fixes, Prisma upgrades or dependency changes occurred.
+
+HEAD is 8c72c12; cached origin/main is 384d416. Live remote verification failed;
+cached state and public bundles do not prove the active deployment SHA. No staging,
+commit/push/deploy occurred. Existing Railway variable names were retained; no new
+provider/variable was added. Local Resend delivery remains gated by reviewed
+migration/extensions, encrypted-outbox keys and existing AUTH_EMAIL_* settings.
+
+### Google review — manual, after verified remediation
+
+Owner report remains Possible phishing detected on user login, sample URLs N/A,
+no successful review/clearance. No specific defect is proven to have caused the
+classification; password-reuse detection, older presentation weaknesses or a
+deployment compromise are hypotheses. Clean samples do not dismiss the warning.
+Rebuilding authentication cannot guarantee removal.
+
+An authorized owner should select the correct Search Console property → Security
+& Manual Actions → Security issues, inspect the issue/examples and use URL
+Inspection for desktop/mobile. Investigate all affected pages and deployment
+access, verify deployed repairs, then manually Request Review only when justified.
+Describe specific findings, fixes, dates and verification evidence; wait for the
+decision. Missing examples, review submission or absence of a popup is not
+clearance. [Official guidance](https://support.google.com/webmasters/answer/9044101?hl=en#phishguard).
+No review or warning bypass was performed; public registration remains closed.
+
+## Possible phishing detected on user login — focused investigation, November 16
+
+**Disposition: production login is NOT cleared for public use; public signup
+remains NO-GO.** The reviewed login transport behaves like a normal same-origin
+CampaignOS login, and no credential exfiltration was observed in the tested paths.
+That is not a Safe Browsing clearance or proof that every deployed branch is safe.
+Two minimal fixes are implemented locally and tested; neither is deployed.
+
+### Scope, report meaning and release identity
+
+The owner reports one Search Console issue, **“Possible phishing detected on user
+login”**, with sample URLs N/A and a warning associated with saved-login entry.
+Google describes this category as a password-reuse warning on a page suspected of
+phishing. Missing examples do not establish that there are no affected pages, and
+warnings can depend on browsing context. Use Search Console's actual issue status
+as the clearance source, not whether a fresh browser reproduces a popup.
+[Google's category and investigation guidance](https://support.google.com/webmasters/answer/9044101?hl=en#phishguard).
+
+Local main and cached origin/main are now **`8c72c12`**, an owner-confirmed release
+baseline adding only the public Google verification file after `0038c96`. The
+newer auth completion source is still uncommitted. No commit, push, deployment,
+review submission, production signup or database access/migration was performed
+by this investigation. Existing environment files and dashboard source are intact.
+
+Public evidence was collected November16 at **22:32–22:46 Pakistan time
+(17:32–17:46 UTC)**. Native HTTP(S) inspection used no cookies, authorization,
+form submissions or automatic redirects. TLS certificate/hostname validation
+remained enabled. Captured public scripts were then tested **offline on localhost**
+in fresh browser contexts, with service workers blocked, websocket connections
+closed and every network request intercepted. Synthetic passwords never reached
+production or any outside host. No production browser warning was bypassed.
+
+### Confirmed findings
+
+| ID | Evidence and significance | Remediation/status |
+|---|---|---|
+| PH-01 | Captured `/account/security` continues to display a current-password input after `/api/auth/me` returns401. Reproduced offline at1440/390px from the actual deployed assets; the production unauthenticated endpoint itself returns401 through Vercel and directly on Railway. Its compiled AccountSecurity component matches tracked HEAD after canonical comparison. Backend authorization is enforced, but the unsigned visitor still sees a credential prompt. | Fixed locally: render no credential controls until session/security data are successfully verified; fail closed on refresh/network errors. The normal signed-in markup/order/styles are unchanged. Not deployed. |
+| PH-02 | Both tracked and deployed API helpers use fetch's default redirect-follow behavior for credential POSTs. No actual foreign redirect or stolen credential was observed. A307/308 from a compromised/misconfigured upstream could replay the POST; reviewed auth calls had no explicit client-side redirect restriction. | Added dedicated `auth-api.ts`: enforce `mode=same-origin`, `redirect=error`, `cache=no-store`. Four dedicated account/auth consumers use it. Shared `lib/api.ts`, business requests and OAuth callback logic are unchanged. Real HTTP and browser tests verify no same-origin or foreign307/308 replay. Not deployed. |
+| PH-03 | Inspected deployed frontend responses still lack CSP, X-Frame-Options, nosniff and Referrer-Policy; the earlier broader inspection also found Permissions-Policy absent. Vercel HSTS is present. | Existing local header restoration passes; no further shared configuration edits made. Deployment requires approval. These missing headers do not, by themselves, explain Google's category. |
+| PH-04 | Private Vercel/Railway deployment IDs, active backend Git SHA, routing variables, access logs and project/team-change history are unavailable. Owner has no additional deployment IDs. | Manual integrity checks below remain required. Public artifacts and working health are supporting evidence, not control-plane attestation. |
+
+Additional observations from the sampled public flows:
+
+- Seven HTML routes were inspected: root, login, signup, forgot/reset password,
+  email verification and account security. Twenty-four first-party assets were
+  captured. HTML resource origins are first-party; no sampled meta-refresh or
+  unexpected server redirect was observed. Images/screenshots show CampaignOS
+  branding, not a Google login imitation. The login explicitly says to use the
+  CampaignOS password and never enter a Google password.
+- Login uses a password-type input with `autocomplete=current-password`; new
+  password screens use `new-password`. No attempt was made to suppress password
+  manager warnings, disable Safe Browsing, change domains to evade detection or
+  ask a user to reveal/reuse a saved password.
+- A desktop and mobile offline replay of the **captured production login**, with
+  a hostile `next` parameter, issued exactly one POST to `/api/auth/login`. Body
+  fields were `email`, `name`, `password`, `code`; synthetic-value equality was
+  checked without persisting the password. There were zero external requests and
+  zero page errors in these paths. The hostile return URL was not followed.
+- Signup returns static HTML that can contain a form before hydration; the signup
+  button is disabled until config loads. With the actual public `closed` config,
+  the form disappears and no password input remains. This does not enable signup;
+  the backend independently enforces registration policy. The report does not
+  equate static password-form presence with proven phishing.
+- Public `/api/auth/config` on both origins returned identical responses:
+  registration closed, email delivery unavailable, MFA unavailable. Health
+  responses also match the source service identity. Anonymous `/api/auth/me`
+  returns401 on both. No login/signup POST or account creation was attempted.
+- HTTP `/auth/login` returns308 to the same frontend's HTTPS login. HTTPS frontend
+  and Railway endpoints negotiated validated TLS1.3. The browser uses an HTTPS
+  same-origin `/api/auth/login` URL; reviewed Next configuration rewrites internally
+  to the intended public HTTPS Railway origin. Healthy matching public responses
+  support that path, but private `API_PROXY_ORIGIN` and the actual internal
+  Vercel→Railway TLS/routing settings cannot be independently attested here.
+- Source inspection found auth credentials in transient component state and POST
+  JSON, not local/session storage, beacons, query strings or third-party form
+  actions. Existing local storage uses found by the scan are theme/sidebar state.
+  Customer SMTP/provider password and signing-secret inputs are separate protected
+  business configuration, labeled for that purpose with new-password autocomplete;
+  they were neither submitted nor modified. No whole-site runtime guarantee is
+  inferred from inspecting the unsigned auth paths.
+
+### Production/source comparison and deployment integrity limits
+
+A clean frontend export from `git archive HEAD` was built separately on D: using
+the installed dependency tree, without copying environment files or editing the
+working dashboard. Raw chunk names/hashes mostly differ across build locations,
+so that alone is not treated as injection. Comparing TypeScript-parsed compiled
+functions after normalizing minified local names, while retaining properties and
+literal values, produced **eight matching comparisons**: AuthPortal in root plus
+all five auth-page bundles, the shared API helper and AccountSecurity. Canonical
+hashes and printed functions are retained for inspection. This is function-level
+structural evidence, not a formal equivalence proof for the full deployment.
+
+`git fsck --no-reflogs --no-dangling` passed. The served public Search Console
+verification file exactly matches tracked content, checked by hash without
+displaying its contents. These observations are consistent with the known release;
+they do not establish account ownership, authorized deployment provenance or the
+integrity of every resource, header, cached response or conditional script branch.
+
+No connected Vercel/Railway tools or installed authenticated CLIs are available.
+The owner must manually verify, **without sharing secrets**:
+
+1. Vercel Production alias→expected project/repository→active deployment ID/Git SHA;
+   frontend root/build command, build logs and any dashboard-configured redirects,
+   middleware, injected scripts, toolbar/integration settings or cache overrides.
+2. Production `API_PROXY_ORIGIN` is exactly the intended Railway HTTPS origin with
+   no `/api` suffix, credentials, query or fragment. Check Production scope and
+   the variable used for the actual build, not only a current variable listing.
+3. Railway public domain→expected service/project→active deployment ID/Git SHA;
+   start/build/predeploy commands and whether every deployment source was authorized.
+   Preserve the owner-reported14 migration state; migration15 remains isolated-only.
+4. Both services' team members, GitHub integration/webhooks/deploy access and recent
+   changes; review auth/rewrite request logs privately without copying passwords,
+   cookies, reset URLs or provider keys into an issue or this document.
+5. Search Console ownership/users and URL Inspection evidence for desktop/mobile
+   login/account-security pages. No sample URLs means the full auth surface needs
+   review; it is not a reason to submit an unsupported false-positive assertion.
+
+### What is still a hypothesis
+
+- Saved-password reuse is consistent with this warning category; it does not prove
+  a benign site, identify an affected user or establish why CampaignOS was flagged.
+- The unsigned account-security prompt could confuse users or a classifier about
+  credential collection. Its behavior is confirmed; its link to Google's finding
+  is **not** confirmed, because Google supplied no sample or causal evidence.
+- A compromised deployment/account, conditional injected code, stale client/service
+  worker, unknown runtime destination or prior domain reputation remains possible.
+  None is demonstrated by this sample. No unexplained exfiltration destination was
+  observed. Vercel/Next framework reference strings are not proof of actual traffic.
+- A classification error remains unproven. HTTPS, recognizable branding, matching
+  functions and passing tests do not clear a phishing warning.
+
+### Local changes, preservation and current tests
+
+Changes in this focused task:
+
+- New `frontend/components/auth/auth-api.ts` and
+  `backend/test/auth-transport.test.cjs`.
+- Dedicated auth imports in `auth-portal.tsx`, `account-security.tsx`,
+  `change-password.tsx` and `workspace-mfa-policy.tsx`; account-security session gate.
+- Expanded `frontend/test/auth-security.spec.ts` with redirect and unsigned-session
+  cases; this documentation and release-plan metadata updated.
+
+No dashboard host, shared API/UI helper, CSS, layout, navigation, campaign/audience/
+analytics/integration/automation/workspace workflow or backend API was changed.
+All37 protected frontend baseline hashes still match HEAD and the prior sprint.
+Original environment hashes remain unchanged. A pre-edit file/diff checkpoint is
+under the ignored evidence directory. No database connections or writes were made.
+
+Fresh validation of the corrected working tree:
+
+| Check | Result |
+|---|---|
+| Backend unit/security tests | **126 passed, 0 failed/skipped**; includes three new transport checks and existing proxy/callback/auth protections |
+| Synthetic HTTP authentication integration | **8 passed, 0 failed/skipped**, no database/provider |
+| Local browser authentication/security | **9 passed, 0 failed/skipped**: four real-browser307/308 replay checks, two unverified-session/network checks, existing1440dark/820light/390dark auth/MFA/password/policy flows |
+| Captured-production offline browser | **2 passed**, desktop/mobile; one same-origin synthetic login POST each, no external traffic, signup closed, unsigned prompt reproduced |
+| Frontend build and explicit TypeScript check | Passed |
+| Backend build and explicit TypeScript check | Passed; backend implementation unchanged |
+| Clean tracked-source frontend build | Passed; eight compiled-function comparisons match |
+| Built HTTP header/callback fallback checks | Passed locally; upstream intentionally unreachable, not a live Google authorization test |
+
+One initial offline selector matched Next's route announcer in addition to the
+error paragraph; a test-harness selector was narrowed. One initial loading test
+incorrectly let parallel401 responses race its deferred identity request; it was
+corrected to defer all requests. Assertions were not weakened; final tests pass.
+Earlier PostgreSQL/API/load results are preserved in the preceding launch report
+but were **not rerun as proof for this client-only patch**. Live saved-password
+reproduction, real authenticated production login, actual inbox/Google consent
+flows, full customer-browser workflows and private deployment provenance remain
+unverified. Do not claim all-site safety from these tests.
+
+### Remediation and evidence for an owner-submitted Google review
+
+The implementation is ready for review, **not a claim that production has been
+remediated**. Keep signup closed and existing sending/automation flags unchanged.
+
+**Smaller production candidate prepared:**
+`.tmp/phishing-1794850069521/minimal-frontend-security.patch` is based on clean
+`8c72c12`, separate from the dirty completion tree. It contains exactly four files:
+`frontend/components/auth/auth-api.ts`, `auth-portal.tsx`, `account-security.tsx`
+and `frontend/next.config.ts`. The latter restores the previously reviewed headers.
+The two existing auth components are the **tracked core versions** plus these
+small fixes, not copies containing the newer completion features. It adds no
+package/dependency, backend/API, environment, migration, CSS or dashboard change.
+Existing core account-security refresh uses its existing endpoints, so this
+candidate does not require the newer `/auth/security` endpoint or migration15.
+
+The patch passed `git apply --check` and an actual apply-to-copy comparison in an
+isolated tracked export, then a frontend production build. **Seven additional
+browser cases passed** against that candidate: four307/308 replay rejection cases,
+desktop/mobile unsigned-session plus closed-signup checks, and successful mocked
+core login through workspace onboarding. No production request/credential POST
+was made. Manifest/checksum: `minimal-patch.json`; results: `minimal-browser.json`.
+This offers a reviewable frontend-only alternative, not permission to release it.
+Apply it only in a clean separately reviewed checkout based on the stated commit;
+do not apply it over the already modified working auth files or stage the entire
+45-file completion candidate for this smaller release.
+
+1. Complete the private deployment-integrity checks and investigate any unexpected
+   access or artifact before proceeding. Obtain URL Inspection desktop/mobile
+   evidence and preserve the exact issue/status/date, even when examples are N/A.
+2. Review/approve the four-file frontend-only candidate above, or separately review
+   the full completion release using [LAUNCH-READINESS.md](LAUNCH-READINESS.md).
+   Do not push the entire dirty tree as an ad-hoc phishing fix. Main can trigger
+   Railway deployment/predeploy SQL even for frontend changes: verify the actual
+   release tree has only the14 existing migration directories and arrange approved
+   deployment controls/order. The minimal patch itself contains no migration15;
+   nothing here approves any migration or production activation.
+3. After a separately approved deployment, repeat anonymous session/prompt, HTTP/
+   TLS, actual response-header and destination checks on the deployed artifact.
+   Use dedicated test accounts only after appropriate approval. Preserve an
+   outbound request summary with all passwords/cookies/tokens redacted; do not
+   bypass browser warnings to enter credentials.
+4. Prepare an accurate review statement identifying the unsigned credential prompt,
+   the redirect hardening, affected routes, approved release/deployment IDs and
+   post-deployment evidence. Do not claim those changes are deployed yet, that a
+   malicious injection was removed, or that Google's exact trigger is known.
+5. The owner may request review in Search Console after actual issues have been
+   addressed and deployed checks complete. No review was submitted here. Keep
+   public registration held until clearance and all other release gates pass.
+
+Evidence bundle (D:, ignored by Git):
+`.tmp/phishing-1794850069521/`. `production.json` contains timestamped public/TLS/
+asset observations; `snapshot-index.json` and `snapshot/` contain public captures;
+`component-comparison.json` and canonical functions document source comparisons;
+`offline-browser.json` and screenshots reproduce the captured behavior;
+`integrity.json` records HTTPS upgrade, public file match and anonymous401s;
+`unit-runner.log`, `synthetic-runner.log`, `local-browser.log` and
+`local-browser-result.json` record current tests. Public-page screenshots were
+captured offline before entering synthetic credentials. Do not share the entire
+private checkpoint/diff archive as a Google attachment; provide the reviewed,
+redacted summaries and post-deployment evidence relevant to the report.
+
+## Current launch-sprint findings — November 16, 2026
+
+**PUBLIC LAUNCH: NO-GO.** This section supersedes older current-state claims below;
+the earlier investigation remains historical evidence. Full release/configuration
+steps and dashboard-preservation audit: [LAUNCH-READINESS.md](LAUNCH-READINESS.md).
+
+Confirmed in this sprint:
+
+- Owner reconfirms social-engineering/deceptive-content Safe Browsing warning,
+  last reported November14; no sample URL details or successful review clearance.
+  No false-positive conclusion or review submission was made.
+- Anonymous non-executing HTTP GETs at 15:38UTC: root/login/signup/forgot pages,
+  frontend /api/health and direct Railway /api/health return200. Public auth config:
+  registration closed, email delivery unavailable and MFA unavailable. No public
+  registration or credential-bearing diagnostic was attempted.
+- Deployed frontend responses lack CSP, X-Frame-Options, nosniff, Referrer-Policy
+  and Permissions-Policy. Vercel HSTS is present; X-Powered-By absent. Local header
+  fixes pass actual built HTTP and unit/callback tests but remain uncommitted and
+  undeployed. This gap alone does not explain Google's classification.
+- Inspected HTML references first-party scripts only, no embedded frames/objects
+  or executable download links. Eleven scripts were fetched without execution;
+  four same-named local framework/shared assets match hashes. No reviewed narrow
+  credential pattern matched those assets. Other chunk names differ from the
+  newer local code; neither deployment provenance nor absence of runtime injection
+  is proved. Static vercel.live references need deployment-toolbar setting review;
+  polyfill test URLs/documentation references are not observed network destinations.
+- Fresh audits: frontend0; backend3high/14moderate/3low; omit-dev still3high/6moderate.
+  Highs share the Prisma6.19.3→config→deepmerge-ts7.1.5 configuration-loader chain;
+  deepmerge8 fixes the root advisory. No reachable HTTP merge path was found or
+  loaded with the compiled module. This is mitigation evidence, not clearance:
+  actual image/CI/config trust controls and residual-risk acceptance remain gates.
+- Isolated PostgreSQL15-migration execution and 157 DB-backed tests (20 auth +
+  137 API/load, including parent containers) pass, zero final skips/failures.
+  All five 10,000-record load cases passed. Unit123, synthetic HTTP8, mocked
+  responsive browser3 and real-PostgreSQL browser6 pass; both builds/types,
+  schema validation and built headers/callback fallback checks pass.
+- Original local14-migration database, all79 public-table counts/digests,
+  canonical schema/history, environment files and verified backup are unchanged.
+  The unique test database and role were removed after final identity verification.
+  No Railway DB access or migration occurred. Intermediate test failures and an
+  unreproduced sending HTTP500 are retained in the evidence, not erased.
+- All37 protected dashboard/shared frontend files match HEAD/sprint baseline.
+  Only test/launch tooling and documentation changed in this sprint. New auth
+  functionality/global config diffs already existed before it. No dashboard
+  redesign, business-workflow fix, production flag change or secret rotation.
+
+Unconfirmed hypotheses: compromised deployment/account, injected scripts,
+unexpected runtime destinations, deceptive content or redirects. No particular
+one is established. Obtain owner-only Search Console sample URLs and deployment
+integrity/log evidence, remediate each actual issue through approval, then request
+review using [Google's Security Issues procedure](https://support.google.com/webmasters/answer/9044101?hl=en).
+Do not bypass a browser warning or treat the HTTP inspection as Safe Browsing
+clearance. Real inbox/provider/ingress/key-store/production-backup validation remains
+outstanding; rollout and migration still require separate owner approval.
+
+Investigation dates: **November 15–16, 2026**. The owner now confirms GitHub main includes core auth at **0038c96**, Railway has **14 migrations**, and Vercel proxied health passes. Earlier private-IP/404 observations and untracked/deployment/migration statements below are historical and superseded for those completed steps. **The new completion changes are local only, and their additive migration remains unapplied.** The site has **not been cleared as safe**; Google's specific detection cause remains unverified. See the final completion follow-up for current findings, tests and activation gates.
+
+## Completion follow-up — November 16, 2026
+
+**Disposition: locally implemented and tested; production activation is still
+blocked.** No push, deployment or PostgreSQL connection/change occurred in this
+follow-up. New changes remain in the working tree after `0038c96`. Core auth was
+already in GitHub, and the owner confirms 14 applied migrations and working API
+proxy health. Signup, external delivery, campaigns and other engines remain held.
+
+Confirmed fixes and remaining limits:
+
+- Reproduced the tracked failure caused by the last commit removing `headers()`;
+  restored appropriate nosniff, frame/referrer/permissions/CSP protections without
+  changing API-origin or callback routing. Unit checks, built localhost headers
+  and both callback fallbacks pass. Responsive forms hydrate successfully. CSP
+  restricts base/object/frame/form behavior; nonce-based script hardening remains.
+- Auth jobs now persist one encrypted, authenticated payload before HTTP and reuse
+  one token, sender/body snapshot and provider idempotency key across processes,
+  lease races, timeouts and metadata-write failures. Token hashes and payloads
+  commit together. Retries do not invalidate earlier links. Legacy attempted jobs
+  without a recoverable envelope are quarantined UNCERTAIN rather than sent again.
+- Three-attempt retries stop within 23 hours (reset jobs 30 minutes), inside the
+  provider's 24-hour deduplication window. Conflicts/expired ambiguity never mint
+  a new key. 429 honors bounded Retry-After; permanent errors stop. Provider IDs
+  are stored when available. Acceptance is not inbox delivery, and separate
+  explicit user requests remain separate logical messages. No unlimited
+  exactly-once guarantee is claimed. [Resend contract](https://resend.com/docs/dashboard/emails/idempotency-keys).
+- Change Password requires current password, confirmation and enrolled MFA,
+  rejects current/recent passwords and revokes all sessions/tokens atomically.
+  Reset preserves MFA. QR setup is local SVG, never a remote QR service. Account
+  activity returns only safe event types/timestamps for the signed-in account.
+- Optional workspace MFA requires owner reauthentication, enrolled owners and
+  seven-day grace. Account security/recovery remain accessible. URL-encoded and
+  mixed-case workspace paths are covered; policy locks coordinate with disabling
+  MFA. Existing Google/Postmaster ownership checks were also fixed for Express's
+  case-insensitive routing. No automatic legacy enforcement or email-only support
+  bypass was added.
+- Progressive temporary throttling, a larger common-password list and bounded
+  scrypt work improve abuse resistance. They do not replace ingress verification,
+  WAF/bot controls or an exhaustive breached-password service. Exact origins,
+  CSRF/cookies and existing tenant permissions remain; no wildcard CORS was added.
+- Security-event retention is defined (90 days default, 30–365 configurable), with
+  50 recent records visible. Offline deletion is dry-run by default and separately
+  approved; neither mode was executed. No customer data was deleted. The new
+  [recovery runbook](AUTH-RECOVERY-RUNBOOK.md) covers independent support
+  verification, retained keys, uncertain mail and evidence/legal holds.
+
+Fresh audit: frontend **0**. Backend **24 total / 8 high before → 20 total / 3 high
+after**, now 14 moderate, 3 low and 0 critical. Scoped patches cover Multer 2.5.0,
+glob 10.5.0 and external-editor/tmp 0.2.7; multipart abort/rejection and CLI temp-file
+regressions pass. Remaining high findings are deepmerge-ts 7.1.5 → @prisma/config
+→ prisma. The patch requires a major dependency update or upstream backport;
+Prisma/client remain 6.19.3. No blind override/forced audit fix was applied.
+Moderate and build-tool findings remain; this is not a clean production-image audit.
+
+The new **unapplied** `20261116130000_auth_completion` migration creates three
+tables, one index and restrictive FKs only. It uses a transaction, 5-second lock
+and 30-second statement limits. No existing scalar data/credential is rewritten.
+Referenced-table locks, real PostgreSQL application/restore/roles and record
+preservation still require rehearsal after separate approval. Offline schema diff
+and validation passed. `AUTH_SECURITY_EXTENSIONS_ENABLED=false` avoids new-table
+queries on the currently reported 14-migration databases. Enabling it checks table
+availability at startup; it is not a migration runner. Persistent mail/capture
+also need dedicated outbox keys; there is no unsafe legacy-delivery fallback.
+
+Current validation: **123 unit checks, 8 synthetic HTTP auth checks and 3 responsive
+browser flows passed**, along with both builds/types, header/callback smoke and
+Prisma validation. HTTP integration uses real Nest/crypto with an in-memory
+repository; it does not establish PostgreSQL isolation/locking correctness. Existing
+database-backed auth/API regressions, load cases and browser fixtures were **not
+run** because they create schemas/apply migrations or write records. Historical
+counts are not reused as current passes. Fixture selector failures were corrected
+without dropping assertions. Windows sandbox cleanup and a locked engine DLL
+needed local tooling workarounds; no database/backend service or original DLL was
+removed. Details and D: evidence paths are in [MILESTONE-7.5.md](MILESTONE-7.5.md).
+
+Release gates: review the local artifact/advisories; separately approve and
+rehearse the new migration with fresh tested backup/preservation checks; run the
+real PostgreSQL regressions in isolation; provision dedicated outbox/MFA keys and
+recovery access; verify production origin/cookie/ingress behavior; reconcile old
+mail jobs; then obtain deployment and controlled owned-mailbox canary approval.
+Keep signup and unrelated sending/engines off. Do not repeat the completed 14
+migrations or proxy setup. Google Safe Browsing cause/clearance remains unresolved;
+no review submission or bypass was performed.
+
+## Historical outcome and evidence boundaries
 
 - **User-provided Google evidence:** suspected social engineering/deceptive content; “Some pages on this site are unsafe”; last updated November 14, 2026. No Search Console sample URLs or authenticated Security Issues report were available. This investigation did not independently obtain Google's underlying detection evidence.
-- **Confirmed availability defect:** the Vercel `/api` routes return 404 while the supplied Railway backend serves the corresponding API routes. This explains a reproducible route to the signup “Request failed” message. It does not establish why Google flagged the site.
+- **Historical availability defect:** the earlier Vercel `/api` 404/private-IP rewrite failure explained a route to signup “Request failed”. The owner now reports proxy health passing; that alone does not attest all auth endpoints, credentials, cookie handling or the cause of Google's warning.
 - **Confirmed security weaknesses:** vulnerable backend dependencies, unrestricted production registration in the original controller, missing authentication abuse controls, missing browser response protections, and OAuth proxies hardcoded to localhost with unchecked upstream redirects.
 - **No confirmed malicious payload, production secret leak, credential exfiltration destination, or operator-account compromise was identified in the reviewed material.** This is a bounded negative finding, not proof that the deployment or historical content is clean.
 

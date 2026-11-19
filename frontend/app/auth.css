@@ -1,4 +1,9 @@
 .auth-security-card { max-width: 480px; }
+.password-field { display: grid; gap: 8px; min-width: 0; }
+.password-field-control { display: flex; align-items: center; gap: 8px; }
+.password-field-control input { flex: 1; min-width: 0; width: 100%; }
+.password-field-control .text-button { flex-shrink: 0; margin: 0; padding: 10px 4px; }
+.auth-setup-key svg { display: block; width: 192px; max-width: 100%; height: auto; margin: 16px auto; background: white; }
 .auth-brand { text-decoration: none; color: inherit; }
 .auth-security-card .form-stack { margin-top: 24px; }
 .auth-security-card small,.account-security small { color: var(--muted); font-size: 12px; }
