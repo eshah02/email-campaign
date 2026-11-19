@@ -1,5 +1,5 @@
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api${path}`, {...options, credentials:'same-origin', headers:{'Content-Type':'application/json',...options.headers}});
+  const response = await fetch(`/api${path}`, {...options, redirect:'error', credentials:'same-origin', headers:{'Content-Type':'application/json',...options.headers}});
   const data = await response.json().catch(()=>null);
   if (!response.ok) {
     // Proxy errors often have no NestJS message. Never echo arbitrary HTML/error bodies.

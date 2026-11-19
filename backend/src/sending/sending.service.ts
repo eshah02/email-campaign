@@ -7,11 +7,12 @@ import { CampaignService } from '../campaigns/campaign.service';
 import { contactValues, escapeHtml, personalize, renderEmail } from '../campaigns/email-document';
 import { buildSegmentWhere } from '../saas.controller';
 import { activeJobs, SendingSetupService } from './sending-setup.service';
-import { clean, fail, hash, object, publicBase, sendingConfigured, tokenFor, mailbox } from './security';
+import { clean, fail, hash, object, publicBase, sendingConfigured, tokenFor, mailbox, encryptionConfigured } from './security';
 import type { RelayResult } from './relay-adapter';
 import { GoogleService } from '../google/google.service';
 import { ProviderRouter } from './provider-router';
 import { numberSetting } from '../verification/smtp';
+import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
 
 type Tx=Prisma.TransactionClient;
 const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
@@ -70,7 +71,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const b=object(raw,['version','idempotencyKey','scheduled']);const key=clean(b.idempotencyKey,'idempotency key',100,true);
     return this.db.$transaction(async tx=>{
       const c=await this.lock(tx,w,id);if(c.version!==b.version)fail('Campaign changed. Reload before dispatch.',409);
-      const old=await tx.campaignSendJob.findUnique({where:{workspaceId_idempotencyKey:{workspaceId:w,idempotencyKey:key}}});if(old){if(old.campaignId!==id||old.dispatchScope!=='CAMPAIGN')fail('Idempotency key already used by a different dispatch scope',409);return old;}
+      const old=await tx.campaignSendJob.findUnique({where:{workspaceId_idempotencyKey:{workspaceId:w,idempotencyKey:key}}});if(old){if(old.campaignId!==id||old.dispatchScope!=='CAMPAIGN')fail('Idempotency key already used by a different dispatch scope',409);const currentRevision=await tx.campaignRevision.findUnique({where:{campaignId_version:{campaignId:id,version:c.version}},select:{id:true}});if(old.revisionId!==currentRevision?.id)fail('Idempotency key belongs to another revision. Use a new dispatch key for the newly approved revision.',409);return old;}
       if(!['APPROVED','SCHEDULED'].includes(c.status))fail('Approve the current revision before dispatch',409);
       if(await tx.campaignSendJob.count({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN',state:{in:activeJobs}}}))fail('A dispatch job already exists. Use its controls.',409);
       const revision=await tx.campaignRevision.findUnique({where:{campaignId_version:{campaignId:id,version:c.version}}});const approval=revision?await tx.campaignApproval.findFirst({where:{workspaceId:w,campaignId:id,revisionId:revision.id,status:'APPROVED'},orderBy:{reviewedAt:'desc'}}):null;
@@ -84,7 +85,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       const ws=await tx.workspace.findUniqueOrThrow({where:{id:w},select:{name:true}});
       const snapshot={...saved,sender:{id:sender!.id,version:sender!.version,email:sender!.email,name:c.senderName,replyTo:c.replyTo||sender!.replyTo,postalAddress:sender!.postalAddress,domain:sender!.email.split('@')[1]},workspaceName:ws.name};
       const candidate={workspaceId:w,campaign:c,approval:approval!,revision:revision!,sender:sender!,relay:sender!.relay!,actorUserId:actor,relayVersion:sender!.relay!.version,relayId:sender!.relay!.id,mode,snapshot};
-      const checks=await this.problems(candidate,tx);if(checks.errors.length)fail('Dispatch blocked: '+checks.errors.join(', '));
+      const checks=await this.problems(candidate,tx);if(checks.errors.length)dispatchBlocked(checks.errors);
       const existing=await tx.campaignSendJob.findFirst({where:{campaignId:id,revisionId:revision!.id,mode,dispatchScope:'CAMPAIGN'}});if(existing)fail('This revision already has a dispatch job. Duplicate the campaign for a deliberate new send.',409);
       const total=await tx.contact.count({where:approvedWhere(w,snapshot)});if(!total)fail('No consented, subscribed audience matches');if(total>checks.setting.maxRecipients||total>10000)fail('Audience exceeds the configured campaign limit');
       if(mode==='GMAIL')await this.google.checkAudience(tx,candidate,total);
@@ -95,7 +96,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   }
   async control(w:string,id:string,actor:string,action:string){return this.db.$transaction(async tx=>{
     const c=await this.lock(tx,w,id);const job=await tx.campaignSendJob.findFirst({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN',state:{in:activeJobs}},orderBy:{createdAt:'desc'},include:LIVE_INCLUDE});if(!job)fail('No active dispatch job',409);
-    if(action==='resume'){if(job!.state!=='PAUSED')fail('Only paused jobs can resume',409);const checks=await this.problems(job,tx);if(checks.errors.length)fail('Resume blocked: '+checks.errors.join(', '));await tx.campaignSendJob.update({where:{id:job!.id},data:{state:job!.preparedAt?'QUEUED':'PREPARING',reason:null}});await tx.campaign.update({where:{id},data:{status:job!.mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});}
+    if(action==='resume'){if(job!.state!=='PAUSED')fail('Only paused jobs can resume',409);const checks=await this.problems(job,tx);if(checks.errors.length)dispatchBlocked(checks.errors,'Resume');await tx.campaignSendJob.update({where:{id:job!.id},data:{state:job!.preparedAt?'QUEUED':'PREPARING',reason:null}});await tx.campaign.update({where:{id},data:{status:job!.mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});}
     else if(action==='pause'){await tx.campaignSendJob.update({where:{id:job!.id},data:{state:'PAUSED',reason:'PAUSED_BY_CONTRIBUTOR'}});await tx.campaign.update({where:{id},data:{status:'PAUSED'}});}
     else if(action==='cancel'){await tx.campaignSendJob.update({where:{id:job!.id},data:{state:'CANCELLED',reason:'CANCELLED_BY_CONTRIBUTOR',completedAt:new Date()}});await tx.campaignRecipient.updateMany({where:{jobId:job!.id,state:{in:['QUEUED','DEFERRED']}},data:{state:'CANCELLED',processedAt:new Date(),reason:'CAMPAIGN_CANCELLED'}});await tx.campaignSchedule.updateMany({where:{workspaceId:w,campaignId:id,status:'SCHEDULED'},data:{status:'CANCELLED',cancelledAt:new Date()}});await tx.campaign.update({where:{id},data:{status:'CANCELLED',scheduledAt:null,approvedAt:null,approvedBy:null}});await tx.campaignApproval.updateMany({where:{id:job!.approvalId},data:{status:'INVALIDATED'}});}
     else fail('Invalid dispatch action');await tx.auditEvent.create({data:{workspaceId:w,actorUserId:actor,action:'sending.'+action,metadata:{jobId:job!.id,version:c.version}}});return tx.campaignSendJob.findUnique({where:{id:job!.id}});
@@ -192,6 +193,8 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(!sender?.relay)errors.push('SENDER_CONNECTION_REQUIRED');
     if(sender&&snap?.senderVersion!==sender.version)errors.push('SENDER_CHANGED_SAVE_AND_REAPPROVE');
     if(!sender?.postalAddress.trim()||!c.senderName.trim())errors.push('SENDER_IDENTIFICATION_REQUIRED');
+    if(snap){try{if(!renderEmail(snap.document).unsubscribe)errors.push('UNSUBSCRIBE_CONTENT_REQUIRED');}catch{errors.push('CAMPAIGN_CONTENT_INVALID');}}
+    if(c.replyTo){try{mailbox(c.replyTo);}catch{errors.push('REPLY_TO_INVALID');}}
     if(sender?.relay&&revision&&approval){const candidate={workspaceId:w,campaign:c,revision,approval,sender,relay:sender.relay,relayId:sender.relay.id,relayVersion:sender.relay.version,actorUserId:actor,mode:sender.relay.mode,snapshot:{...snap,sender:{email:sender.email,version:sender.version,replyTo:c.replyTo||sender.replyTo}}};errors.push(...(await this.problems(candidate)).errors);}
     else if(!approval)errors.push('APPROVAL_REQUIRED');
     return {errors:[...new Set(errors)],sender};
@@ -211,9 +214,12 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     ]);
     const readiness=await this.previewReadiness(w,c,actor),sender=readiness.sender;
     const blockers=job&&activeJobs.includes(job.state)?(await this.problems(job)).errors:readiness.errors;
+    const setting=await this.db.workspaceSendingSetting.findUnique({where:{workspaceId:w}});
+    let publicOriginConfigured=true;try{publicBase('SMTP');}catch{publicOriginConfigured=false;}
     return {jobs,job:job?{id:job.id,state:job.state,mode:job.mode,reason:job.reason,total:job.total,processed:groups.filter(g=>terminal.includes(g.state)).reduce((n,g)=>n+g._count,0),dueAt:job.dueAt,revisionId:job.revisionId,createdAt:job.createdAt}:null,items,total,page,
       counts:Object.fromEntries(groups.map(g=>[g.state,g._count])),facts:{accepted,delivered,bounced,complained,unsubscribed},recentEvents:recent,
-      observability:sender?.relay?.mode==='GMAIL'?'Gmail API acceptance is not recipient delivery. Send-only access does not expose bounce or complaint tracking.':sender?.relay?.webhookProvider==='sendgrid'?'Signed SendGrid events configured; delivery is confirmed only when received.':'SMTP acceptance is not delivery. Configure a signed event bridge for delivery/bounce/complaint visibility.',
+      readinessDetails:dispatchIssues(blockers),configuration:{campaignSendingEnabled:process.env.ENABLE_CAMPAIGN_SENDING==='true',credentialEncryptionConfigured:encryptionConfigured(),unsubscribeSigningConfigured:Buffer.from(process.env.UNSUBSCRIBE_SIGNING_KEY||'','base64').length===32,publicOriginConfigured,workspaceSmtpEnabled:setting?.smtpEnabled??false},
+      observability:sender?.relay?.mode==='GMAIL'?'Gmail API acceptance is not recipient delivery. Send-only access does not expose bounce or complaint tracking.':sender?.relay?.webhookProvider==='sendgrid'?'SendGrid event bridge selected. SMTP acceptance is not delivery; only verified signed events can confirm delivery.':'SMTP acceptance is not delivery. Configure a signed event bridge for delivery/bounce/complaint visibility.',
       actions:{start:operators.includes(role)&&!readiness.errors.length&&!jobs.some(j=>activeJobs.includes(j.state))&&!(job&&job.revision.version===c.version&&job.mode===sender?.relay?.mode),pause:operators.includes(role)&&!!job&&['PREPARING','QUEUED','RUNNING'].includes(job.state),resume:operators.includes(role)&&job?.state==='PAUSED'&&!blockers.length,cancel:operators.includes(role)&&!!job&&activeJobs.includes(job.state)},blockers,externalEnabled:sender?.relay?.mode==='GMAIL'?this.google.configuration().sendingEnabled:sendingConfigured(),connectionMode:sender?.relay?.mode??null};
   }
 }

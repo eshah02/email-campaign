@@ -5,6 +5,8 @@ import type { Request, Response } from 'express';
 import { randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { Database } from './database';
+import { TransactionalEmail } from './auth/transactional-email';
+import { AuthService } from './auth/auth.service';
 import { ContactImportService } from './contact-import.service';
 import { ContactStatus, Prisma, WorkspaceRole } from '@prisma/client';
 
@@ -58,7 +60,7 @@ export function csvCell(value: unknown): string {
 
 @Controller()
 export class SaaSController {
-  constructor(private readonly db: Database, private readonly importer: ContactImportService, private readonly audiences: AudienceService) {}
+  constructor(private readonly db: Database, private readonly importer: ContactImportService, private readonly audiences: AudienceService, private readonly mail: TransactionalEmail, private readonly auth: AuthService) {}
 
   private async member(req: Request, workspaceId: string, permitted?: WorkspaceRole[]) {
     const actor=session(req);
@@ -127,11 +129,20 @@ export class SaaSController {
     if (actor.role==='ADMIN' && role==='ADMIN') fail(403,'Only owner can invite an admin');
     const existing=await this.db.user.findUnique({where:{email}});
     if (existing && await this.db.membership.findUnique({where:{workspaceId_userId:{workspaceId:id,userId:existing.id}}})) fail(409,'User already belongs to workspace');
+    const development=['development','test'].includes(process.env.NODE_ENV||'');
+    if(!development){
+      if(this.mail.mode()==='off')fail(503,'Invitation email delivery is unavailable');
+      await this.auth.limit('invite:actor:'+actor.userId,5,60000);
+      await this.auth.limit('invite:workspace:'+id,20,60000);
+    }
     const rawToken=randomBytes(32).toString('hex');
     const expiresAt=new Date(Date.now()+7*24*60*60*1000);
-    const invitation=await this.db.invitation.create({data:{workspaceId:id,email,role,tokenHash:tokenHash(rawToken),expiresAt},select:{id:true,email:true,role:true,expiresAt:true}});
-    // DEV ONLY: return token to inviter. Production must deliver via verified email and avoid exposing tokens in response/logs.
-    return {...invitation,developmentInviteToken:rawToken};
+    const invitation=await this.db.$transaction(async tx=>{
+      const result=await tx.invitation.create({data:{workspaceId:id,email,role,tokenHash:tokenHash(rawToken),expiresAt},select:{id:true,email:true,role:true,expiresAt:true}});
+      if(!development)await this.mail.enqueueInvitation(tx,actor.userId,result.id,email,rawToken,expiresAt);
+      return result;
+    });
+    return development?{...invitation,developmentInviteToken:rawToken}:{...invitation,delivery:'queued'};
   }
 
   @Post('invitations/accept')

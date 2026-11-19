@@ -261,8 +261,8 @@ export default function CampaignDashboard() {
   async function inviteContributor(event: FormEvent) {
     event.preventDefault();
     await runAction(async () => {
-      const result = await api<{ developmentInviteToken: string }>(`/workspaces/${active}/invitations`, { method: 'POST', body: JSON.stringify({ email: inviteEmail, role: inviteRole }) });
-      setInviteToken(result.developmentInviteToken); setNotice('Invitation token created. Share it privately; email delivery is not configured.');
+      const result = await api<{ developmentInviteToken?: string; delivery?: 'queued' }>(`/workspaces/${active}/invitations`, { method: 'POST', body: JSON.stringify({ email: inviteEmail, role: inviteRole }) });
+      setInviteToken(result.developmentInviteToken || ''); setNotice(result.delivery === 'queued' ? 'Invitation email queued for the recipient. They can sign in and paste the emailed code in Workspaces.' : 'Development invitation token created. Share it privately.');
     });
   }
 

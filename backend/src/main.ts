@@ -6,24 +6,26 @@ import { AppModule } from './module';
 import { ApiErrors } from './api-errors';
 import { AuthService } from './auth/auth.service';
 import { existsSync } from 'node:fs';
-
-if (existsSync('.env')) process.loadEnvFile('.env');
+import { SafeStartupLogger, startupError } from './startup-logging';
 
 async function bootstrap() {
+  if (existsSync('.env')) process.loadEnvFile('.env');
   if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
-    throw new Error('JWT_SECRET must be at least 32 characters');
+    throw Object.assign(new Error('Invalid startup configuration'),{code:'CONFIG_JWT_SECRET'});
   }
 
   if (!process.env.DATABASE_URL) {
-    throw new Error('DATABASE_URL missing');
+    throw Object.assign(new Error('Invalid startup configuration'),{code:'CONFIG_DATABASE_URL'});
   }
 
   const app = await NestFactory.create(AppModule, {
     bodyParser: false,
+    abortOnError: false,
+    logger: new SafeStartupLogger(),
   });
   await app.get(AuthService).assertExtensionsReady();
   const proxyHops = Number(process.env.AUTH_TRUST_PROXY_HOPS || 0);
-  if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 2) throw new Error('AUTH_TRUST_PROXY_HOPS must be 0, 1 or 2');
+  if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 2) throw Object.assign(new Error('Invalid startup configuration'),{code:'CONFIG_PROXY_HOPS'});
   app.getHttpAdapter().getInstance().set('trust proxy', proxyHops || false);
   app.getHttpAdapter().getInstance().disable('x-powered-by');
 
@@ -40,6 +42,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  console.error(err);
+  console.error(JSON.stringify(startupError(err)));
   process.exit(1);
 });

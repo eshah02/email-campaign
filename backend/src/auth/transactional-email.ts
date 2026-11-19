@@ -4,7 +4,7 @@ import { digest, randomToken } from './crypto';
 import { extensionsEnabled, openMail, outboxConfigured, sealMail } from './security-settings';
 export function appOrigin(){const u=new URL(process.env.APP_ORIGIN||'http://localhost:3000');if(u.username||u.password||u.pathname!=='/'||u.search||u.hash||!(u.protocol==='https:'||process.env.NODE_ENV!=='production'&&u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)))throw Error('Valid APP_ORIGIN required');return u.origin;}
 type Message={to:string;subject:string;text:string;from?:string};
-type Payload={message:Message;authVersion:number};
+type Payload={message:Message;authVersion:number;invitationId?:string};
 export class MailFailure extends Error {
   constructor(readonly retryable:boolean,readonly ambiguous:boolean,readonly retryAfterMs=60000){super('TRANSACTIONAL_EMAIL_FAILED');}
 }
@@ -42,6 +42,13 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
     try{const result=await response.json();return typeof result?.id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(result.id)?result.id:undefined;}catch{return;}
   }
   async enqueue(tx:any,userId:string,kind:string){return tx.authMail.create({data:{userId,kind}});}
+  async enqueueInvitation(tx:any,userId:string,invitationId:string,to:string,token:string,expiresAt:Date){
+    const user=await tx.user.findUniqueOrThrow({where:{id:userId},select:{authVersion:true}});
+    const job=await tx.authMail.create({data:{userId,kind:'INVITE'}});
+    const payload:Payload={authVersion:user.authVersion,invitationId,message:{to,from:process.env.AUTH_EMAIL_FROM||'capture@example.test',subject:'Your CampaignOS workspace invitation',text:`You have been invited to a CampaignOS workspace. Sign in or create your own account at ${appOrigin()}. Open Workspaces and paste this invitation code:\n${token}\n\nThis code expires in seven days and works only for the email address receiving this message. Never share it. CampaignOS will never ask for your password by email.`}};
+    await tx.authMailEnvelope.create({data:{jobId:job.id,payloadCiphertext:sealMail(job.id,payload),expiresAt}});
+    return job;
+  }
   async prepare(job:{id:string;userId:string;kind:string;createdAt:Date;attempts:number}){
     return this.db.$transaction(async tx=>{
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth:'+job.userId}))`;
@@ -49,7 +56,20 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
       if(!claim||claim.state!=='RUNNING'||claim.attempts!==job.attempts+1)return null;
       const user=await tx.user.findUniqueOrThrow({where:{id:job.userId}});
       const existing=await tx.authMailEnvelope.findUnique({where:{jobId:job.id}});
-      if(existing){const payload=openMail<Payload>(job.id,existing.payloadCiphertext);return existing.expiresAt>new Date()&&payload.authVersion===user.authVersion?{...existing,payload}:null;}
+      if(existing){
+        const payload=openMail<Payload>(job.id,existing.payloadCiphertext);
+        if(job.kind==='INVITE'){
+          if(typeof payload.invitationId!=='string')throw new MailFailure(false,false);
+          const invitation=await tx.invitation.findUnique({where:{id:payload.invitationId}});
+          if(!invitation||invitation.acceptedAt||invitation.expiresAt<=new Date()||invitation.email!==payload.message.to)return null;
+          const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:invitation.workspaceId,userId:job.userId}}});
+          if(!member||member.status!=='ACTIVE'||!['OWNER','ADMIN'].includes(member.role)||member.role==='ADMIN'&&invitation.role==='ADMIN')return null;
+        }
+        return existing.expiresAt>new Date()&&payload.authVersion===user.authVersion?{...existing,payload}:null;
+      }
+      // Invitations must have their original encrypted payload, created atomically
+      // with the invitation. Never mint a replacement token or use the security-mail fallback.
+      if(job.kind==='INVITE')throw new MailFailure(false,false);
       // Old per-attempt jobs (or a crash before preparation) have no recoverable
       // provider payload. Quarantine rather than risk a second accepted message.
       if(job.attempts>0)throw new MailFailure(false,true);

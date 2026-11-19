@@ -1,5 +1,40 @@
 import { test,expect } from '@playwright/test';
 
+for(const {width,theme} of [{width:1440,theme:'dark'},{width:820,theme:'light'},{width:390,theme:'dark'}]){
+  test(`${width}px ${theme}: production invitations queue recipient mail without displaying an inviter token`,async({page})=>{
+    await page.setViewportSize({width,height:1000});await page.addInitScript(theme=>localStorage.setItem('campaignos-theme',theme),theme);
+    await invitationFixture(page,()=>({delivery:'queued'}));await page.goto('/#contributors');
+    await page.locator('.invite-form input[type=email]').fill('recipient@example.test');await page.getByRole('button',{name:'Create invitation',exact:true}).click();
+    await expect(page.getByText('Invitation email queued for the recipient. They can sign in and paste the emailed code in Workspaces.')).toBeVisible();
+    await expect(page.getByLabel('Development invitation token')).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+    expect(await page.evaluate(()=>document.documentElement.dataset.theme)).toBe(theme);
+  });
+}
+test('invitation delivery failure stays explicit and older development responses remain compatible',async({page})=>{
+  let fail=true;await invitationFixture(page,()=>fail?null:{developmentInviteToken:'synthetic-development-invitation'});await page.goto('/#contributors');
+  await page.locator('.invite-form input[type=email]').fill('recipient@example.test');await page.getByRole('button',{name:'Create invitation',exact:true}).click();
+  await expect(page.getByText('Service unavailable (HTTP 503). Try again later.')).toBeVisible();await expect(page.getByLabel('Development invitation token')).toHaveCount(0);
+  fail=false;await page.getByRole('button',{name:'Create invitation',exact:true}).click();await expect(page.getByLabel('Development invitation token')).toHaveValue('synthetic-development-invitation');
+});
+async function invitationFixture(page:import('@playwright/test').Page,response:()=>Record<string,string>|null){
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());if(url.origin!=='http://127.0.0.1:3105')throw Error('Unexpected external request');if(!url.pathname.startsWith('/api/'))return route.continue();
+    if(request.method()==='POST'){
+      expect(url.pathname).toBe('/api/workspaces/qa/invitations');expect(request.postDataJSON()).toEqual({email:'recipient@example.test',role:'EDITOR'});
+      const data=response();return route.fulfill(data?{status:201,json:{id:'qa-invitation',...data}}:{status:503,json:{message:'Invitation email delivery is unavailable'}});
+    }
+    const replies:Record<string,unknown>={
+      '/api/auth/me':{user:{id:'qa-owner',email:'owner@example.test',displayName:'QA owner'}},
+      '/api/auth/config':{registrationMode:'closed',emailDeliveryAvailable:false,mfaAvailable:false,workspaceMfaPolicyAvailable:false},
+      '/api/workspaces':[{role:'OWNER',workspace:{id:'qa',name:'QA workspace',slug:'qa'}}],
+      '/api/workspaces/qa/summary':{members:1,contacts:0,subscribed:0,unsubscribed:0,segments:0,recentImports:0,recentContacts:[],recentImportJobs:[]},
+      '/api/workspaces/qa/members':[{id:'qa-member',role:'OWNER',status:'ACTIVE',user:{id:'qa-owner',email:'owner@example.test',displayName:'QA owner'}}],
+    };
+    if(!(url.pathname in replies))throw Error('Unexpected API route');return route.fulfill({json:replies[url.pathname]});
+  });
+}
+
 test('deployed extensions-off contract keeps account security usable without workspace policy requests',async({page})=>{
   const paths:string[]=[];
   await page.route('**/*',async route=>{

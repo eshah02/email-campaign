@@ -19,11 +19,16 @@ export class SendingEventsService{
       const eventId=String(provider==='sendgrid'?event.sg_event_id??'':event.id??'');const messageId=String(provider==='sendgrid'?event['smtp-id']??'':event.messageId??'').replace(/^<|>$/g,'');const email=String(event.email??'').trim().toLowerCase();const occurred=new Date(provider==='sendgrid'?Number(event.timestamp)*1000:event.timestamp);
       if(!type){ignored++;continue;}if(!eventId||eventId.length>200||!messageId||Number.isNaN(occurred.getTime())||occurred.getTime()>Date.now()+300000)fail('Invalid delivery event');
       const recipient=await this.db.campaignRecipient.findFirst({where:{messageId,workspaceId:relay.workspaceId,normalizedEmail:email,job:{relayId:relay.id,mode:'SMTP'}}});
-      if(!recipient){ignored++;continue;}const providerEventId=relay.id+':'+eventId;
+      if(!recipient){ignored++;continue;}
+      // Even a signed event must correlate with an actual submission attempt.
+      // A queued/cancelled recipient that never reached the transport cannot be
+      // confirmed delivered merely because its preallocated message ID matches.
+      if(!recipient.submissionStartedAt&&!recipient.acceptedAt){ignored++;continue;}
+      const providerEventId=relay.id+':'+eventId;
       const already=await this.db.deliveryEvent.findUnique({where:{providerEventId}});if(already){duplicates++;continue;}
-      try{await this.db.$transaction(async tx=>{
+      try{const applied=await this.db.$transaction(async tx=>{
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${recipient.jobId}))`;
-        if(await tx.deliveryEvent.findUnique({where:{providerEventId}}))return;
+        if(await tx.deliveryEvent.findUnique({where:{providerEventId}}))return false;
         const r=await tx.campaignRecipient.findUniqueOrThrow({where:{id:recipient.id}}),job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId}});
         // Provider deferral describes downstream delivery; never resubmit a message
         // already accepted by the relay merely because it reports a soft bounce.
@@ -39,7 +44,8 @@ export class SendingEventsService{
         await tx.deliveryEvent.create({data:{workspaceId:r.workspaceId,campaignId:job.campaignId,recipientId:r.id,contactId:r.contactId,contactWorkspaceId:r.contactId?r.workspaceId:null,providerEventId,eventType:type,occurredAt:occurred,details:{source:provider,providerEventId:eventId,softBounce:event.type==='soft_bounce'||provider==='sendgrid'&&event.event==='bounce'&&String(event.status||'').startsWith('4.'),reason:typeof event.reason==='string'?event.reason.slice(0,300):null,rawType:String(event.event||event.type||'').slice(0,50),enhancedCode:typeof event.status==='string'?event.status.slice(0,20):null}}});
         if(['BOUNCED','COMPLAINED','UNSUBSCRIBED'].includes(type))await this.delivery.suppress(tx,r.workspaceId,r.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'unsubscribed','signed-provider-event',r.contactId);
         if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:r.workspaceId},create:{workspaceId:r.workspaceId},update:{}});const complaints=await tx.campaignRecipient.count({where:{workspaceId:r.workspaceId,complainedAt:{not:null}}});if(complaints>=setting.complaintLimit)await tx.workspaceSendingSetting.update({where:{workspaceId:r.workspaceId},data:{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD'}});}
-      });processed++;}catch(e){if((e as any).code==='P2002'){duplicates++;continue;}throw e;}
+        return true;
+      });if(applied)processed++;else duplicates++;}catch(e){if((e as any).code==='P2002'){duplicates++;continue;}throw e;}
     }
     return {processed,duplicates,ignored};
   }

@@ -1,5 +1,18 @@
 # CampaignOS security investigation
 
+## November 19 — current production hardening candidate
+
+See [PRODUCTION-SECURITY-HARDENING.md](PRODUCTION-SECURITY-HARDENING.md) for current
+source fixes, isolated PostgreSQL and browser results, anonymous observations of
+`email-campaign-os.vercel.app`, dependency residuals and deployment/rollback gates.
+Startup logging, recipient-only encrypted invitation delivery and the approved
+shared API no-redirect safeguard are implemented locally in a separate worktree.
+The full unchanged automation regression failed twice; no release commit or
+deployment was created. Public auth configuration currently reports registration
+open and delivery/MFA available; this audit changed no production flags. Google
+clearance for the current domain remains unknown. Historical sections below do
+not override this current status or establish authenticated production evidence.
+
 ## November 19 — remaining frontend release after deployed backend ef00387
 
 Backend deployment/Migration 15 success is owner-confirmed. The remaining release
@@ -774,3 +787,7 @@ Existing application workers also need a release hold: actual probe gate is **VE
 9. **Observe and keep a non-destructive rollback path.** Monitor 5xx/429s, provider/queue failures and limits, cookies, DB locks/pool pressure and key availability. Roll back application/config while retaining schema/data; restore any needed backup into a new recovery database before a separately approved switch. Keep signup closed and Google warning unresolved until evidence supports further action.
 
 Fresh non-secret evidence is under `.tmp/production-readiness/production-readiness-1794812082005/`: backend/frontend audit JSON, public-routing headers/statuses/body hashes, local-config-presence and all-migration inventory. D: temp/cache/output paths were used. No dependencies, application source or configuration were changed; only these documents and ignored diagnostic artifacts were written. Production data, deployments, `.env`, keys and local backup were untouched. Fresh public checks refine the routing diagnosis only; they do not provide Google clearance or prove deployed security controls.
+
+## November 20, 2026 — combined local release validation
+
+See [SECURITY-DISPATCH-RELEASE.md](SECURITY-DISPATCH-RELEASE.md) for the exact 28-file security/dispatch manifest, final validation and controlled deployment/rollback plan. Startup redaction, encrypted invitation delivery, production token removal, redirect refusal and dispatch integrity fixes remain preserved. A focused database/application clock mismatch was reproduced and corrected; the unchanged full automation suite now passes 22/22, including the full 10,000-contact restart/report workload. The sandbox P1001 mechanism remains unconfirmed and its failed evidence is retained; no production connectivity fix is claimed. Existing dependency findings, Google clearance, live queue/configuration and production operator checks remain unresolved. No production database, environment, signup/sending setting, push or deployment was changed.
