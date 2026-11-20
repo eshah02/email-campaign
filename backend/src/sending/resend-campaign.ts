@@ -1,4 +1,5 @@
 import { managedVerificationKey, managedOnboardingEnabled } from './managed-provider';
+import { resendAuthentication } from './domain-authentication';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SendMailOptions } from 'nodemailer';
 import type { RelayResult } from './relay-adapter';
@@ -28,13 +29,13 @@ export class ResendCampaignAdapter {
     const response=await this.request(verificationKey,'/domains/'+relay.providerReference);
     if(!response.ok)return {status:response.status===401||response.status===403?'RESEND_DOMAIN_READ_PERMISSION_REQUIRED':response.status===429?'RESEND_RATE_LIMITED':'RESEND_DOMAIN_CHECK_FAILED',duration:Date.now()-start};
     const domain=await response.json();
-    const verified=domain.id===relay.providerReference&&domain.name===relay.allowedDomains[0]&&domain.status==='verified'&&domain.capabilities?.sending==='enabled';
-    if(!verified)return {status:'RESEND_DOMAIN_NOT_VERIFIED',duration:Date.now()-start};
+    const authentication=resendAuthentication(domain,relay);
+    if(!authentication.verified)return {status:'RESEND_DOMAIN_NOT_VERIFIED',duration:Date.now()-start,authentication};
     const hookResponse=await this.request(verificationKey,'/webhooks/'+credentials.webhookId);
     if(!hookResponse.ok)return {status:hookResponse.status===429?'RESEND_RATE_LIMITED':'RESEND_WEBHOOK_READ_PERMISSION_REQUIRED',duration:Date.now()-start};
     const hook=await hookResponse.json(),expectedEndpoint=publicBase('RESEND')+(credentials.managedDomain?'/api/webhooks/email-provider/resend-managed':'/api/webhooks/email-provider/resend?relayId='+relay.id);
     const hookVerified=hook.id===credentials.webhookId&&hook.status==='enabled'&&hook.endpoint===expectedEndpoint&&Array.isArray(hook.events)&&resendEvents.every(type=>hook.events.includes(type))&&typeof hook.signing_secret==='string'&&equal(hook.signing_secret,credentials.webhookSecret);
-    return {status:hookVerified?'CONNECTED':'RESEND_WEBHOOK_VERIFICATION_REQUIRED',duration:Date.now()-start};
+    return {status:hookVerified?'CONNECTED':'RESEND_WEBHOOK_VERIFICATION_REQUIRED',duration:Date.now()-start,authentication};
   }catch{return {status:'RESEND_CONNECTION_FAILED',duration:Date.now()-start}}}
   private body(message:SendMailOptions,recipientId?:string){
     const from=message.from as {name:string;address:string};

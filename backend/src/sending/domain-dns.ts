@@ -2,6 +2,7 @@ import { Resolver } from 'node:dns/promises';
 import { createPublicKey } from 'node:crypto';
 import { isIP } from 'node:net';
 import { equal, hash } from './security';
+import { getDomain } from 'tldts';
 export async function dnsTxt(name:string):Promise<string[]>{
   const resolver=new Resolver({timeout:1800,tries:1});let timer:ReturnType<typeof setTimeout>|undefined;
   try{return(await Promise.race([resolver.resolveTxt(name),new Promise<string[][]>((_,reject)=>{timer=setTimeout(()=>{resolver.cancel();reject(new Error('DNS_TIMEOUT'));},2200);})])).map(v=>v.join(''));}
@@ -18,4 +19,22 @@ export function authenticationReport(ownership:string[],challengeHash:string,spf
   let dmarcStatus='MISSING',dmarcNote='No DMARC policy found';const policies=dmarc.filter(r=>/^v=DMARC1(?:;|$)/i.test(r));if(policies.length){try{if(policies.length!==1)throw Error();const t=tags(policies[0]);if(t.v!=='DMARC1'||!['none','quarantine','reject'].includes(t.p)||t.pct!==undefined&&(!/^\d{1,3}$/.test(t.pct)||Number(t.pct)>100)||t.adkim&&!['r','s'].includes(t.adkim)||t.aspf&&!['r','s'].includes(t.aspf))throw Error();dmarcStatus='POLICY_PUBLISHED';dmarcNote=`Policy ${t.p}; delivery authentication and alignment still depend on the actual message.`;}catch{dmarcStatus='INVALID';dmarcNote='DMARC policy is malformed or ambiguous';}}
   return {owned,spfStatus,dkimStatus,dmarcStatus,spfNote,dkimNote,dmarcNote};
 }
-export async function inspectDomain(domain:string,challengeHash:string,selector:string,lookup=dnsTxt){const [ownership,spf,dkim,dmarc]=await Promise.all([lookup('_campaignos.'+domain),lookup(domain),lookup(selector+'._domainkey.'+domain),lookup('_dmarc.'+domain)]);return {...authenticationReport(ownership,challengeHash,spf,dkim,dmarc),checkedAt:new Date().toISOString(),selector};}
+export async function inspectDomain(domain:string,challengeHash:string,selector:string,lookup=dnsTxt){
+  const read=async(name:string)=>{try{return {rows:await lookup(name),unavailable:false}}catch{return {rows:[] as string[],unavailable:true}}};
+  const [ownership,spf,dkim,direct]=await Promise.all([read('_campaignos.'+domain),read(domain),read(selector+'._domainkey.'+domain),read('_dmarc.'+domain)]);
+  // Ownership must be independently established, even if every provider is verified.
+  if(ownership.unavailable)throw Error('OWNERSHIP_DNS_UNAVAILABLE');
+  let policy=direct,policyDomain=domain;
+  const organizationalDomain=getDomain(domain,{allowPrivateDomains:true});
+  // Never hide a malformed/duplicate child policy or a failed lookup by falling back.
+  if(!direct.unavailable&&!direct.rows.some(r=>/^v=DMARC1(?:;|$)/i.test(r))&&organizationalDomain&&organizationalDomain!==domain){policy=await read('_dmarc.'+organizationalDomain);policyDomain=organizationalDomain;}
+  const report=authenticationReport(ownership.rows,challengeHash,spf.rows,dkim.rows,policy.rows);
+  for(const [kind,result] of [['spf',spf],['dkim',dkim],['dmarc',policy]] as const){if(result.unavailable){(report as any)[kind+'Status']='INCONCLUSIVE';(report as any)[kind+'Note']='DNS lookup unavailable; authentication was not evaluated.'}}
+  let dmarcPolicy:any=null;
+  if(report.dmarcStatus==='POLICY_PUBLISHED'){
+    const t=tags(policy.rows.find(r=>/^v=DMARC1(?:;|$)/i.test(r))!);
+    if(t.sp&&!['none','quarantine','reject'].includes(t.sp)){report.dmarcStatus='INVALID';report.dmarcNote='DMARC subdomain policy is invalid';}
+    else dmarcPolicy={discoveryMethod:'RFC7489_PSL',domain:policyDomain,inherited:policyDomain!==domain,policy:policyDomain!==domain?t.sp||t.p:t.p,spfAlignment:t.aspf||'r',dkimAlignment:t.adkim||'r',messageAlignment:'NOT_EVALUATED'};
+  }
+  return {...report,dmarcPolicy,probeNames:{spf:domain,dkim:selector+'._domainkey.'+domain,dmarc:'_dmarc.'+policyDomain},checkedAt:new Date().toISOString(),selector};
+}

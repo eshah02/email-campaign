@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 
-async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=false){
+async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=false,domainEvidence?:unknown){
   const keys:string[]=[];
   const campaign={id:'qa-campaign',name:'Ramin7',subject:'Isolated campaign',preheader:'',senderName:ready?'QA sender':'',replyTo:'',senderAddressId:ready?'qa-sender':null,segmentId:'qa-segment',templateId:null,systemTemplateKey:null,verificationFilter:'',status:ready?'APPROVED':'DRAFT',version:8,updatedAt:'2026-11-19T12:00:00Z',scheduledAt:null};
   await page.route('**/*',async route=>{
@@ -24,7 +24,7 @@ async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=fals
       '/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
       '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
       '/api/workspaces/qa/sending/settings':{configured:true,smtpEnabled:true,perDay:500,perMinute:20,publicOrigin:'https://campaignos.example.test'},
-      '/api/workspaces/qa/sending/domains':{items:[{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
+      '/api/workspaces/qa/sending/domains':{items:[domainEvidence||{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
       '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
       '/api/workspaces/qa/campaigns':{items:[campaign],total:1,counts:{[campaign.status]:1}},
       '/api/workspaces/qa/campaigns/senders':{items:[]},
@@ -79,3 +79,10 @@ for(const width of [1440,820,390])test(width+'px guided domain onboarding never 
 });
 
 test('guided domain setup fails closed when administrator configuration is unavailable',async({page})=>{await fixture(page,false,'RESEND',true);await page.route('**/api/workspaces/qa/sending/onboarding',route=>route.fulfill({json:{available:false}}));await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('administrator must configure managed sending');await expect(dialog.getByLabel('Business domain')).toHaveCount(0);await expect(dialog.getByRole('button',{name:'Continue with guided setup'})).toHaveCount(0)});
+
+for(const width of [1440,820,390]){
+ test(`${width}px provider-aware CNAME evidence never claims SPF PASS or campaign readiness`,async({page},info)=>{
+  await page.setViewportSize({width,height:1000});await fixture(page,false,'RESEND',true,{id:'qa-domain',domain:'news.example.test',status:'VERIFIED',spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'POLICY_PUBLISHED',dnsEvidence:{dmarcPolicy:{domain:'example.test',policy:'reject',inherited:true,spfAlignment:'s',dkimAlignment:'r'}},authentication:{connections:[{relayId:'qa-relay',provider:'RESEND',status:'AUTHENTICATION_CONFIGURED',providerVerification:'VERIFIED',authentication:'CONFIGURED',message:'Resend checks its own sending records. Missing SPF TXT at the From domain alone does not block this provider.',providerRecords:[{purpose:'SPF',type:'CNAME',name:'mail',status:'verified'}],campaignReadiness:'Check the selected campaign Delivery step for mailbox, approval, consent, suspension and quota requirements.'}]}});
+  const evidence=page.getByLabel('Domain authentication evidence');await expect(evidence).toContainText('Ownership verified');await expect(evidence).toContainText('Provider verification: verified');await expect(evidence).toContainText('SPF CNAME at mail: verified');await expect(evidence).toContainText('(inherited)');await expect(evidence).toContainText('Message alignment: not evaluated');await expect(evidence).not.toContainText('SPF PASS');await expect(evidence).not.toContainText('Ready to send');await expect(evidence).toContainText('Do not add a second SPF record');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await page.screenshot({path:info.outputPath('provider-evidence.png'),fullPage:true});
+ });
+}

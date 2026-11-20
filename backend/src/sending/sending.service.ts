@@ -13,6 +13,7 @@ import { GoogleService } from '../google/google.service';
 import { ProviderRouter } from './provider-router';
 import { numberSetting } from '../verification/smtp';
 import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
+import { domainReadiness } from './domain-authentication';
 import { resendCampaignEnabled } from './resend-campaign';
 
 type Tx=Prisma.TransactionClient;
@@ -63,7 +64,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       if(job.sender.verificationStatus!=='MAILBOX_CONFIRMED'||!job.sender.verifiedAt||job.sender.confirmedRelayVersion!==job.relay.version)errors.push('MAILBOX_CONFIRMATION_REQUIRED');
       if(!job.relay.allowedDomains.includes(d.domain)||!job.relay.providerReference||job.mode==='SMTP'&&!job.relay.dkimAttested)errors.push('PROVIDER_SENDER_AUTHORIZATION_REQUIRED');
       if(!d.lastCheckedAt||Date.now()-d.lastCheckedAt.getTime()>3600000)errors.push('DNS_RECHECK_REQUIRED');
-      if(job.mode==='SMTP'&&(d.spfStatus!=='PUBLISHED_NOT_EVALUATED'||d.dkimStatus!=='KEY_PUBLISHED')||d.dmarcStatus!=='POLICY_PUBLISHED')errors.push('DNS_AUTHENTICATION_NEEDS_REVIEW');
+      errors.push(...domainReadiness(d,job.relay).errors.filter(code=>!errors.includes(code)));
       if(job.mode==='RESEND'&&(!resendCampaignEnabled()||job.relay.webhookProvider!=='resend'))errors.push('RESEND_CAMPAIGNS_DISABLED');
       try{publicBase(job.mode);}catch{errors.push('PUBLIC_HTTPS_UNSUBSCRIBE_ORIGIN_REQUIRED');}
     }else if(job.mode==='GMAIL'){errors.push(...await this.google.problems(job,tx,setting,checkQuota));}else if(job.relay.mode!=='CAPTURE')errors.push('CAPTURE_CONNECTION_REQUIRED');
