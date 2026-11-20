@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 
 const guidance:Record<string,string>={
+  RESEND_CONNECTION_TEST_REQUIRED:'Test the current Resend HTTPS connection in Sending infrastructure. Its domain UUID/name must match a verified sending domain; the key needs domain-read permission. Tests expire after 24 hours.',
+  RESEND_CAMPAIGNS_DISABLED:'Resend HTTPS campaigns require explicit backend enablement and a signed Resend webhook configuration.',
   APPROVAL_REQUIRED:'Save the campaign, request approval in Review, then have an authorized reviewer approve this exact revision. Saving further edits requires new approval.',
   SAVE_NEW_REVISION_WITH_AUDIENCE:'Select an audience segment, save a new revision and approve it to freeze its audience rules.',
   SENDER_CONNECTION_REQUIRED:'Select a sender identity linked to a successfully tested connection in Sending infrastructure, then save and approve the campaign.',
@@ -9,7 +11,7 @@ const guidance:Record<string,string>={
   UNSUBSCRIBE_CONTENT_REQUIRED:'Add the unsubscribe block in Design, save the campaign and approve the new revision.',
   CAMPAIGN_CONTENT_INVALID:'Review and correct the campaign Design, then save and approve a valid new revision.',
   REPLY_TO_INVALID:'Correct the Reply-to address in Sender, then save and approve the new revision.',
-  EXTERNAL_SENDING_DISABLED:'An administrator must review backend campaign-sending configuration and explicitly authorize SMTP in this workspace. Transactional signup emails do not enable campaign sending.',
+  EXTERNAL_SENDING_DISABLED:'An administrator must review backend campaign-sending configuration and explicitly authorize external campaign sending in this workspace. Transactional signup emails do not enable campaign sending.',
   RELAY_TEST_REQUIRED:'Test the current SMTP connection successfully in Sending infrastructure; tests must be less than 24 hours old.',
   RELAY_CONFIGURATION_CHANGED:'The connection changed or was not tested at its current version. Test it and review sender confirmation before dispatch.',
   MAILBOX_CONFIRMATION_REQUIRED:'Request sender confirmation through the tested connection and confirm the message in that sender mailbox.',

@@ -767,6 +767,7 @@ model SmtpRelayConnection {
   jobs CampaignSendJob[]
   tests RelayConnectionTest[]
   googleConnection GoogleEmailConnection?
+  apiSubmissions CampaignApiSubmission[]
   @@unique([id,workspaceId])
   @@index([workspaceId,enabled,createdAt])
 }
@@ -862,6 +863,7 @@ model CampaignRecipient {
   events DeliveryEvent[]
   unsubscribeTokens UnsubscribeToken[]
   googleReservations GoogleSendReservation[]
+  apiSubmission CampaignApiSubmission?
   analyticsEvents AnalyticsEvent[]
   analyticsProjection AnalyticsRecipientProjection?
   trackingLinks TrackingLink[]
@@ -870,6 +872,22 @@ model CampaignRecipient {
   @@index([state,nextAttemptAt,leaseUntil])
   @@index([workspaceId,jobId,state])
   @@index([workspaceId,queuedAt],map:"CampaignRecipient_workspace_queued_idx")
+}
+
+model CampaignApiSubmission {
+  recipientId String @id
+  workspaceId String
+  relayId String
+  relayVersion Int
+  idempotencyKey String @unique
+  payloadCiphertext String
+  providerMessageId String? @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  recipient CampaignRecipient @relation(fields:[recipientId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  relay SmtpRelayConnection @relation(fields:[relayId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  @@unique([recipientId,workspaceId])
+  @@index([workspaceId,relayId,createdAt])
 }
 
 model DeliveryAttempt {

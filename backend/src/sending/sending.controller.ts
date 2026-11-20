@@ -5,6 +5,7 @@ import { protectOrigin,session } from '../saas.controller';
 import { SendingSetupService } from './sending-setup.service';
 import { SendingService } from './sending.service';
 import { SendingEventsService } from './sending-events.service';
+import { receiveResend } from './resend-events';
 import { boolean,clean,fail,object } from './security';
 import { escapeHtml } from '../campaigns/email-document';
 const admins=['OWNER','ADMIN'];
@@ -34,5 +35,5 @@ export class SendingController{
   @Post('public/unsubscribe') async unsubscribe(@Req()req:Request,@Body()b:any,@Query('token')queryToken:string,@Res()res:Response){await this.setup.limit('unsubscribe-ip:'+String(req.ip),60,60000);await this.sending.unsubscribe(queryToken||b?.token);if(req.accepts(['html','json'])==='html')return this.page(res,'Preferences updated','<p>If this link is valid, marketing messages from this workspace are now stopped. Messages already in transit cannot be recalled.</p>');return res.json({ok:true});}
   @Get('public/sender-confirmation') confirmPage(@Query('token')token:string,@Res()res:Response){const value=typeof token==='string'&&token.length<=200?token:'';return this.page(res,'Confirm sender identity',`<p>Only confirm if you requested this sender address for your CampaignOS workspace.</p><form method="post" action="/api/public/sender-confirmation"><input type="hidden" name="token" value="${escapeHtml(value)}"><button style="padding:12px 22px;background:#2563eb;color:white;border:0;border-radius:6px">Confirm this sender</button></form>`);}
   @Post('public/sender-confirmation') async confirmIdentity(@Req()r:Request,@Body()b:any,@Res()res:Response){await this.setup.limit('identity-confirm-ip:'+String(r.ip),30,60000);const result=await this.setup.confirmIdentity(b?.token);return this.page(res,'Sender confirmation',`<p>${escapeHtml(result.message)}</p>`);}
-  @Post('webhooks/email-provider/:provider') async webhook(@Req()r:Request,@Param('provider')provider:string,@Query('relayId')relayId:string){const timestamp=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-timestamp':'x-campaignos-timestamp']||''),signature=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-signature':'x-campaignos-signature']||'');return this.events.receive(provider,relayId,(r as any).rawBody,timestamp,signature);}
+  @Post('webhooks/email-provider/:provider') async webhook(@Req()r:Request,@Param('provider')provider:string,@Query('relayId')relayId:string){if(provider==='resend')return receiveResend(this.db,this.sending,relayId,(r as any).rawBody,r.headers);const timestamp=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-timestamp':'x-campaignos-timestamp']||''),signature=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-signature':'x-campaignos-signature']||'');return this.events.receive(provider,relayId,(r as any).rawBody,timestamp,signature);}
 }
