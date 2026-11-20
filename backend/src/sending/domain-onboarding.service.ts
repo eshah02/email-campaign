@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto';
+import type { SendingSetupService } from './sending-setup.service';
+import { clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, fail, object, publicBase } from './security';
+import { discoverDnsProvider, publicDnsRecords } from './domain-onboarding-guidance';
+import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
+import { resendEvents } from './resend-campaign';
+
+export class DomainOnboardingService {
+  discover=discoverDnsProvider;
+  provider:ManagedProvider;
+  constructor(readonly db:any,readonly setup:SendingSetupService){
+    this.provider=new ManagedProvider(async()=>{
+      // Shared account budget, across workspaces and backend instances. A refusal
+      // happens before the provider request and is always safe to retry.
+      try{await setup.limit('managed-resend-provider',1,1100)}catch(e){if((e as any)?.getStatus?.()===429)throw new ManagedProviderError('PROVIDER_RATE_LIMITED');throw e}
+    });
+  }
+  async configuration(){let available=false;try{await this.enabled();available=true}catch(e){if(databaseUnavailable(e))throw e}return {available,automaticAvailable:false,method:'GUIDED',reason:available?'GUIDED_DNS_SETUP':'ADMINISTRATOR_SETUP_REQUIRED'};}
+  private async enabled(){managementKey();if(!encryptionConfigured())fail('Your administrator must configure secure sending storage.',503);try{await this.db.managedSendingDomain.count({take:1})}catch(e){if((e as any)?.code!=='P2021')throw e;fail('Your administrator must complete the managed sending database setup before onboarding domains.',503)}}
+  private async domain(w:string,id:string){const d=await this.db.sendingDomain.findFirst({where:{workspaceId:w,id:clean(id,'domain ID',100,true),disabledAt:null}});if(!d)fail('Domain setup not found',404);return d}
+  async start(w:string,actor:string,raw:unknown){
+    await this.enabled();const b=object(raw,['domain']),name=domainName(b.domain);
+    await this.setup.limit('managed-domain-start:'+w,6,3600000);
+    const existing=await this.db.sendingDomain.findUnique({where:{domain:name}});
+    if(existing&&existing.workspaceId!==w)fail('This domain is unavailable. Contact support if you own it.',409);
+    if(existing?.disabledAt)fail('This domain is disabled. Ask your workspace administrator to review it.',409);
+    let d=existing;
+    if(!d){try{d=await this.setup.createDomain(w,actor,{domain:name,dkimSelector:'resend'})}catch(e){if((e as any).code==='P2002')fail('This domain is already being set up. Refresh or contact support.',409);throw e}}
+    return this.status(w,d.id);
+  }
+  async status(w:string,id:string){
+    await this.enabled();const d=await this.domain(w,id),binding=await this.db.managedSendingDomain.findUnique({where:{domain:d.domain}});
+    if(binding&&binding.workspaceId!==w)fail('Domain setup not found',404);
+    const relay=binding?.relayId?await this.db.smtpRelayConnection.findFirst({where:{id:binding.relayId,workspaceId:w}}):null;
+    const senders=relay?await this.db.senderAddress.findMany({where:{workspaceId:w,sendingDomainId:d.id,relayId:relay.id,disabledAt:null},select:{id:true,email:true,displayName:true,verificationStatus:true,confirmedRelayVersion:true,postalAddress:true,verifiedAt:true}}):[];
+    const sender=senders.find((s:any)=>s.verificationStatus==='MAILBOX_CONFIRMED'&&s.verifiedAt&&s.confirmedRelayVersion===relay.version&&s.postalAddress);
+    const settings=await this.setup.settings(w),blocked:string[]=[];
+    if(!managedOnboardingEnabled()||process.env.ENABLE_RESEND_CAMPAIGNS!=='true')blocked.push('Your administrator has not activated this sending method.');
+    if(!settings.configured||!settings.smtpEnabled)blocked.push('Your workspace administrator must authorize external sending.');
+    if(settings.platformSuspended||settings.suspended)blocked.push('Sending is safely suspended. Setup checks do not send email.');
+    if(!relay?.enabled||relay.status!=='CONNECTED'||relay.testedVersion!==relay.version||!relay.lastSuccessAt||Date.now()-relay.lastSuccessAt.getTime()>86400000)blocked.push('The connection still needs a successful current check.');
+    if(d.status!=='VERIFIED'||!d.lastCheckedAt||Date.now()-d.lastCheckedAt.getTime()>3600000||d.dmarcStatus!=='POLICY_PUBLISHED')blocked.push('Domain ownership and email authentication need a fresh successful check.');
+    if(d.dmarcStatus==='INVALID')blocked.push('The existing email policy at _dmarc.'+d.domain+' is invalid. Ask your domain administrator to correct it; do not add a second policy or replace it with a weaker one.');
+    if(d.dmarcStatus==='INCONCLUSIVE')blocked.push('Your domain records could not be checked reliably. Wait and check again; an unavailable lookup is not proof of verification.');
+    if(!sender)blocked.push('Confirm a sender mailbox and enter your business postal address.');
+    const records=[{type:'TXT',name:'_campaignos.'+d.domain,value:d.ownershipToken||'',priority:null,status:d.status==='VERIFIED'?'verified':'pending',purpose:'Domain ownership'},...publicDnsRecords(binding?.records||[])];
+    if(!d.dmarcStatus||d.dmarcStatus==='MISSING')records.push({type:'TXT',name:'_dmarc.'+d.domain,value:'v=DMARC1; p=none',priority:null,status:'pending',purpose:'DMARC policy — add only if no policy exists; ask your DNS administrator before changing one'});
+    const state=binding?.phase==='SUPPORT_REQUIRED'?'SUPPORT_REQUIRED':!binding?.providerDomainId?'SETUP_REQUIRED':binding.phase!=='ACTIVE'?'DNS_CHECKING':!sender?'SENDER_SETUP_REQUIRED':blocked.length?'VERIFIED':'SETUP_COMPLETE';
+    return {id:d.id,domain:d.domain,state,phase:binding?.phase||'OWNERSHIP_REQUIRED',lastError:binding?.lastError||null,provider:await this.discover(d.domain),records,relayId:relay?.id||null,connectionStatus:relay?.status||null,senders:senders.map(({confirmedRelayVersion,...s}:any)=>s),suggestedFrom:'hello@'+d.domain,blocked,confirmationAvailable:!!relay&&relay.enabled&&relay.status==='CONNECTED'&&settings.configured&&settings.smtpEnabled&&!settings.platformSuspended&&!settings.suspended&&process.env.ENABLE_RESEND_CAMPAIGNS==='true',setupComplete:!blocked.length,campaignApprovalRequired:true,message:!blocked.length?'Sender setup is complete. Each campaign still requires its own approval and consenting recipients.':'Complete the steps below. No campaign is authorized by domain setup alone.'};
+  }
+  private saveSecret(binding:any,secret:Record<string,string>){return encryptCredentials(binding.workspaceId,'managed-domain:'+binding.domain,secret)}
+  private async existingProviderDomain(binding:any){
+    // Called only after a definite registration refusal and a fresh local proof.
+    // Read only: never transfer, recreate or change an existing provider domain.
+    let cursor='';
+    for(let page=0;page<5;page++){
+      await this.pauseProvider();const response=await this.provider.request('/domains?limit=100'+(cursor?'&after='+cursor:''));
+      if(!Array.isArray(response.data)||response.data.length>100)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID');
+      const match=response.data.find((d:any)=>d?.name===binding.domain&&providerUuid(d.id));
+      if(match){
+        const used=await this.db.smtpRelayConnection.findFirst({where:{workspaceId:{not:binding.workspaceId},mode:'RESEND',providerReference:match.id},select:{id:true}});
+        const claimed=await this.db.managedSendingDomain.findFirst({where:{providerDomainId:match.id,workspaceId:{not:binding.workspaceId}},select:{domain:true}});
+        if(used||claimed)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');return match;
+      }
+      if(!response.has_more)return null;const next=response.data.at(-1)?.id;if(!providerUuid(next)||next===cursor)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID');cursor=next;
+    }
+    throw new ManagedProviderError('PROVIDER_DOMAIN_REQUIRES_SUPPORT');
+  }
+  private async sharedWebhook(binding:any,secret:Record<string,string>,token:string,update:(data:any)=>Promise<void>){
+    // Reserved durable fence, not an expiring rate bucket. Never prune this key
+    // as ordinary quota history: 1 means unresolved creation, 2 means created.
+    const bucketKey='managed-shared-webhook';
+    const source=await this.db.$transaction(async(tx:any)=>{
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-shared-webhook'}))`;
+      const known=await tx.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null},phase:{in:['WEBHOOK_READY','ACTIVE']}},orderBy:{createdAt:'asc'}});
+      if(known)return known;
+      const bucket=await tx.sendRateBucket.findUnique({where:{key:bucketKey}});
+      if(bucket?.count===1&&bucket.resetAt>new Date())throw new ManagedProviderError('PROVIDER_SETUP_BUSY');
+      if(bucket?.count)throw new ManagedProviderError('SHARED_WEBHOOK_RECONCILIATION_REQUIRED',true);
+      await tx.sendRateBucket.upsert({where:{key:bucketKey},create:{key:bucketKey,count:1,resetAt:new Date(Date.now()+60000)},update:{count:1,resetAt:new Date(Date.now()+60000)}});
+      return null;
+    });
+    if(source){
+      const original=decryptCredentials(source.workspaceId,'managed-domain:'+source.domain,source.encryptedSetup||'');
+      if(!providerUuid(source.providerWebhookId)||source.providerWebhookId!==original.webhookId||!original.webhookSecret)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');
+      secret={...secret,webhookId:original.webhookId,webhookSecret:original.webhookSecret};
+      await update({providerWebhookId:secret.webhookId,encryptedSetup:this.saveSecret(binding,secret),phase:'WEBHOOK_READY'});return secret;
+    }
+    try{
+      await this.pauseProvider();
+      const hook=await this.provider.request('/webhooks','POST',{endpoint:publicBase('RESEND')+'/api/webhooks/email-provider/resend-managed',events:resendEvents,status:'enabled'});
+      if(!providerUuid(hook.id)||!/^whsec_[A-Za-z0-9+/=]+$/.test(hook.signing_secret||'')||Buffer.from(hook.signing_secret.slice(6),'base64').length<24)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
+      secret={...secret,webhookId:hook.id,webhookSecret:hook.signing_secret};
+      const data={providerWebhookId:hook.id,encryptedSetup:this.saveSecret(binding,secret),phase:'WEBHOOK_READY'};
+      await this.db.$transaction(async(tx:any)=>{
+        const changed=await tx.managedSendingDomain.updateMany({where:{domain:binding.domain,workspaceId:binding.workspaceId,leaseToken:token},data});if(!changed.count)throw new ManagedProviderError('PROVISIONING_RECONCILIATION_REQUIRED',true);
+        await tx.sendRateBucket.update({where:{key:bucketKey},data:{count:2,resetAt:new Date(0)}});
+      });
+      Object.assign(binding,data);return secret;
+    }catch(e){
+      if(e instanceof ManagedProviderError&&!e.uncertain)await this.db.sendRateBucket.updateMany({where:{key:bucketKey,count:1},data:{count:0,resetAt:new Date(0)}});
+      throw e;
+    }
+  }
+  async check(w:string,id:string,actor:string){
+    await this.enabled();await this.setup.limit('managed-domain-check:'+w+':'+id,1,15000);
+    const d=await this.domain(w,id);
+    // A fresh workspace-specific proof is mandatory even for an already verified
+    // domain in the shared provider account. Provider status cannot replace it.
+    const verified=await this.setup.verifyDomain(w,id,undefined,false);
+    const evidence=verified.dnsEvidence;
+    if(verified.status!=='VERIFIED'||!evidence||typeof evidence!=='object'||Array.isArray(evidence)||evidence.owned!==true)return this.status(w,id);
+    let binding=await this.db.managedSendingDomain.upsert({where:{domain:d.domain},create:{domain:d.domain,workspaceId:w,sendingDomainId:id},update:{}});
+    if(binding.workspaceId!==w||binding.sendingDomainId!==id)fail('Domain setup not found',404);
+    if(binding.phase==='SUPPORT_REQUIRED')return this.status(w,id);
+    const token=randomUUID(),acquired=await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,OR:[{leaseUntil:null},{leaseUntil:{lt:new Date()}}]},data:{leaseToken:token,leaseUntil:new Date(Date.now()+120000)}});
+    if(!acquired.count)fail('A check is already running. Please wait and check again.',409);
+    const update=async(data:any)=>{const changed=await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,leaseToken:token},data});if(!changed.count)fail('Setup changed. Refresh before continuing.',409);binding={...binding,...data}};
+    try{
+      // A process may have stopped after a provider accepted a resource-create.
+      // Never create another key/webhook blindly; support must reconcile it.
+      if(binding.phase.endsWith('_IN_FLIGHT')){await update({phase:'SUPPORT_REQUIRED',lastError:'PROVISIONING_RECONCILIATION_REQUIRED'});return await this.status(w,id)}
+      if(!binding.providerDomainId){
+        await update({phase:'DOMAIN_IN_FLIGHT',lastError:null});
+        let created:any;
+        try{created=await this.provider.request('/domains','POST',{name:d.domain,capabilities:{sending:'enabled',receiving:'disabled'}})}catch(e){
+          if(!(e instanceof ManagedProviderError)||!['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_CONFIGURATION_REQUIRED'].includes(e.code))throw e;
+          created=await this.existingProviderDomain(binding);if(!created)throw e;
+        }
+        if(!providerUuid(created.id)||created.name!==d.domain)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
+        await update({providerDomainId:created.id,records:publicDnsRecords(created.records),phase:'DNS_REQUIRED'});
+      }else{
+        const domain=await this.provider.request('/domains/'+binding.providerDomainId);
+        if(domain.id!==binding.providerDomainId||domain.name!==d.domain)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');
+        await update({records:publicDnsRecords(domain.records),lastError:null});
+        if(domain.status!=='verified'||domain.capabilities?.sending!=='enabled'){
+          // A single bounded verification trigger; propagation is not failure.
+          await this.pauseProvider();await this.provider.request('/domains/'+binding.providerDomainId+'/verify','POST');
+          await update({phase:'DNS_REQUIRED'});return await this.status(w,id);
+        }
+        let secret=binding.encryptedSetup?decryptCredentials(w,'managed-domain:'+d.domain,binding.encryptedSetup):{};
+        if(!secret.apiKey){
+          await update({phase:'KEY_IN_FLIGHT'});await this.pauseProvider();
+          const key=await this.provider.request('/api-keys','POST',{name:'campaign-'+id.slice(0,32),permission:'sending_access',domain_id:binding.providerDomainId});
+          if(!providerUuid(key.id)||typeof key.token!=='string'||!/^re_[A-Za-z0-9_-]{10,200}$/.test(key.token))throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
+          secret={...secret,apiKey:key.token,apiKeyId:key.id};await update({encryptedSetup:this.saveSecret(binding,secret),phase:'KEY_READY'});
+        }
+        if(!binding.relayId){
+          const relayId=randomUUID();
+          await this.db.$transaction(async(tx:any)=>{
+            await tx.smtpRelayConnection.create({data:{id:relayId,workspaceId:w,label:d.domain+' managed sending',host:'api.resend.com',port:443,tlsMode:'HTTPS',mode:'RESEND',credentials:encryptCredentials(w,relayId,{apiKey:secret.apiKey,managedDomain:d.domain}),allowedDomains:[d.domain],providerReference:binding.providerDomainId,webhookProvider:'resend'}});
+            const changed=await tx.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,leaseToken:token},data:{relayId}});if(!changed.count)fail('Setup changed. Refresh before continuing.',409);
+          });
+          binding={...binding,relayId};
+        }
+        if(!secret.webhookId){
+          await update({phase:'WEBHOOK_IN_FLIGHT'});
+          secret=await this.sharedWebhook(binding,secret,token,update);
+        }
+        if(binding.phase!=='ACTIVE'){
+          const changed=await this.db.smtpRelayConnection.updateMany({where:{id:binding.relayId,workspaceId:w,mode:'RESEND',status:'UNTESTED'},data:{credentials:encryptCredentials(w,binding.relayId,{apiKey:secret.apiKey,webhookId:secret.webhookId,webhookSecret:secret.webhookSecret,managedDomain:d.domain})}});
+          if(!changed.count)fail('Managed connection changed. Contact support.',409);
+          await update({phase:'ACTIVE',lastError:null});
+        }
+        await this.pauseProvider();
+        await this.setup.testRelay(w,binding.relayId,actor);
+      }
+      await this.setup.audit(w,actor,'managed-domain-checked',{domainId:id,phase:binding.phase});
+    }catch(e){
+      if(databaseUnavailable(e))throw e;
+      const code=e instanceof ManagedProviderError?e.code:'SETUP_CHECK_FAILED';
+      const uncertain=e instanceof ManagedProviderError?e.uncertain:binding.phase.endsWith('_IN_FLIGHT');
+      await update({phase:uncertain||['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_BINDING_MISMATCH','PROVIDER_CONFIGURATION_REQUIRED'].includes(code)?'SUPPORT_REQUIRED':binding.phase==='KEY_IN_FLIGHT'?'DNS_REQUIRED':binding.phase==='WEBHOOK_IN_FLIGHT'?'KEY_READY':binding.phase==='DOMAIN_IN_FLIGHT'?'OWNERSHIP_REQUIRED':binding.phase,lastError:code});
+    }finally{await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,leaseToken:token},data:{leaseToken:null,leaseUntil:null}})}
+    return this.status(w,id);
+  }
+  // Provider requests share a low budget. No transaction is held while waiting.
+  pauseProvider=()=>new Promise<void>(resolve=>setTimeout(resolve,1150));
+}

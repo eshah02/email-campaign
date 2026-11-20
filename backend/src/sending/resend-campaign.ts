@@ -1,3 +1,4 @@
+import { managedVerificationKey, managedOnboardingEnabled } from './managed-provider';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SendMailOptions } from 'nodemailer';
 import type { RelayResult } from './relay-adapter';
@@ -23,14 +24,15 @@ export class ResendCampaignAdapter {
     if(!resendCampaignEnabled())return {status:'RESEND_CAMPAIGNS_DISABLED',duration:0};
     try{await this.db.campaignApiSubmission.count({take:1})}catch{return {status:'RESEND_STORAGE_UNAVAILABLE',duration:Date.now()-start}}
     const credentials=this.credentials(relay);if(!uuid.test(credentials.webhookId||'')||!credentials.webhookSecret)return {status:'RESEND_WEBHOOK_CONFIGURATION_REQUIRED',duration:0};if(!uuid.test(relay.providerReference)||relay.allowedDomains.length!==1)return {status:'RESEND_DOMAIN_CONFIGURATION_REQUIRED',duration:0};
-    const response=await this.request(credentials.apiKey,'/domains/'+relay.providerReference);
+    const verificationKey=credentials.managedDomain?await managedVerificationKey(this.db,relay,credentials):credentials.apiKey;
+    const response=await this.request(verificationKey,'/domains/'+relay.providerReference);
     if(!response.ok)return {status:response.status===401||response.status===403?'RESEND_DOMAIN_READ_PERMISSION_REQUIRED':response.status===429?'RESEND_RATE_LIMITED':'RESEND_DOMAIN_CHECK_FAILED',duration:Date.now()-start};
     const domain=await response.json();
     const verified=domain.id===relay.providerReference&&domain.name===relay.allowedDomains[0]&&domain.status==='verified'&&domain.capabilities?.sending==='enabled';
     if(!verified)return {status:'RESEND_DOMAIN_NOT_VERIFIED',duration:Date.now()-start};
-    const hookResponse=await this.request(credentials.apiKey,'/webhooks/'+credentials.webhookId);
+    const hookResponse=await this.request(verificationKey,'/webhooks/'+credentials.webhookId);
     if(!hookResponse.ok)return {status:hookResponse.status===429?'RESEND_RATE_LIMITED':'RESEND_WEBHOOK_READ_PERMISSION_REQUIRED',duration:Date.now()-start};
-    const hook=await hookResponse.json(),expectedEndpoint=publicBase('RESEND')+'/api/webhooks/email-provider/resend?relayId='+relay.id;
+    const hook=await hookResponse.json(),expectedEndpoint=publicBase('RESEND')+(credentials.managedDomain?'/api/webhooks/email-provider/resend-managed':'/api/webhooks/email-provider/resend?relayId='+relay.id);
     const hookVerified=hook.id===credentials.webhookId&&hook.status==='enabled'&&hook.endpoint===expectedEndpoint&&Array.isArray(hook.events)&&resendEvents.every(type=>hook.events.includes(type))&&typeof hook.signing_secret==='string'&&equal(hook.signing_secret,credentials.webhookSecret);
     return {status:hookVerified?'CONNECTED':'RESEND_WEBHOOK_VERIFICATION_REQUIRED',duration:Date.now()-start};
   }catch{return {status:'RESEND_CONNECTION_FAILED',duration:Date.now()-start}}}
@@ -43,7 +45,7 @@ export class ResendCampaignAdapter {
   private async submit(relay:any,body:string,idempotencyKey:string,gate:()=>Promise<void>):Promise<RelayResult>{
     if(!resendCampaignEnabled())return {state:'FAILED',errorCode:'RESEND_CAMPAIGNS_DISABLED',policy:true};
     let submitted=false;
-    try{const {apiKey}=this.credentials(relay);await gate();submitted=true;
+    try{const credentials=this.credentials(relay);if(credentials.managedDomain&&!managedOnboardingEnabled())return {state:'FAILED',errorCode:'MANAGED_SENDING_DISABLED',policy:true};const {apiKey}=credentials;await gate();submitted=true;
       const response=await this.request(apiKey,'/emails',{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body});
       if(response.ok){const data=await response.json();if(typeof data.id!=='string'||!uuid.test(data.id))return {state:'UNKNOWN',errorCode:'RESEND_ACCEPTANCE_UNCONFIRMED'};return {state:'ACCEPTED_BY_PROVIDER',providerMessageId:data.id,httpStatus:response.status}}
       // 429 is a definite refusal. Never replay ambiguous 5xx/timeouts automatically.

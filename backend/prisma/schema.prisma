@@ -429,6 +429,7 @@ model SendingDomain {
   senderAddresses SenderAddress[]
   healthSnapshots DomainHealthSnapshot[]
   postmasterConnection PostmasterConnection?
+  managedSetup ManagedSendingDomain?
   reputationSnapshots ReputationSnapshot[]
   @@unique([id, workspaceId])
   @@index([workspaceId, status])
@@ -768,8 +769,32 @@ model SmtpRelayConnection {
   tests RelayConnectionTest[]
   googleConnection GoogleEmailConnection?
   apiSubmissions CampaignApiSubmission[]
+  managedSetup ManagedSendingDomain?
   @@unique([id,workspaceId])
   @@index([workspaceId,enabled,createdAt])
+}
+
+model ManagedSendingDomain {
+  domain String @id
+  workspaceId String
+  sendingDomainId String @unique
+  relayId String? @unique
+  providerDomainId String? @unique
+  providerWebhookId String?
+  encryptedSetup String?
+  records Json @default("[]")
+  phase String @default("OWNERSHIP_REQUIRED")
+  lastError String?
+  leaseToken String?
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  domainRecord SendingDomain @relation(fields:[sendingDomainId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  relay SmtpRelayConnection? @relation(fields:[relayId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  @@unique([sendingDomainId,workspaceId])
+  @@unique([relayId,workspaceId])
+  @@index([workspaceId,phase])
+  @@index([phase,createdAt])
 }
 
 model RelayConnectionTest {

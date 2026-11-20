@@ -1,3 +1,4 @@
+import { DomainOnboardingService } from './domain-onboarding.service';
 import { Injectable } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Database } from '../database';
@@ -13,7 +14,8 @@ export class SendingSetupService{
   adapter=new RelayAdapter();
   inspect=inspectDomain;
   resend:ResendCampaignAdapter;
-  constructor(readonly db:Database){this.resend=new ResendCampaignAdapter(db)}
+  onboarding:DomainOnboardingService;
+  constructor(readonly db:Database){this.resend=new ResendCampaignAdapter(db);this.onboarding=new DomainOnboardingService(db,this)}
   async audit(workspaceId:string,actorUserId:string,action:string,metadata:any){await this.db.auditEvent.create({data:{workspaceId,actorUserId,action:'sending.'+action,metadata}});}
   async limit(key:string,maximum=1,windowMs=30000){await this.db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;const bucket=await tx.sendRateBucket.findUnique({where:{key}}),now=new Date();if(bucket&&bucket.resetAt>now&&bucket.count>=maximum)fail('Please wait before trying this action again',429);await tx.sendRateBucket.upsert({where:{key},create:{key,count:1,resetAt:new Date(Date.now()+windowMs)},update:bucket&&bucket.resetAt>now?{count:{increment:1}}:{count:1,resetAt:new Date(Date.now()+windowMs)}});});}
   async settings(workspaceId:string){const setting=await this.db.workspaceSendingSetting.upsert({where:{workspaceId},create:{workspaceId},update:{}});const platform=await this.db.platformSendingControl.findUnique({where:{id:'global'}});return {...setting,externalEnabled:process.env.ENABLE_CAMPAIGN_SENDING==='true',encryptionConfigured:encryptionConfigured(),signingConfigured:Buffer.from(process.env.UNSUBSCRIBE_SIGNING_KEY||'','base64').length===32,configured:sendingConfigured(),platformSuspended:process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||!!platform?.suspended,publicOrigin:publicBase('CAPTURE'),supportedPorts:[465,587]};}
@@ -43,6 +45,7 @@ export class SendingSetupService{
     const reference=clean(b.providerReference??old?.providerReference??'','Resend domain ID',36,true);
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(reference))fail('Use the Resend verified domain UUID');
     const credentials=old?.credentials?decryptCredentials(w,relayId,old.credentials):{};
+    if(credentials.managedDomain)fail('This connection is managed by domain setup. Do not replace its credentials.',409);
     if(b.webhookId){const webhookId=clean(b.webhookId,'Resend webhook ID',36,true);if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(webhookId))fail('Use the Resend webhook UUID');credentials.webhookId=webhookId;}
     if(b.apiKey)credentials.apiKey=clean(b.apiKey,'Resend campaign API key',220,true);
     if(b.webhookSecret){const nextSecret=clean(b.webhookSecret,'Resend webhook signing secret',500,true);if(credentials.webhookSecret&&nextSecret!==credentials.webhookSecret){const retained=JSON.parse(credentials.previousWebhookSecrets||'[]');if(!Array.isArray(retained)||retained.length>=10)fail('Create a separate connection before further webhook-key rotations; historical keys must remain available');credentials.previousWebhookSecrets=JSON.stringify([...new Set([...retained,credentials.webhookSecret])])}credentials.webhookSecret=nextSecret;}
