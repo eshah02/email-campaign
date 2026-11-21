@@ -28,7 +28,7 @@ export class ManagedProvider {
   fetcher:typeof fetch=fetch;
   constructor(readonly reserve:()=>Promise<void>){}
   async request(path:string,method='GET',body?:unknown){
-    if(!/^(?:\/domains(?:\/[a-f0-9-]{36}(?:\/verify)?)?|\/api-keys|\/webhooks(?:\/[a-f0-9-]{36})?)$/.test(path)&&!(method==='GET'&&/^\/domains\?limit=100(?:&after=[a-f0-9-]{36})?$/.test(path)))throw new ManagedProviderError('INVALID_PROVIDER_OPERATION');
+    if(!/^(?:\/domains(?:\/[a-f0-9-]{36}(?:\/verify)?)?|\/api-keys|\/webhooks(?:\/[a-f0-9-]{36})?)$/.test(path)&&!(method==='GET'&&/^\/(?:domains|webhooks)\?limit=100(?:&after=[a-f0-9-]{36})?$/.test(path)))throw new ManagedProviderError('INVALID_PROVIDER_OPERATION');
     const key=managementKey();await this.reserve();let submitted=false;const creates=method==='POST'&&!path.endsWith('/verify');
     try{
       submitted=true;

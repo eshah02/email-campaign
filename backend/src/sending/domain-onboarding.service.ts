@@ -1,3 +1,4 @@
+import { managedWebhookEndpoint, managedWebhookInventory } from './managed-webhook-recovery';
 import { domainReadiness } from './domain-authentication';
 import { discoverManagedDomain } from './managed-domain-discovery';
 import { randomUUID } from 'node:crypto';
@@ -57,6 +58,7 @@ export class DomainOnboardingService {
   private async sharedWebhook(binding:any,secret:Record<string,string>,token:string,update:(data:any)=>Promise<void>){
     // Reserved durable fence, not an expiring rate bucket. Never prune this key
     // as ordinary quota history: 1 means unresolved creation, 2 means created.
+    const endpoint=managedWebhookEndpoint();
     const bucketKey='managed-shared-webhook';
     const source=await this.db.$transaction(async(tx:any)=>{
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-shared-webhook'}))`;
@@ -76,7 +78,9 @@ export class DomainOnboardingService {
     }
     try{
       await this.pauseProvider();
-      const hook=await this.provider.request('/webhooks','POST',{endpoint:publicBase('RESEND')+'/api/webhooks/email-provider/resend-managed',events:resendEvents,status:'enabled'});
+      if((await managedWebhookInventory(this.provider)).some(h=>h.endpoint===endpoint))throw new ManagedProviderError('SHARED_WEBHOOK_RECONCILIATION_REQUIRED',true);
+      await this.pauseProvider();
+      const hook=await this.provider.request('/webhooks','POST',{endpoint,events:resendEvents,status:'enabled'});
       if(!providerUuid(hook.id)||!/^whsec_[A-Za-z0-9+/=]+$/.test(hook.signing_secret||'')||Buffer.from(hook.signing_secret.slice(6),'base64').length<24)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
       secret={...secret,webhookId:hook.id,webhookSecret:hook.signing_secret};
       const data={providerWebhookId:hook.id,encryptedSetup:this.saveSecret(binding,secret),phase:'WEBHOOK_READY'};
@@ -152,6 +156,8 @@ export class DomainOnboardingService {
           binding={...binding,relayId};
         }
         if(!secret.webhookId){
+          // Validate configuration before any in-flight checkpoint or reservation.
+          managedWebhookEndpoint();
           await update({phase:'WEBHOOK_IN_FLIGHT'});
           secret=await this.sharedWebhook(binding,secret,token,update);
         }

@@ -3,7 +3,7 @@ require('reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path'),{spawnSync}=require('node:child_process'),{randomUUID,createHmac}=require('node:crypto'),{PrismaClient}=require('@prisma/client'),{NestFactory}=require('@nestjs/core');
 const {register}=require('./auth-fixtures.cjs');
 test('campaign activation is tested only in an isolated database with mock DNS, SMTP and sender confirmation',{timeout:180000},async t=>{
-  const u=new URL(process.env.DATABASE_URL);assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,'5432');assert.match(u.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
+  const u=new URL(process.env.DATABASE_URL);assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?process.env.CAMPAIGNOS_QA_PORT:'5432');assert.match(u.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
   const schema='campaignos_dispatch_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();u.searchParams.set('schema',schema);process.env.DATABASE_URL=u.href;
   const migrated=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migrated.status,0,'Isolated activation migration failed');
   Object.assign(process.env,{ENABLE_CAMPAIGN_SENDING:'false',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000'});

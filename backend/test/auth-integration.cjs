@@ -4,12 +4,14 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const {PrismaClient}=require('@prisma/client'),{NestFactory}=require('@nestjs/core');
 test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{timeout:240000},async t=>{
   if(process.env.AUTH_QA_SCHEMA_MIGRATIONS_APPROVED!=='true')throw Error('Separate approval required before creating a QA schema and applying migrations');
-  process.loadEnvFile(path.join(__dirname,'../.env'));
+  const disposable=process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?require('./disposable-postgres-guard.cjs').verify():null;
+  if(!disposable)process.loadEnvFile(path.join(__dirname,'../.env'));
   const url=new URL(process.env.DATABASE_URL);
   if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname)||url.searchParams.get('schema')&&url.searchParams.get('schema')!=='public')throw Error('Only an explicitly local public database may host a new QA schema');
   const admin=new PrismaClient();
   const storage=await admin.$queryRaw`SELECT current_setting('data_directory') AS directory`;
-  assert.match(storage[0].directory.replaceAll('\\','/'),/^D:\/PostgreSQL\/18\/data$/i);
+  if(disposable)assert.equal(storage[0].directory.replaceAll('\\','/').toLowerCase(),disposable.directory.replaceAll('\\','/').toLowerCase());
+  else assert.match(storage[0].directory.replaceAll('\\','/'),/^D:\/PostgreSQL\/18\/data$/i);
   const before=await Promise.all([admin.user.count(),admin.workspace.count(),admin.membership.count(),admin.contact.count(),admin.campaign.count()]);
   const schema='campaignos_auth75_'+Date.now();assert.match(schema,/^campaignos_auth75_\d+$/);
   Object.assign(process.env,{AUTH_SECURITY_EXTENSIONS_ENABLED:'true',AUTH_EMAIL_KEYS:JSON.stringify({qa:crypto.randomBytes(32).toString('base64')}),AUTH_EMAIL_ACTIVE_KEY_ID:'qa',VERIFY_SMTP_ENABLED:'false'});

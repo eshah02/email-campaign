@@ -1,0 +1,37 @@
+// Administrative only. Default mode is READ ONLY. Never loads an .env file.
+require('reflect-metadata');
+const {PrismaClient}=require('@prisma/client');
+const {ManagedProvider}=require('../dist/sending/managed-provider');
+const {ManagedWebhookRecovery,managedWebhookEndpoint}=require('../dist/sending/managed-webhook-recovery');
+const {inspectDomain}=require('../dist/sending/domain-dns');
+const {SendingSetupService}=require('../dist/sending/sending-setup.service');
+const db=new PrismaClient({log:[]});
+(async()=>{
+ const args=process.argv.slice(2),flags=new Set(['--apply','--allow-one-webhook-create','--test-connection']),values=new Set(['--domain','--workspace','--approved-plan','--no-prior-create-evidence']),options={};
+ for(let i=0;i<args.length;i++){const a=args[i];if(options[a]!==undefined)throw {code:'DUPLICATE_ARGUMENT'};if(flags.has(a))options[a]=true;else if(values.has(a)&&args[i+1]&&!args[i+1].startsWith('--'))options[a]=args[++i];else throw {code:'INVALID_ARGUMENT'}}
+ const url=new URL(process.env.DATABASE_URL||'');
+ if(!url.hostname.endsWith('.railway.internal')||url.pathname!=='/railway'||process.env.RAILWAY_GIT_COMMIT_SHA===undefined||process.env.CAMPAIGN_SENDING_SUSPENDED!=='true')throw {code:'ACTIVE_BACKEND_TARGET_OR_HOLD_UNCONFIRMED'};
+ const domain=options['--domain'],slug=options['--workspace'];
+ if(domain!=='marketing.rootsmultimedia.com'||slug!=='roots')throw {code:'REVIEWED_RECOVERY_SCOPE_REQUIRED'};
+ if(managedWebhookEndpoint()!=='https://email-campaign-os.vercel.app/api/webhooks/email-provider/resend-managed')throw {code:'REVIEWED_PUBLIC_ENDPOINT_REQUIRED'};
+ const identity=await db.$transaction(async tx=>{
+  await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");
+  const [r]=await tx.$queryRawUnsafe("SELECT current_database()='railway' AS matches,current_setting('transaction_read_only')='on' AS read_only");
+  if(!r.matches||!r.read_only)throw {code:'DATABASE_IDENTITY_MISMATCH'};
+  const w=await tx.workspace.findUnique({where:{slug},select:{id:true}});if(!w)throw {code:'WORKSPACE_NOT_FOUND'};return w;
+ },{timeout:10000});
+ const binding=await db.$transaction(async tx=>{await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");return tx.managedSendingDomain.findUnique({where:{domain},select:{workspaceId:true,providerDomainId:true}})},{timeout:10000});
+ if(!binding||binding.workspaceId!==identity.id||binding.providerDomainId!=='1138d725-66ed-4d8e-94b4-ae38a625e4b7')throw {code:'REVIEWED_PROVIDER_IDENTITY_REQUIRED'};
+ const provider=new ManagedProvider(()=>new Promise(resolve=>setTimeout(resolve,1150))),recovery=new ManagedWebhookRecovery(db,provider,inspectDomain);
+ if(options['--test-connection']){
+  if(options['--apply']||options['--allow-one-webhook-create'])throw {code:'SEPARATE_TEST_COMMAND_REQUIRED'};
+  const p=await recovery.preview(identity.id,domain);if(!p.report.alreadyApplied)throw {code:'RECOVERY_NOT_COMPLETED'};
+  // Instantiating the setup service does not start workers. testRelay performs
+  // provider GETs and records the test; it never sends or confirms a mailbox.
+  const result=await new SendingSetupService(db).testRelay(identity.id,p.x.r.id,undefined);
+  if(result.status!=='CONNECTED')process.exitCode=1;
+  console.log(JSON.stringify({passed:result.status==='CONNECTED',mode:'NO_SEND_CONNECTION_TEST',status:result.status,sendingSuspended:true}));return;
+ }
+ const result=options['--apply']?await recovery.recover(identity.id,domain,options['--approved-plan'],{allowCreate:!!options['--allow-one-webhook-create'],noPriorCreateEvidence:options['--no-prior-create-evidence']}):(await recovery.preview(identity.id,domain)).report;
+ console.log(JSON.stringify({passed:true,mode:options['--apply']?'APPLY':'READ_ONLY',release:process.env.RAILWAY_GIT_COMMIT_SHA,sendingSuspended:true,...result}));
+})().catch(e=>{console.log(JSON.stringify({passed:false,errorCode:/^[A-Z0-9_]+$/.test(e.code||'')?e.code:'WEBHOOK_RECOVERY_SAFETY_CHECK_FAILED'}));process.exitCode=1}).finally(()=>db.$disconnect());
