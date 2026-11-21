@@ -1,4 +1,5 @@
 import { domainReadiness } from './domain-authentication';
+import { discoverManagedDomain } from './managed-domain-discovery';
 import { randomUUID } from 'node:crypto';
 import type { SendingSetupService } from './sending-setup.service';
 import { clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, fail, object, publicBase } from './security';
@@ -51,21 +52,7 @@ export class DomainOnboardingService {
   }
   private saveSecret(binding:any,secret:Record<string,string>){return encryptCredentials(binding.workspaceId,'managed-domain:'+binding.domain,secret)}
   private async existingProviderDomain(binding:any){
-    // Called only after a definite registration refusal and a fresh local proof.
-    // Read only: never transfer, recreate or change an existing provider domain.
-    let cursor='';
-    for(let page=0;page<5;page++){
-      await this.pauseProvider();const response=await this.provider.request('/domains?limit=100'+(cursor?'&after='+cursor:''));
-      if(!Array.isArray(response.data)||response.data.length>100)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID');
-      const match=response.data.find((d:any)=>d?.name===binding.domain&&providerUuid(d.id));
-      if(match){
-        const used=await this.db.smtpRelayConnection.findFirst({where:{workspaceId:{not:binding.workspaceId},mode:'RESEND',providerReference:match.id},select:{id:true}});
-        const claimed=await this.db.managedSendingDomain.findFirst({where:{providerDomainId:match.id,workspaceId:{not:binding.workspaceId}},select:{domain:true}});
-        if(used||claimed)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');return match;
-      }
-      if(!response.has_more)return null;const next=response.data.at(-1)?.id;if(!providerUuid(next)||next===cursor)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID');cursor=next;
-    }
-    throw new ManagedProviderError('PROVIDER_DOMAIN_REQUIRES_SUPPORT');
+    return discoverManagedDomain(this.db,this.provider,binding,()=>this.pauseProvider());
   }
   private async sharedWebhook(binding:any,secret:Record<string,string>,token:string,update:(data:any)=>Promise<void>){
     // Reserved durable fence, not an expiring rate bucket. Never prune this key
@@ -116,19 +103,29 @@ export class DomainOnboardingService {
     if(binding.phase==='SUPPORT_REQUIRED')return this.status(w,id);
     const token=randomUUID(),acquired=await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,OR:[{leaseUntil:null},{leaseUntil:{lt:new Date()}}]},data:{leaseToken:token,leaseUntil:new Date(Date.now()+120000)}});
     if(!acquired.count)fail('A check is already running. Please wait and check again.',409);
+    // The upsert result can precede another check's completed lease. Read the
+    // durable checkpoint after acquisition, so a stale caller cannot recreate it.
     const update=async(data:any)=>{const changed=await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,leaseToken:token},data});if(!changed.count)fail('Setup changed. Refresh before continuing.',409);binding={...binding,...data}};
+    const ownershipCurrent=async()=>{const current=await this.db.sendingDomain.findFirst({where:{id,workspaceId:w}});if(!current||current.disabledAt||current.status!=='VERIFIED'||current.challengeHash!==verified.challengeHash||(current.dnsEvidence as any)?.owned!==true)fail('Domain ownership changed during setup. Recheck ownership before continuing.',409)};
     try{
+      binding=await this.db.managedSendingDomain.findFirstOrThrow({where:{domain:d.domain,workspaceId:w,leaseToken:token}});
+      await ownershipCurrent();
       // A process may have stopped after a provider accepted a resource-create.
       // Never create another key/webhook blindly; support must reconcile it.
       if(binding.phase.endsWith('_IN_FLIGHT')){await update({phase:'SUPPORT_REQUIRED',lastError:'PROVISIONING_RECONCILIATION_REQUIRED'});return await this.status(w,id)}
       if(!binding.providerDomainId){
-        await update({phase:'DOMAIN_IN_FLIGHT',lastError:null});
-        let created:any;
-        try{created=await this.provider.request('/domains','POST',{name:d.domain,capabilities:{sending:'enabled',receiving:'disabled'}})}catch(e){
-          if(!(e instanceof ManagedProviderError)||!['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_CONFIGURATION_REQUIRED'].includes(e.code))throw e;
-          created=await this.existingProviderDomain(binding);if(!created)throw e;
+        let created:any=await this.existingProviderDomain(binding);
+        await ownershipCurrent();
+        if(!created){
+          await update({phase:'DOMAIN_IN_FLIGHT',lastError:null});
+          await this.pauseProvider();
+          try{created=await this.provider.request('/domains','POST',{name:d.domain,capabilities:{sending:'enabled',receiving:'disabled'}})}catch(e){
+            if(!(e instanceof ManagedProviderError)||!['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_CONFIGURATION_REQUIRED'].includes(e.code))throw e;
+            created=await this.existingProviderDomain(binding);if(!created)throw e;
+          }
         }
         if(!providerUuid(created.id)||created.name!==d.domain)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
+        await ownershipCurrent();
         await update({providerDomainId:created.id,records:publicDnsRecords(created.records),phase:'DNS_REQUIRED'});
       }else{
         const domain=await this.provider.request('/domains/'+binding.providerDomainId);
