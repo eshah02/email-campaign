@@ -5,23 +5,24 @@ const {ManagedProvider}=require('../dist/sending/managed-provider');
 const {ManagedWebhookRecovery,managedWebhookEndpoint}=require('../dist/sending/managed-webhook-recovery');
 const {inspectDomain}=require('../dist/sending/domain-dns');
 const {SendingSetupService}=require('../dist/sending/sending-setup.service');
+const {REVIEWED_RECOVERY_SCOPE,assertReviewedRecoveryArguments,verifyReviewedRecoveryScope}=require('../dist/sending/managed-webhook-recovery-scope');
 const db=new PrismaClient({log:[]});
 (async()=>{
- const args=process.argv.slice(2),flags=new Set(['--apply','--allow-one-webhook-create','--test-connection']),values=new Set(['--domain','--workspace','--approved-plan','--no-prior-create-evidence']),options={};
+ const args=process.argv.slice(2),flags=new Set(['--apply','--allow-one-webhook-create','--test-connection']),values=new Set(['--domain','--workspace-id','--approved-plan','--no-prior-create-evidence']),options={};
  for(let i=0;i<args.length;i++){const a=args[i];if(options[a]!==undefined)throw {code:'DUPLICATE_ARGUMENT'};if(flags.has(a))options[a]=true;else if(values.has(a)&&args[i+1]&&!args[i+1].startsWith('--'))options[a]=args[++i];else throw {code:'INVALID_ARGUMENT'}}
  const url=new URL(process.env.DATABASE_URL||'');
  if(!url.hostname.endsWith('.railway.internal')||url.pathname!=='/railway'||process.env.RAILWAY_GIT_COMMIT_SHA===undefined||process.env.CAMPAIGN_SENDING_SUSPENDED!=='true')throw {code:'ACTIVE_BACKEND_TARGET_OR_HOLD_UNCONFIRMED'};
- const domain=options['--domain'],slug=options['--workspace'];
- if(domain!=='marketing.rootsmultimedia.com'||slug!=='roots')throw {code:'REVIEWED_RECOVERY_SCOPE_REQUIRED'};
+ // Exact reviewed UUID and domain; slugs (random ws-…) and display names are never accepted.
+ assertReviewedRecoveryArguments(options['--workspace-id'],options['--domain']);const domain=REVIEWED_RECOVERY_SCOPE.domain;
  if(managedWebhookEndpoint()!=='https://email-campaign-os.vercel.app/api/webhooks/email-provider/resend-managed')throw {code:'REVIEWED_PUBLIC_ENDPOINT_REQUIRED'};
  const identity=await db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");
   const [r]=await tx.$queryRawUnsafe("SELECT current_database()='railway' AS matches,current_setting('transaction_read_only')='on' AS read_only");
   if(!r.matches||!r.read_only)throw {code:'DATABASE_IDENTITY_MISMATCH'};
-  const w=await tx.workspace.findUnique({where:{slug},select:{id:true}});if(!w)throw {code:'WORKSPACE_NOT_FOUND'};return w;
+  // Workspace UUID + name, domain and binding ownership, and the reviewed
+  // provider identity are verified in this same READ ONLY transaction.
+  return verifyReviewedRecoveryScope(tx);
  },{timeout:10000});
- const binding=await db.$transaction(async tx=>{await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");return tx.managedSendingDomain.findUnique({where:{domain},select:{workspaceId:true,providerDomainId:true}})},{timeout:10000});
- if(!binding||binding.workspaceId!==identity.id||binding.providerDomainId!=='1138d725-66ed-4d8e-94b4-ae38a625e4b7')throw {code:'REVIEWED_PROVIDER_IDENTITY_REQUIRED'};
  const provider=new ManagedProvider(()=>new Promise(resolve=>setTimeout(resolve,1150))),recovery=new ManagedWebhookRecovery(db,provider,inspectDomain);
  if(options['--test-connection']){
   if(options['--apply']||options['--allow-one-webhook-create'])throw {code:'SEPARATE_TEST_COMMAND_REQUIRED'};
