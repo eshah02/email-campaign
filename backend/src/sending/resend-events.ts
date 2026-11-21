@@ -1,35 +1,47 @@
-import { decryptCredentials, fail, mailbox } from './security';
+import { HttpException } from '@nestjs/common';
+import { decryptCredentials, mailbox } from './security';
 import { resendSignature } from './resend-campaign';
+import { criticalResendEvent, resendEventName, safeEventId, unmatchedEvent, UNAVAILABLE, webhookLog, webhookReject, WebhookRejection, type WebhookContext } from './webhook-log';
 
-export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffer,headers:Record<string,any>){
-  const relay=await db.smtpRelayConnection.findUnique({where:{id:relayId}});
-  if(!relay||relay.mode!=='RESEND'||relay.webhookProvider!=='resend'||!Buffer.isBuffer(raw))fail('Invalid webhook signature',403);
-  let secrets:string[]=[];try{const credentials=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');const retained=JSON.parse(credentials.previousWebhookSecrets||'[]');if(!Array.isArray(retained)||retained.length>10)fail('Invalid webhook signature',403);secrets=[credentials.webhookSecret||'',...retained]}catch{fail('Invalid webhook signature',403)}
-  const eventId=String(headers['svix-id']||'');
-  if(!secrets.some(secret=>typeof secret==='string'&&resendSignature(secret,eventId,String(headers['svix-timestamp']||''),String(headers['svix-signature']||''),raw)))fail('Invalid webhook signature',403);
-  let event:any;try{event=JSON.parse(raw.toString('utf8'))}catch{fail('Invalid webhook JSON')}
+export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffer,headers:Record<string,any>,route='resend'){
+  const eventId=String(headers['svix-id']||''),ctx:WebhookContext={route,eventId:safeEventId(eventId)};
+  let relay:any;try{relay=typeof relayId==='string'&&relayId?await db.smtpRelayConnection.findUnique({where:{id:relayId}}):null}catch(e){webhookReject(ctx,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
+  if(!relay||relay.mode!=='RESEND'||relay.webhookProvider!=='resend'||!Buffer.isBuffer(raw))webhookReject(ctx,'RELAY_NOT_ELIGIBLE',403,'Invalid webhook signature');
+  const tenant:WebhookContext={...ctx,workspaceId:relay.workspaceId,relayId:relay.id};
+  // Unreadable stored secrets are a retryable configuration fault, not a forgery.
+  let secrets:string[]=[];try{const credentials=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');const retained=JSON.parse(credentials.previousWebhookSecrets||'[]');if(!Array.isArray(retained)||retained.length>10)throw Error();secrets=[credentials.webhookSecret||'',...retained]}catch{webhookReject(tenant,'WEBHOOK_SECRET_UNAVAILABLE',503,UNAVAILABLE)}
+  // On the managed route the shared signature already passed: a mismatch here
+  // means the relay's stored secret drifted from the shared webhook.
+  if(!secrets.some(secret=>typeof secret==='string'&&resendSignature(secret,eventId,String(headers['svix-timestamp']||''),String(headers['svix-signature']||''),raw)))webhookReject(tenant,route==='resend-managed'?'RELAY_SECRET_MISMATCH':'SIGNATURE_INVALID',403,'Invalid webhook signature');
+  let event:any;try{event=JSON.parse(raw.toString('utf8'))}catch{webhookReject(tenant,'JSON_INVALID',400,'Invalid webhook JSON')}
   const types:Record<string,string>={'email.sent':'ACCEPTED_BY_PROVIDER','email.delivered':'DELIVERED','email.bounced':'BOUNCED','email.complained':'COMPLAINED','email.delivery_delayed':'DEFERRED','email.failed':'FAILED','email.suppressed':'SUPPRESSED'};
-  const type=types[event?.type];if(!type)return {processed:0,duplicates:0,ignored:1};
+  const signed:WebhookContext={...tenant,eventType:resendEventName(event?.type),critical:criticalResendEvent(event?.type)};
+  const type=types[event?.type];if(!type){webhookLog('info',signed,'EVENT_TYPE_IGNORED',{status:200});return {processed:0,duplicates:0,ignored:1}}
   const data=event.data,occurredAt=new Date(event.created_at);
-  if(!data||!Array.isArray(data.to)||data.to.length!==1||typeof data.to[0]!=='string'||!(/^[a-f0-9-]{36}$/i.test(data.email_id||''))||Number.isNaN(occurredAt.getTime())||occurredAt.getTime()>Date.now()+300000)fail('Invalid delivery event');
+  if(!data||!Array.isArray(data.to)||data.to.length!==1||typeof data.to[0]!=='string'||!(/^[a-f0-9-]{36}$/i.test(data.email_id||''))||Number.isNaN(occurredAt.getTime())||occurredAt.getTime()>Date.now()+300000)webhookReject(signed,'EVENT_INVALID',400,'Invalid delivery event');
   // Authentication mail and sender confirmations have distinct tags and never
   // mutate campaign records, even when the provider account is shared.
-  if(data.tags?.campaignos_purpose!=='campaign'||!(/^[a-f0-9-]{36}$/i.test(data.tags?.campaignos_recipient||'')))return {processed:0,duplicates:0,ignored:1};
-  const recipient=await db.campaignRecipient.findFirst({where:{id:data.tags.campaignos_recipient,workspaceId:relay.workspaceId,normalizedEmail:data.to[0].toLowerCase(),job:{relayId,mode:'RESEND'}}});
-  if(!recipient)return {processed:0,duplicates:0,ignored:1};
-  const applied=await db.$transaction(async(tx:any)=>{
+  if(data.tags?.campaignos_purpose!=='campaign'){webhookLog('info',signed,'NON_CAMPAIGN_IGNORED',{status:200});return {processed:0,duplicates:0,ignored:1}}
+  if(!(/^[a-f0-9-]{36}$/i.test(data.tags?.campaignos_recipient||'')))return unmatchedEvent(signed,'RECIPIENT_TAG_INVALID');
+  // Exact tenant/recipient/relay/address binding. A critical event that cannot be
+  // matched is never acknowledged: the provider retries and an error is logged.
+  let recipient:any;try{recipient=await db.campaignRecipient.findFirst({where:{id:data.tags.campaignos_recipient,workspaceId:relay.workspaceId,normalizedEmail:data.to[0].toLowerCase(),job:{relayId:relay.id,mode:'RESEND'}}})}catch(e){webhookReject(signed,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
+  if(!recipient)return unmatchedEvent(signed,'RECIPIENT_NOT_MATCHED');
+  const scoped:WebhookContext={...signed,recipientId:recipient.id};
+  const providerEventId=relay.id+':resend:'+eventId;
+  let applied:boolean;
+  try{applied=await db.$transaction(async(tx:any)=>{
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${recipient.workspaceId+':'+recipient.normalizedEmail}))`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${recipient.jobId}))`;
-    const providerEventId=relay.id+':resend:'+eventId;
     if(await tx.deliveryEvent.findUnique({where:{providerEventId}}))return false;
     const current=await tx.campaignRecipient.findUniqueOrThrow({where:{id:recipient.id}}),envelope=await tx.campaignApiSubmission.findUnique({where:{recipientId:recipient.id}});
-    if(!envelope||envelope.relayId!==relay.id||envelope.workspaceId!==relay.workspaceId||!current.submissionStartedAt&&!current.acceptedAt)fail('Submission correlation is not ready',503);
-    if(envelope.providerMessageId&&envelope.providerMessageId!==data.email_id||current.providerMessageId&&current.providerMessageId!==data.email_id)fail('Provider message correlation mismatch',409);
+    if(!envelope||envelope.relayId!==relay.id||envelope.workspaceId!==relay.workspaceId||!current.submissionStartedAt&&!current.acceptedAt)webhookReject(scoped,'SUBMISSION_NOT_READY',503,'Submission correlation is not ready');
+    if(envelope.providerMessageId&&envelope.providerMessageId!==data.email_id||current.providerMessageId&&current.providerMessageId!==data.email_id)webhookReject(scoped,'MESSAGE_ID_MISMATCH',409,'Provider message correlation mismatch');
     const body=JSON.parse(decryptCredentials(relay.workspaceId,'campaign-api:'+recipient.id,envelope.payloadCiphertext).body);
     // Providers may normalize display-name quoting. Bind the actual mailbox,
     // not its presentation, while still rejecting a different From address.
-    const senderMailbox=(value:unknown)=>{if(typeof value!=='string')fail('Sender correlation mismatch',409);const address=/<([^<>]+)>$/.exec(value as string)?.[1]||value;return mailbox(address)};
-    if(senderMailbox(body.from)!==senderMailbox(data.from)||body.to[0].toLowerCase()!==data.to[0].toLowerCase())fail('Sender correlation mismatch',409);
+    const senderMailbox=(value:unknown)=>{if(typeof value!=='string')webhookReject(scoped,'SENDER_MISMATCH',409,'Sender correlation mismatch');const address=/<([^<>]+)>$/.exec(value as string)?.[1]||value;try{return mailbox(address)}catch{webhookReject(scoped,'SENDER_MISMATCH',409,'Sender correlation mismatch')}};
+    if(senderMailbox(body.from)!==senderMailbox(data.from)||body.to[0].toLowerCase()!==data.to[0].toLowerCase())webhookReject(scoped,'SENDER_MISMATCH',409,'Sender correlation mismatch');
     await tx.campaignApiSubmission.update({where:{recipientId:recipient.id},data:{providerMessageId:data.email_id}});
     const update:any={providerMessageId:data.email_id};
     if(type==='DELIVERED'&&!current.deliveredAt)update.deliveredAt=occurredAt;
@@ -46,6 +58,14 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
     if(['BOUNCED','COMPLAINED','SUPPRESSED'].includes(type))await delivery.suppress(tx,recipient.workspaceId,recipient.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'manual','signed-resend-event',recipient.contactId);
     if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await tx.campaignRecipient.count({where:{workspaceId:recipient.workspaceId,complainedAt:{not:null}}})>=setting.complaintLimit)await tx.workspaceSendingSetting.update({where:{workspaceId:recipient.workspaceId},data:{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD'}})}
     return true;
-  },{timeout:15000});
+  },{timeout:15000})}catch(e){
+    if(e instanceof WebhookRejection)throw e;
+    // A concurrent delivery of the same signed event is a verified duplicate only
+    // when its durable record exists; any other conflict is retried.
+    if((e as any)?.code==='P2002'){let exists=false;try{exists=!!await db.deliveryEvent.findUnique({where:{providerEventId}})}catch{}if(exists){webhookLog('info',scoped,'DUPLICATE',{status:200});return {processed:0,duplicates:1,ignored:0}}webhookReject(scoped,'UNIQUE_CONFLICT',409,'Delivery event conflict',e)}
+    if(e instanceof HttpException)webhookReject(scoped,'EVENT_REJECTED',e.getStatus(),'Delivery event rejected');
+    webhookReject(scoped,'PROCESSING_ERROR',503,UNAVAILABLE,e);
+  }
+  webhookLog('info',scoped,applied?'PROCESSED':'DUPLICATE',{status:200});
   return {processed:applied?1:0,duplicates:applied?0:1,ignored:0};
 }

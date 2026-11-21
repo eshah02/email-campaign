@@ -8,7 +8,7 @@ test('managed domain onboarding uses isolated PostgreSQL, captured auth mail and
  Object.assign(process.env,{ENABLE_MANAGED_SENDING_ONBOARDING:'true',CAMPAIGN_RESEND_MANAGEMENT_KEY:'re_isolated_platform_management_key',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',CAMPAIGN_SENDING_SUSPENDED:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000'});
  const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{SendingSetupService}=require('../dist/sending/sending-setup.service'),{decryptCredentials,encryptCredentials}=require('../dist/sending/security'),{resendEvents}=require('../dist/sending/resend-campaign');
  const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database),sending=app.get(SendingService),setup=app.get(SendingSetupService);sending.stopPolling();
- let owned=false,providerVerified=false,failKey=false,failHook=false,refuseDomain=false,confirmationToken;const cookies={},requests=[],domains=new Map(),hooks=new Map();
+ const campaignBodies=[];let owned=false,providerVerified=false,failKey=false,failHook=false,refuseDomain=false,confirmationToken;const cookies={},requests=[],domains=new Map(),hooks=new Map();
  setup.inspect=async()=>({owned,spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'POLICY_PUBLISHED',checkedAt:new Date().toISOString()});setup.onboarding.discover=async()=>({id:'other',name:'Your DNS provider',url:null,automaticAvailable:false,method:'GUIDED',nameservers:[]});
  setup.onboarding.provider.fetcher=async(url,init)=>{
   if(new URL(url).pathname==='/webhooks'&&init.method==='GET'){assert.equal(new URL(url).origin,'https://api.resend.com');assert.equal(init.headers.Authorization,'Bearer re_isolated_platform_management_key');assert.equal(init.redirect,'error');return Response.json({data:[...hooks.values()],has_more:false})}
@@ -21,7 +21,7 @@ test('managed domain onboarding uses isolated PostgreSQL, captured auth mail and
   if(p==='/webhooks'){assert.deepEqual(b.events,resendEvents);assert.equal(new URL(b.endpoint).origin,'https://campaignos.example.test');assert.equal(new URL(b.endpoint).pathname,'/api/webhooks/email-provider/resend-managed');assert.equal(new URL(b.endpoint).search,'');await assert.rejects(()=>setup.onboarding.sharedWebhook({workspaceId:other,domain:'concurrent.example.test'},{},randomUUID(),async()=>{throw Error('Must not update a competing binding')}),e=>e.code==='PROVIDER_SETUP_BUSY');if(failHook)return new Response('',{status:503});const hook={id:randomUUID(),signing_secret:'whsec_'+Buffer.alloc(32,9).toString('base64'),endpoint:b.endpoint,events:b.events,status:'enabled'};hooks.set(hook.id,hook);return Response.json(hook)}
   throw Error('Unexpected provider fixture operation');
  };
- setup.resend.fetcher=async(url,init)=>{assert.equal(init.redirect,'error');const p=new URL(url).pathname;if(p.startsWith('/domains/')){assert.equal(init.headers.Authorization,'Bearer re_isolated_platform_management_key');const d=domains.get(p.split('/')[2]);return Response.json({...d,status:providerVerified?'verified':'pending',records:d.records.map(r=>({...r,status:providerVerified?'verified':'pending'}))})}if(p.startsWith('/webhooks/')){assert.equal(init.headers.Authorization,'Bearer re_isolated_platform_management_key');return Response.json(hooks.get(p.split('/')[2]))}assert.equal(p,'/emails');assert.match(init.headers.Authorization,/^Bearer re_isolated_domain_sending_key_/);const b=JSON.parse(init.body);if(b.tags[0].value==='campaign'){const id=randomUUID();return Response.json({id})}assert.equal(b.tags[0].value,'sender_confirmation');confirmationToken=new URL(b.text.match(/https:\/\/\S+/)[0]).searchParams.get('token');return Response.json({id:randomUUID()})};
+ setup.resend.fetcher=async(url,init)=>{assert.equal(init.redirect,'error');const p=new URL(url).pathname;if(p.startsWith('/domains/')){assert.equal(init.headers.Authorization,'Bearer re_isolated_platform_management_key');const d=domains.get(p.split('/')[2]);return Response.json({...d,status:providerVerified?'verified':'pending',records:d.records.map(r=>({...r,status:providerVerified?'verified':'pending'}))})}if(p.startsWith('/webhooks/')){assert.equal(init.headers.Authorization,'Bearer re_isolated_platform_management_key');return Response.json(hooks.get(p.split('/')[2]))}assert.equal(p,'/emails');assert.match(init.headers.Authorization,/^Bearer re_isolated_domain_sending_key_/);const b=JSON.parse(init.body);if(b.tags[0].value==='campaign'){campaignBodies.push(b);const id=randomUUID();return Response.json({id})}assert.equal(b.tags[0].value,'sender_confirmation');confirmationToken=new URL(b.text.match(/https:\/\/\S+/)[0]).searchParams.get('token');return Response.json({id:randomUUID()})};
  async function req(actor,route,method='GET',body,headers={}){const r=await fetch(base+'/api'+route,{method,headers:{Origin:'http://localhost:3000','Content-Type':'application/json',...(cookies[actor]?{Cookie:cookies[actor]}:{}),...headers},...(body!==undefined?{body:typeof body==='string'?body:JSON.stringify(body)}:{})});if(r.headers.get('set-cookie'))cookies[actor]=r.headers.get('set-cookie').split(';')[0];return {status:r.status,data:(r.headers.get('content-type')||'').includes('json')?await r.json():await r.text()}}
  async function good(...args){const r=await req(...args);assert.ok(r.status<300,'Expected success: '+r.status+' '+JSON.stringify(r.data));return r.data}
  async function reset(){await db.sendRateBucket.updateMany({where:{OR:[{key:{startsWith:'managed-'}},{key:{startsWith:'relay-test:'}},{key:{startsWith:'sending-api:'}}]},data:{resetAt:new Date(0)}})}
@@ -55,6 +55,78 @@ test('managed domain onboarding uses isolated PostgreSQL, captured auth mail and
    }finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true'}
   });
   await t.test('a second workspace reuses the signed platform webhook with its own domain-only sending key',async()=>{const osp='/workspaces/'+other+'/sending';const second=await good('other',osp+'/onboarding','POST',{domain:'tenant-b.example.test'});await reset();await good('other',osp+'/onboarding/'+second.id+'/check','POST',{});await reset();const next=await good('other',osp+'/onboarding/'+second.id+'/check','POST',{});assert.equal(next.phase,'ACTIVE');assert.equal(requests.filter(r=>r.path==='/webhooks').length,1);const a=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}}),b=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:second.domain}});assert.equal(a.providerWebhookId,b.providerWebhookId);const ca=decryptCredentials(ws,'managed-domain:'+a.domain,a.encryptedSetup),cb=decryptCredentials(other,'managed-domain:'+b.domain,b.encryptedSetup);assert.notEqual(ca.apiKey,cb.apiKey);assert.equal(ca.webhookSecret,cb.webhookSecret)});
+  await t.test('two tenants sharing one signed webhook stay isolated: tags, From, To, message IDs, duplicates, order, suspension and unsubscribe',async()=>{
+   const hook=[...hooks.values()][0],secret=hook.signing_secret,shared='shared-'+randomUUID()+'@example.test',onlyB='only-b-'+randomUUID()+'@example.test';
+   const post=(raw,headers)=>req('','/webhooks/email-provider/resend-managed','POST',raw,headers);
+   const signed=(payload,ts=Math.floor(Date.now()/1000))=>{const raw=JSON.stringify(payload),id='msg_'+randomUUID(),timestamp=String(ts);return {raw,headers:{'svix-id':id,'svix-timestamp':timestamp,'svix-signature':'v1,'+createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+timestamp+'.'+raw).digest('base64')}}};
+   const evt=(type,body,emailId,over={},createdAt=new Date())=>signed({type,created_at:createdAt.toISOString(),data:{email_id:emailId,from:body.from,to:body.to,tags:Object.fromEntries(body.tags.map(x=>[x.name,x.value])),...over}});
+   const {LIVE_INCLUDE}=require('../dist/sending/sending.service');
+   async function dispatch(actor,w,senderId,emails){
+    const company=randomUUID();for(const email of emails)await db.contact.create({data:{workspaceId:w,email,normalizedEmail:email,company,status:'SUBSCRIBED',consentAt:new Date(Date.now()-1000),consentSource:'Isolated explicit opt-in',consentEvents:{create:{status:'SUBSCRIBED',source:'Isolated explicit opt-in'}}}});
+    const prefix='/workspaces/'+w,segment=await good(actor,prefix+'/segments','POST',{name:'Shared webhook '+company.slice(0,8),filter:{logic:'AND',conditions:[{field:'company',operator:'equals',value:company}]}});
+    let c=await good(actor,prefix+'/campaigns','POST',{name:'Isolation '+company.slice(0,8),subject:'Isolated shared webhook message',senderName:'QA',senderAddressId:senderId,segmentId:segment.id,document:require('../dist/campaigns/email-document').starterDocument()});
+    c=await good(actor,prefix+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});c=await good(actor,prefix+'/campaigns/'+c.id+'/approve','POST',{version:c.version});
+    const job=await good(actor,prefix+'/campaigns/'+c.id+'/send','POST',{version:c.version,idempotencyKey:randomUUID(),scheduled:false});
+    for(let i=0;i<5&&(await db.campaignSendJob.findUniqueOrThrow({where:{id:job.id}})).state==='PREPARING';i++)await sending.prepare();
+    const items=[];for(let i=0;i<emails.length;i++){await db.sendRateBucket.updateMany({where:{key:{startsWith:'delivery:'}},data:{nextAt:new Date(0)}});const r=await sending.claim();assert.ok(r,'Expected a claimable recipient: '+JSON.stringify(await db.campaignSendJob.findUniqueOrThrow({where:{id:job.id},select:{state:true,reason:true}})));assert.equal(r.jobId,job.id);const before=campaignBodies.length;await sending.process(r);const recipient=await db.campaignRecipient.findUniqueOrThrow({where:{id:r.id}});assert.equal(recipient.state,'ACCEPTED_BY_PROVIDER',recipient.reason);const envelope=await db.campaignApiSubmission.findUniqueOrThrow({where:{recipientId:r.id}});items.push({recipient,body:JSON.parse(decryptCredentials(w,'campaign-api:'+r.id,envelope.payloadCiphertext).body),sent:campaignBodies[before]})}
+    await sending.finalize();return {job,items};
+   }
+   // Tenant B uses its own managed domain and key. Mailbox confirmation is set
+   // directly here (covered end-to-end by the sender-confirmation test above).
+   const bBinding=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'tenant-b.example.test'}}),bRelay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:bBinding.relayId}}),bDomain=await db.sendingDomain.findUniqueOrThrow({where:{domain:'tenant-b.example.test'}});
+   const otherMe=await good('other','/auth/me');await setup.updateSettings(other,otherMe.user.id,{smtpEnabled:true,authorized:true});
+   const bSender=await good('other','/workspaces/'+other+'/sending/identities','POST',{email:'hello@tenant-b.example.test',displayName:'Tenant B',postalAddress:'Tenant B address',sendingDomainId:bDomain.id,relayId:bRelay.id});
+   await db.senderAddress.update({where:{id:bSender.id},data:{verificationStatus:'MAILBOX_CONFIRMED',verifiedAt:new Date(),confirmedRelayVersion:bRelay.version}});
+   const aSender=await db.senderAddress.findFirstOrThrow({where:{workspaceId:ws,verificationStatus:'MAILBOX_CONFIRMED'}});
+   let A,B;process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+   try{A=await dispatch('owner',ws,aSender.id,[shared]);B=await dispatch('other',other,bSender.id,[shared,onlyB])}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true'}
+   assert.equal(bBinding.providerWebhookId,(await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}})).providerWebhookId,'Both tenants share one recorded webhook');
+   const a=A.items[0],b=B.items.find(x=>x.recipient.normalizedEmail===shared),b2=B.items.find(x=>x.recipient.normalizedEmail===onlyB);
+   assert.match(a.body.from,/@news\.example\.test>$/);assert.match(b.body.from,/@tenant-b\.example\.test>$/);
+   const aState=()=>db.campaignRecipient.findUniqueOrThrow({where:{id:a.recipient.id}}),suppression=(w,email)=>db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId:w,normalizedEmail:email}}});
+   const providerEvents=id=>db.deliveryEvent.count({where:{recipientId:id,providerEventId:{not:{startsWith:'submission:'}}}});
+   // Sending suspension is enforced for dispatch while signed events keep flowing.
+   assert.equal(process.env.CAMPAIGN_SENDING_SUSPENDED,'true');
+   const liveA=await db.campaignSendJob.findUniqueOrThrow({where:{id:A.job.id},include:LIVE_INCLUDE});assert.ok((await sending.problems(liveA)).errors.includes('PLATFORM_SUSPENDED'));
+   // Forged/unauthenticated requests never reach tenant data.
+   let e=evt('email.bounced',a.body,a.recipient.providerMessageId);
+   assert.equal((await post(e.raw,{...e.headers,'svix-signature':'v1,'+Buffer.alloc(32).toString('base64')})).status,403);
+   const stale=signed(JSON.parse(e.raw),Math.floor(Date.now()/1000)-900);assert.equal((await post(stale.raw,stale.headers)).status,403);
+   // Validly signed cross-tenant manipulations are all rejected without acknowledgement.
+   const crossTenant=[
+    ['A recipient tag with tenant B From',evt('email.bounced',{...a.body,from:b.body.from},a.recipient.providerMessageId),409],
+    ['A recipient tag with B-only To address',evt('email.complained',{...a.body,to:[onlyB]},a.recipient.providerMessageId),409],
+    ['A recipient tag with tenant B provider message ID',evt('email.bounced',a.body,b.recipient.providerMessageId),409],
+    ['B recipient tag with tenant A From',evt('email.complained',{...b.body,from:a.body.from},b.recipient.providerMessageId),409],
+    ['B recipient tag with tenant A provider message ID',evt('email.suppressed',b.body,a.recipient.providerMessageId),409],
+    ['unknown recipient tag',evt('email.bounced',{...a.body,tags:[{name:'campaignos_purpose',value:'campaign'},{name:'campaignos_recipient',value:randomUUID()}]},a.recipient.providerMessageId),409]];
+   for(const [label,x,status] of crossTenant){const r=await post(x.raw,x.headers);assert.equal(r.status,status,label+': '+JSON.stringify(r.data))}
+   assert.equal((await aState()).bouncedAt,null);assert.equal((await aState()).complainedAt,null);assert.equal((await aState()).state,'ACCEPTED_BY_PROVIDER');
+   assert.equal(await suppression(ws,shared),null);assert.equal(await suppression(other,shared),null);assert.equal(await providerEvents(a.recipient.id),0);assert.equal(await providerEvents(b.recipient.id),0);
+   // Tenant B: concurrent duplicate complaint counts once; a late delivered event cannot undo it.
+   e=evt('email.complained',b.body,b.recipient.providerMessageId);
+   const dup=await Promise.all([post(e.raw,e.headers),post(e.raw,e.headers),post(e.raw,e.headers)]);assert.ok(dup.every(r=>r.status===201),JSON.stringify(dup.map(r=>r.status)));
+   assert.equal(dup.reduce((n,r)=>n+r.data.processed,0),1);assert.equal(dup.reduce((n,r)=>n+r.data.duplicates,0),2);
+   const late=evt('email.delivered',b.body,b.recipient.providerMessageId,{},new Date(Date.now()-60000));assert.equal((await post(late.raw,late.headers)).data.processed,1);
+   const bNow=await db.campaignRecipient.findUniqueOrThrow({where:{id:b.recipient.id}});assert.equal(bNow.state,'COMPLAINED');assert.ok(bNow.complainedAt);
+   assert.equal((await suppression(other,shared)).reason,'complaint');assert.equal(await suppression(ws,shared),null,'Tenant B complaint must not suppress the same address in tenant A');
+   assert.equal((await db.contact.findFirstOrThrow({where:{workspaceId:ws,normalizedEmail:shared}})).status,'SUBSCRIBED');
+   assert.equal((await setup.settings(other)).suspended,true);assert.equal((await setup.settings(ws)).suspended,false,'Complaint threshold is per tenant');
+   // Tenant A still processes its own genuine event after all of the above.
+   e=evt('email.delivered',a.body,a.recipient.providerMessageId);const own=await post(e.raw,e.headers);assert.equal(own.status,201);assert.equal(own.data.processed,1);assert.equal((await aState()).state,'DELIVERED');
+   // One-click unsubscribe: a shared-IP burst beyond the old 60/min limit, concurrent and repeated.
+   const tokenOf=item=>decodeURIComponent(/\/api\/public\/unsubscribe\?token=([A-Za-z0-9._%-]+)/.exec(item.sent.text)[1]);
+   const unsubscribe=t=>req('','/public/unsubscribe?token='+encodeURIComponent(t),'POST','List-Unsubscribe=One-Click',{'Content-Type':'application/x-www-form-urlencoded'});
+   const tb=tokenOf(b2),burst=await Promise.all(Array.from({length:25},()=>unsubscribe(tb)));for(let i=0;i<50;i++)burst.push(await unsubscribe(tb));
+   assert.ok(burst.every(r=>r.status>=200&&r.status<300),JSON.stringify([...new Set(burst.map(r=>r.status))]));
+   assert.equal((await suppression(other,onlyB)).reason,'unsubscribed');assert.ok((await db.campaignRecipient.findUniqueOrThrow({where:{id:b2.recipient.id}})).unsubscribedAt);
+   assert.equal(await db.auditEvent.count({where:{workspaceId:other,action:'sending.unsubscribe'}}),1,'Concurrent and repeated one-click requests audit exactly once');
+   assert.equal(await suppression(ws,onlyB),null);
+   // Unknown tokens from the same proxy IP exhaust only their own budget; a valid first-use token still succeeds.
+   let limited=0;for(let i=0;i<65;i++){const r=await unsubscribe('v1.'+randomUUID()+'.'+Buffer.alloc(32,i).toString('base64url'));if(r.status===429)limited++;else assert.ok(r.status>=200&&r.status<300,String(r.status))}
+   assert.ok(limited>=5,'Invalid-token abuse remains rate limited');
+   assert.ok((await unsubscribe(tokenOf(a))).status<300);assert.equal((await suppression(ws,shared)).reason,'unsubscribed');assert.equal((await suppression(other,shared)).reason,'complaint','Tenant A unsubscribe leaves tenant B suppression unchanged');
+  });
   const createPosts=()=>requests.filter(x=>x.method==='POST'&&['/api-keys','/webhooks','/domains'].includes(x.path)).length;
   await t.test('a provider-domain recheck out of ACTIVE still applies signed bounces and re-activates without support or provider creates',async()=>{
    const binding=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}}),r=await db.campaignRecipient.findFirstOrThrow({where:{workspaceId:ws,providerMessageId:{not:null},job:{relayId:binding.relayId,mode:'RESEND'}}}),envelope=await db.campaignApiSubmission.findUniqueOrThrow({where:{recipientId:r.id}}),body=JSON.parse(decryptCredentials(ws,'campaign-api:'+r.id,envelope.payloadCiphertext).body),hook=hooks.get(binding.providerWebhookId),creates=createPosts();
