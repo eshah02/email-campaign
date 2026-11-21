@@ -20,6 +20,16 @@ export async function managedWebhookInventory(provider:any){
   }
   return stop('WEBHOOK_INVENTORY_INCOMPLETE');
 }
+// Ambiguity is evidence that a create POST may have reached the provider. It is
+// marked by a durable row committed immediately before the POST, and cleared
+// only by a definite provider rejection (4xx/429, never 5xx/timeout/network).
+// Claim-only markers from the earlier release format (no markerVersion) are
+// treated as ambiguous because that format could not distinguish a pre-POST stop.
+export async function unresolvedCreateAttempts(db:any){
+  const rows=await db.auditEvent.findMany({where:{action:{in:['managed-webhook-recovery-started','managed-webhook-create-submitted','managed-webhook-create-rejected']}},select:{action:true,metadata:true}});
+  const rejected=new Set(rows.filter((e:any)=>e.action==='managed-webhook-create-rejected').map((e:any)=>e.metadata?.token));
+  return rows.filter((e:any)=>e.action==='managed-webhook-create-submitted'&&!rejected.has(e.metadata?.token)||e.action==='managed-webhook-recovery-started'&&e.metadata?.markerVersion!==2&&e.metadata?.create!==false).length;
+}
 function validHook(h:any,endpoint:string){
   if(!providerUuid(h?.id)||h.endpoint!==endpoint||h.status!=='enabled'||!Array.isArray(h.events)||!resendEvents.every(e=>h.events.includes(e))||!/^whsec_[A-Za-z0-9+/=]+$/.test(h.signing_secret||'')||Buffer.from(h.signing_secret.slice(6),'base64').length<24)stop('WEBHOOK_CONFIGURATION_REQUIRES_SUPPORT');
   return h;
@@ -57,7 +67,7 @@ export class ManagedWebhookRecovery {
     const hook=hooks.length?validHook(await this.provider.request('/webhooks/'+hooks[0].id),endpoint):null;
     if(hook&&hook.id!==hooks[0].id)stop('RECOVERY_PROVIDER_IDENTITY_CHANGED');
     if(x.alreadyApplied&&(!hook||hook.id!==x.b.providerWebhookId||!equal(hook.signing_secret,x.s.webhookSecret)))stop('RECOVERY_PROVIDER_IDENTITY_CHANGED');
-    const attempts=await this.db.auditEvent.count({where:{action:'managed-webhook-recovery-started'}});
+    const attempts=await unresolvedCreateAttempts(this.db);
     // After any ambiguous create (including a previous recovery), zero inventory
     // is insufficient evidence to issue another POST. Resolve with the provider.
     if(!hook&&(attempts||x.b.lastError!=='SETUP_CHECK_FAILED'))stop('WEBHOOK_CREATE_OUTCOME_AMBIGUOUS');
@@ -79,15 +89,28 @@ export class ManagedWebhookRecovery {
       const x=await this.snapshot(tx,workspaceId,domain);if(digest({b:x.b,d:x.d,r:x.r,f:x.f})!==p.fingerprint)stop('RECOVERY_CHECKPOINT_CHANGED');if(Date.now()-p.checkedAt>60000)stop('RECOVERY_EVIDENCE_EXPIRED');this.hold();
       await tx.managedSendingDomain.update({where:{domain},data:{leaseToken:token,leaseUntil:new Date(Date.now()+120000)}});
       await tx.sendRateBucket.update({where:{key:fenceKey},data:{count:1,resetAt:new Date(Date.now()+120000)}});
-      await tx.auditEvent.create({data:{workspaceId,action:'managed-webhook-recovery-started',metadata:{domain,plan:approvedPlan,token,create:!p.hook,noPriorCreateEvidence:options.noPriorCreateEvidence||null}}});
+      await tx.auditEvent.create({data:{workspaceId,action:'managed-webhook-recovery-started',metadata:{markerVersion:2,domain,plan:approvedPlan,token,create:!p.hook,noPriorCreateEvidence:options.noPriorCreateEvidence||null}}});
     },{timeout:10000});
-    let hook=p.hook;
+    let hook=p.hook,submitted=false;
     try{
       this.hold();if(Date.now()-p.checkedAt>60000)stop('RECOVERY_EVIDENCE_EXPIRED');
       // Check again after claiming the global reservation, before any POST.
       const matching=(await managedWebhookInventory(this.provider)).filter(h=>h.endpoint===p.report.endpoint);
       if(hook){if(matching.length!==1||matching[0].id!==hook.id)stop('RECOVERY_PROVIDER_IDENTITY_CHANGED');hook=validHook(await this.provider.request('/webhooks/'+hook.id),p.report.endpoint)}
-      else{if(matching.length)stop('RECOVERY_PROVIDER_STATE_CHANGED');hook=await this.provider.request('/webhooks','POST',{endpoint:p.report.endpoint,events:resendEvents,status:'enabled'});hook=validHook({...hook,endpoint:p.report.endpoint,events:resendEvents,status:'enabled'},p.report.endpoint)}
+      else{
+        if(matching.length)stop('RECOVERY_PROVIDER_STATE_CHANGED');
+        this.hold();if(Date.now()-p.checkedAt>60000)stop('RECOVERY_EVIDENCE_EXPIRED');
+        // Committed before the request. If this write fails, no POST is issued.
+        await this.db.auditEvent.create({data:{workspaceId,action:'managed-webhook-create-submitted',metadata:{domain,plan:approvedPlan,token}}});
+        submitted=true;
+        try{hook=await this.provider.request('/webhooks','POST',{endpoint:p.report.endpoint,events:resendEvents,status:'enabled'})}catch(e){
+          // A definite provider rejection created nothing. If recording it fails,
+          // the submitted marker remains and the outcome stays ambiguous (safe).
+          if(e instanceof ManagedProviderError&&!e.uncertain)await this.db.auditEvent.create({data:{workspaceId,action:'managed-webhook-create-rejected',metadata:{domain,token,code:e.code}}}).catch(()=>undefined);
+          throw e;
+        }
+        hook=validHook({...hook,endpoint:p.report.endpoint,events:resendEvents,status:'enabled'},p.report.endpoint);
+      }
       // GET validation is required even after successful creation. Never mark a
       // relay CONNECTED here; the existing no-send adapter test remains required.
       const confirmed=validHook(await this.provider.request('/webhooks/'+hook.id),p.report.endpoint);if(confirmed.id!==hook.id||!equal(confirmed.signing_secret,hook.signing_secret))stop('RECOVERY_PROVIDER_IDENTITY_CHANGED');
@@ -109,6 +132,9 @@ export class ManagedWebhookRecovery {
     }catch(e){
       // Deliberately retain the durable fence/intent after ANY post-claim error.
       // A provider success followed by a DB failure must be adopted, not resent.
+      // A stop before the create marker is audited as not submitted; the fence
+      // and quiet period still require a fresh preview and newly reviewed plan.
+      if(!submitted)await this.db.auditEvent.create({data:{workspaceId,action:'managed-webhook-recovery-stopped-before-submit',metadata:{domain,token,code:e instanceof ManagedProviderError?e.code:'RECOVERY_STOPPED'}}}).catch(()=>undefined);
       throw e;
     }
   }

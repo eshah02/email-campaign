@@ -156,3 +156,24 @@ Before any production apply, retain a verified production backup and approve any
 ### Earlier approved restart attempt — blocked by Windows permissions (historical)
 
 The operator explicitly approved one normal service restart. The service command was revalidated as targeting D:\PostgreSQL\18\data. One Restart-Service invocation failed before it could stop the service: Cannot open postgresql-x64-18 service on computer '.'. This command session lacks the necessary Windows service-control access; sandbox escalation does not grant an Administrator Windows token. No actual stop/restart completed and no further restart was attempted. Subsequent read-only checks show the service still Running and localhost:5432 still rejecting connections; recent PostgreSQL log entries still report recovery mode. No files, databases, environment values or production resources were changed. Isolated PostgreSQL tests remain blocked and no local release commit was created. An operator must execute the authorized normal restart from an Administrator PowerShell, then report readiness; do not repeat restarts if recovery persists.
+
+## Follow-up hardening (release/managed-webhook-recovery-v2, 2026-11-21)
+
+Base: `924713abe807c424424b0c3dcde160533ae3d10e`. Backend only; no frontend, schema, migration, dependency or environment-variable change.
+
+Production diagnosis from source plus the operator's dashboard screenshots (no production access):
+
+- The Connections card renders `{settings.publicOrigin}/api/webhooks/email-provider/{provider}?relayId=…` in the frontend. `settings.publicOrigin` is computed live per request as `publicBase('CAPTURE')`, which returns `http://localhost:3000` only when `SENDING_PUBLIC_BASE_URL` is unset or empty in the serving backend process. The localhost value is therefore current runtime evidence, not history. The path shown is the unmanaged relay path for every relay; managed relays actually use `/api/webhooks/email-provider/resend-managed` (frontend display defect, unchanged here).
+- The connection test shows `0 ms`, which matches the pre-network return at `resend-campaign.ts:27`: the relay credentials hold no webhook ID/secret.
+- With the variable not effective, e997d85 throws from `publicBase('RESEND')` after `WEBHOOK_IN_FLIGHT` and the shared fence are persisted and before the POST argument is evaluated, so the fence is retained and the binding becomes `SUPPORT_REQUIRED / SETUP_CHECK_FAILED`. Exact historical exception remains UNVERIFIED.
+
+Changes:
+
+| Area | Change |
+| --- | --- |
+| Recovery ambiguity | A `managed-webhook-create-submitted` audit row is committed immediately before the only POST; ambiguity counts those rows, minus ones resolved by a definite provider rejection (`managed-webhook-create-rejected`, 4xx/429 only). Pre-POST stops record `managed-webhook-recovery-stopped-before-submit` and no longer block a freshly reviewed retry. Claim markers without `markerVersion: 2` (924713a format) remain ambiguous. |
+| Signed events | `receiveManagedResend` authenticates and correlates by the recorded shared webhook, workspace and relay, not by `phase: ACTIVE`, so bounces/complaints are not discarded when a provider-domain recheck moves a binding to `DNS_REQUIRED`. |
+| Re-activation | A binding whose relay already holds the identical shared webhook re-activates without a credential rewrite; a relay whose only failure was `RESEND_WEBHOOK_CONFIGURATION_REQUIRED` (same key, no hook) receives the recorded hook by exact compare-and-set and returns to `UNTESTED`. |
+| Shared-fence tenants | `SUPPORT_REQUIRED / SHARED_WEBHOOK_RECONCILIATION_REQUIRED` (raised only before that binding issued any webhook request) may resume solely into reuse of an already recorded shared webhook, with key/relay already present; audited as `sending.managed-shared-webhook-reuse-resumed`. All other support states remain stopped. The shared-hook source no longer depends on binding phase. |
+
+Validation (isolated only): backend TypeScript and build passed; unit/security **225/225**; disposable PostgreSQL 18.6 on 127.0.0.1:55432 (new cluster `D:/campaign-os.tmp/webhook-qa-1795272430313-38e8dfac25cb`, original cluster not accessed, instance stopped): 17 migrations; webhook recovery **22/22**, managed onboarding **23/23**, Resend lifecycle **14/14**, dispatch activation **11/11**, authentication **11/11**, total **81/81**. Prior run on this candidate: onboarding 21/23 from a test assertion that omitted the `sending.` audit prefix (product code unchanged; assertion corrected). The first runner launch from Git Bash stopped before initdb because GNU `whoami` shadowed Windows `whoami.exe`; the runner was then launched from PowerShell unchanged.

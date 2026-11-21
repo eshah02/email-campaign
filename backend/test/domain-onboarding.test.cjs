@@ -42,9 +42,11 @@ test('shared webhook authenticates before resolving a recipient and ignores non-
  const id='msg_'+randomUUID(),timestamp=String(Math.floor(Date.now()/1000)),signature=createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+timestamp+'.').update(raw).digest('base64');
  assert.deepEqual(await receiveManagedResend(db,{},raw,{'svix-id':id,'svix-timestamp':timestamp,'svix-signature':'v1,'+signature}),{processed:0,duplicates:0,ignored:1});assert.equal(lookups,0);
 });
-test('shared webhook resolves only an active binding matching the signed recipient job and shared endpoint',async()=>{
+test('shared webhook resolves only a binding of the recorded hook matching the signed recipient job, independent of onboarding phase',async()=>{
  const secret='whsec_'+Buffer.alloc(32,9).toString('base64'),hook=randomUUID(),source={domain:'example.test',workspaceId:'workspace-a',providerWebhookId:hook,encryptedSetup:encryptCredentials('workspace-a','managed-domain:example.test',{webhookSecret:secret})};let bindingReads=0;
- const recipientId=randomUUID(),db={managedSendingDomain:{findFirst:async q=>{if(bindingReads++===0)return source;assert.deepEqual(q.where,{workspaceId:'workspace-b',relayId:'relay-b',providerWebhookId:hook,phase:'ACTIVE'});return null}},campaignRecipient:{findUnique:async q=>{assert.equal(q.where.id,recipientId);return {workspaceId:'workspace-b',job:{relayId:'relay-b',mode:'RESEND'}}}}};
+ // A provider-domain recheck may move a binding out of ACTIVE; signed bounces
+ // and complaints for submitted mail must still resolve by tenant/relay/hook.
+ const recipientId=randomUUID(),db={managedSendingDomain:{findFirst:async q=>{if(bindingReads++===0){assert.deepEqual(q.where,{providerWebhookId:{not:null}});return source}assert.deepEqual(q.where,{workspaceId:'workspace-b',relayId:'relay-b',providerWebhookId:hook});return null}},campaignRecipient:{findUnique:async q=>{assert.equal(q.where.id,recipientId);return {workspaceId:'workspace-b',job:{relayId:'relay-b',mode:'RESEND'}}}}};
  const raw=Buffer.from(JSON.stringify({data:{tags:{campaignos_purpose:'campaign',campaignos_recipient:recipientId}}})),id='msg_'+randomUUID(),timestamp=String(Math.floor(Date.now()/1000)),signature=createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+timestamp+'.').update(raw).digest('base64');
  assert.deepEqual(await receiveManagedResend(db,{},raw,{'svix-id':id,'svix-timestamp':timestamp,'svix-signature':'v1,'+signature}),{processed:0,duplicates:0,ignored:1});assert.equal(bindingReads,2);
 });

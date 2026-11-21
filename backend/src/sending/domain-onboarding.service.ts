@@ -3,7 +3,7 @@ import { domainReadiness } from './domain-authentication';
 import { discoverManagedDomain } from './managed-domain-discovery';
 import { randomUUID } from 'node:crypto';
 import type { SendingSetupService } from './sending-setup.service';
-import { clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, fail, object, publicBase } from './security';
+import { clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, equal, fail, object, publicBase } from './security';
 import { discoverDnsProvider, publicDnsRecords } from './domain-onboarding-guidance';
 import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
 import { resendEvents } from './resend-campaign';
@@ -62,7 +62,9 @@ export class DomainOnboardingService {
     const bucketKey='managed-shared-webhook';
     const source=await this.db.$transaction(async(tx:any)=>{
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-shared-webhook'}))`;
-      const known=await tx.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null},phase:{in:['WEBHOOK_READY','ACTIVE']}},orderBy:{createdAt:'asc'}});
+      // Any recorded shared webhook is reusable; its phase may change during a
+      // later provider-domain recheck, but the account-level hook is unchanged.
+      const known=await tx.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null}},orderBy:{createdAt:'asc'}});
       if(known)return known;
       const bucket=await tx.sendRateBucket.findUnique({where:{key:bucketKey}});
       if(bucket?.count===1&&bucket.resetAt>new Date())throw new ManagedProviderError('PROVIDER_SETUP_BUSY');
@@ -104,7 +106,7 @@ export class DomainOnboardingService {
     if(verified.status!=='VERIFIED'||!evidence||typeof evidence!=='object'||Array.isArray(evidence)||evidence.owned!==true)return this.status(w,id);
     let binding=await this.db.managedSendingDomain.upsert({where:{domain:d.domain},create:{domain:d.domain,workspaceId:w,sendingDomainId:id},update:{}});
     if(binding.workspaceId!==w||binding.sendingDomainId!==id)fail('Domain setup not found',404);
-    if(binding.phase==='SUPPORT_REQUIRED')return this.status(w,id);
+    if(binding.phase==='SUPPORT_REQUIRED'&&!await this.sharedWebhookReusable(binding))return this.status(w,id);
     const token=randomUUID(),acquired=await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,OR:[{leaseUntil:null},{leaseUntil:{lt:new Date()}}]},data:{leaseToken:token,leaseUntil:new Date(Date.now()+120000)}});
     if(!acquired.count)fail('A check is already running. Please wait and check again.',409);
     // The upsert result can precede another check's completed lease. Read the
@@ -114,6 +116,13 @@ export class DomainOnboardingService {
     try{
       binding=await this.db.managedSendingDomain.findFirstOrThrow({where:{domain:d.domain,workspaceId:w,leaseToken:token}});
       await ownershipCurrent();
+      if(binding.phase==='SUPPORT_REQUIRED'){
+        // Re-checked under this lease. Only the shared-fence wait state can resume,
+        // and only into reuse of an already recorded webhook; never a new POST.
+        if(!await this.sharedWebhookReusable(binding))return await this.status(w,id);
+        await update({phase:'KEY_READY',lastError:null});
+        await this.setup.audit(w,actor,'managed-shared-webhook-reuse-resumed',{domainId:id});
+      }
       // A process may have stopped after a provider accepted a resource-create.
       // Never create another key/webhook blindly; support must reconcile it.
       if(binding.phase.endsWith('_IN_FLIGHT')){await update({phase:'SUPPORT_REQUIRED',lastError:'PROVISIONING_RECONCILIATION_REQUIRED'});return await this.status(w,id)}
@@ -162,8 +171,21 @@ export class DomainOnboardingService {
           secret=await this.sharedWebhook(binding,secret,token,update);
         }
         if(binding.phase!=='ACTIVE'){
-          const changed=await this.db.smtpRelayConnection.updateMany({where:{id:binding.relayId,workspaceId:w,mode:'RESEND',status:'UNTESTED'},data:{credentials:encryptCredentials(w,binding.relayId,{apiKey:secret.apiKey,webhookId:secret.webhookId,webhookSecret:secret.webhookSecret,managedDomain:d.domain})}});
-          if(!changed.count)fail('Managed connection changed. Contact support.',409);
+          const relay=await this.db.smtpRelayConnection.findFirst({where:{id:binding.relayId,workspaceId:w,mode:'RESEND'}});
+          if(!relay)fail('Managed connection changed. Contact support.',409);
+          let current:Record<string,string>={};try{current=decryptCredentials(w,relay.id,relay.credentials||'')}catch{fail('Managed connection changed. Contact support.',409)}
+          const sameKey=equal(current.apiKey||'',secret.apiKey||'')&&current.managedDomain===d.domain;
+          // Re-activation after a provider-domain recheck: the relay already holds
+          // this exact shared webhook. No credential rewrite; the test below rechecks.
+          const sameHook=sameKey&&current.webhookId===secret.webhookId&&equal(current.webhookSecret||'',secret.webhookSecret||'');
+          // A relay whose no-send test only reported the missing webhook is still
+          // incomplete; it may receive the recorded hook, compared-and-set exactly.
+          const incomplete=sameKey&&!current.webhookId&&!current.webhookSecret&&relay.status==='RESEND_WEBHOOK_CONFIGURATION_REQUIRED';
+          if(!sameHook){
+            const where=incomplete?{id:relay.id,workspaceId:w,mode:'RESEND',status:relay.status,credentials:relay.credentials}:{id:relay.id,workspaceId:w,mode:'RESEND',status:'UNTESTED'};
+            const changed=await this.db.smtpRelayConnection.updateMany({where,data:{credentials:encryptCredentials(w,binding.relayId,{apiKey:secret.apiKey,webhookId:secret.webhookId,webhookSecret:secret.webhookSecret,managedDomain:d.domain}),...(incomplete?{status:'UNTESTED',testedVersion:null,lastFailure:null}:{})}});
+            if(!changed.count)fail('Managed connection changed. Contact support.',409);
+          }
           await update({phase:'ACTIVE',lastError:null});
         }
         await this.pauseProvider();
@@ -177,6 +199,16 @@ export class DomainOnboardingService {
       await update({phase:uncertain||['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_BINDING_MISMATCH','PROVIDER_CONFIGURATION_REQUIRED'].includes(code)?'SUPPORT_REQUIRED':binding.phase==='KEY_IN_FLIGHT'?'DNS_REQUIRED':binding.phase==='WEBHOOK_IN_FLIGHT'?'KEY_READY':binding.phase==='DOMAIN_IN_FLIGHT'?'OWNERSHIP_REQUIRED':binding.phase,lastError:code});
     }finally{await this.db.managedSendingDomain.updateMany({where:{domain:d.domain,workspaceId:w,leaseToken:token},data:{leaseToken:null,leaseUntil:null}})}
     return this.status(w,id);
+  }
+  // SHARED_WEBHOOK_RECONCILIATION_REQUIRED is raised only before this binding
+  // issued any webhook request (fence wait, or inventory found an unrecorded
+  // hook). Once a shared webhook is recorded the fence is 2 and never returns to
+  // 0, so resumption can only reuse that hook. Key/relay must already exist so
+  // resumption cannot reach another provider create.
+  private async sharedWebhookReusable(binding:any){
+    if(binding.phase!=='SUPPORT_REQUIRED'||binding.lastError!=='SHARED_WEBHOOK_RECONCILIATION_REQUIRED'||binding.providerWebhookId||!providerUuid(binding.providerDomainId)||!binding.relayId)return false;
+    try{const s=decryptCredentials(binding.workspaceId,'managed-domain:'+binding.domain,binding.encryptedSetup||'');if(!s.apiKey||!providerUuid(s.apiKeyId)||s.webhookId||s.webhookSecret)return false}catch{return false}
+    return !!await this.db.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null},domain:{not:binding.domain}},select:{domain:true}});
   }
   // Provider requests share a low budget. No transaction is held while waiting.
   pauseProvider=()=>new Promise<void>(resolve=>setTimeout(resolve,1150));
