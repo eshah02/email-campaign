@@ -3,6 +3,7 @@ import { HttpException, Injectable } from '@nestjs/common';
 import { CampaignStatus, Prisma } from '@prisma/client';
 import { Temporal } from '@js-temporal/polyfill';
 import { Database } from '../database';
+import { deliveryState } from '../sending/delivery-state';
 import { buildSegmentWhere } from '../saas.controller';
 import { contactValues, invalid, personalize, record, renderEmail, starterDocument, systemTemplates, text, validateTokens } from './email-document';
 type Tx = Prisma.TransactionClient;
@@ -93,8 +94,9 @@ export class CampaignService {
         }
         const sort = ['name', 'updatedAt', 'createdAt', 'scheduledAt'].includes(q.sort) ? q.sort : 'updatedAt';
         const order = q.direction === 'asc' ? 'asc' : 'desc';
-        const [items, total, groups] = await Promise.all([this.db.campaign.findMany({ where, orderBy: [{ [sort]: order }, { id: 'asc' }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, name: true, subject: true, status: true, version: true, createdAt: true, updatedAt: true, scheduledAt: true, senderName: true } }), this.db.campaign.count({ where }), this.db.campaign.groupBy({ by: ['status'], where: { workspaceId, deletedAt: null }, _count: true })]);
-        return { items, total, page, pageSize, counts: Object.fromEntries(groups.map(g => [g.status, g._count])) };
+        const [items, total, groups] = await Promise.all([this.db.campaign.findMany({ where, orderBy: [{ [sort]: order }, { id: 'asc' }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, name: true, subject: true, status: true, version: true, createdAt: true, updatedAt: true, scheduledAt: true, senderName: true, sendJobs: { where: { dispatchScope: 'CAMPAIGN' }, orderBy: { createdAt: 'desc' }, take: 1, select: { state: true, dueAt: true } } } }), this.db.campaign.count({ where }), this.db.campaign.groupBy({ by: ['status'], where: { workspaceId, deletedAt: null }, _count: true })]);
+        // The list shows the real dispatch state, never a static label: a saved schedule alone does not send.
+        return { items: items.map(({ sendJobs, ...c }) => ({ ...c, delivery: deliveryState({ status: c.status, scheduledAt: c.scheduledAt, job: sendJobs[0] ?? null }) })), total, page, pageSize, counts: Object.fromEntries(groups.map(g => [g.status, g._count])) };
     }
     async create(workspaceId: string, actor: string, raw: unknown) { const body = dto(raw, [...metadataKeys, 'document']); return this.db.$transaction(async (tx) => { const meta = await this.metadata(tx, workspaceId, body); const rendered = renderEmail(body.document ?? starterDocument(), {}, meta.preheader ?? ''); const c = await tx.campaign.create({ data: { workspaceId, name: 'Untitled campaign', subject: '', createdBy: actor, updatedBy: actor, ...meta, htmlBody: rendered.html } }); await tx.campaignContent.create({ data: { campaignId: c.id, workspaceId, document: rendered.document as any, html: rendered.html, plainText: rendered.plainText, version: 1 } }); await tx.campaignRevision.create({ data: { campaignId: c.id, workspaceId, version: 1, actorUserId: actor, snapshot: await this.revisionSnapshot(tx,c, rendered.document) } }); await this.audit(tx, workspaceId, actor, 'created', { campaignId: c.id, version: 1 }); return this.get(workspaceId, c.id, tx); }); }
     private async save(tx: Tx, workspaceId: string, actor: string, c: any, body: Record<string, any>) { if(await tx.campaignSendJob.count({where:{workspaceId,campaignId:c.id,state:{in:["PREPARING","QUEUED","RUNNING","PAUSED"]}}}))conflict("Cancel the active dispatch job before editing this campaign."); if (!editableStates.includes(c.status))

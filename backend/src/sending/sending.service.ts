@@ -15,6 +15,7 @@ import { numberSetting } from '../verification/smtp';
 import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
 import { domainReadiness } from './domain-authentication';
 import { resendCampaignEnabled } from './resend-campaign';
+import { deliveryState } from './delivery-state';
 
 type Tx=Prisma.TransactionClient;
 const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
@@ -35,6 +36,27 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   stopPolling(){if(this.timer)clearInterval(this.timer);}
   private reportWorkerFailure(){if(Date.now()-this.lastFailureLog>60000){this.lastFailureLog=Date.now();console.warn('Sending worker operation failed. Check database availability; durable leases will recover. No recipient is automatically resent after possible submission.');}}
   async onModuleDestroy(){this.stopping=true;this.stopPolling();while(this.ticking)await new Promise(r=>setTimeout(r,20));await Promise.allSettled([...this.active.values()]);}
+  // An armed job must still pass the DNS (1 hour) and provider-connection
+  // (24 hours) freshness gates at its due time and for every recipient. Rather
+  // than pausing every scheduled send, the worker re-runs the same read-only
+  // checks shortly before the job is due and while it runs. Nothing is
+  // bypassed: a failed or unavailable check leaves the evidence stale (or
+  // records the failure) and the live gates pause the job. Never runs while
+  // sending is suspended, and never for jobs that are not armed.
+  private refreshedAt=new Map<string,number>();
+  private refreshDue(key:string,now:number){const last=this.refreshedAt.get(key)||0;if(now-last<600000)return false;this.refreshedAt.set(key,now);return true;}
+  async refreshDispatchEvidence(now=Date.now()){
+    if(process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||(await this.db.platformSendingControl.findUnique({where:{id:'global'}}))?.suspended)return 0;
+    const jobs=await this.db.campaignSendJob.findMany({where:{mode:{in:['RESEND','SMTP']},OR:[{state:'PREPARING',dueAt:{lte:new Date(now+120000)}},{state:{in:['QUEUED','RUNNING']}}]},take:20,include:{sender:{include:{sendingDomain:true}},relay:true}});
+    let refreshed=0;
+    for(const job of jobs){
+      const d=job.sender.sendingDomain;
+      if(d&&!d.disabledAt&&d.workspaceId===job.workspaceId&&(!d.lastCheckedAt||now-d.lastCheckedAt.getTime()>2700000)&&this.refreshDue('dns:'+d.id,now)){try{await this.setup.verifyDomain(job.workspaceId,d.id,undefined,false);refreshed++;}catch{}}
+      const r=job.relay,proof=(d?.dnsEvidence as any)?.providerChecks?.[r.id],old=(value:any)=>!value||now-new Date(value).getTime()>72000000;
+      if(r.mode==='RESEND'&&r.workspaceId===job.workspaceId&&r.enabled&&r.status==='CONNECTED'&&r.testedVersion===r.version&&(old(r.lastSuccessAt)||old(proof?.checkedAt))&&this.refreshDue('relay:'+r.id,now)){try{await this.setup.refreshConnection(job.workspaceId,r.id);refreshed++;}catch{}}
+    }
+    return refreshed;
+  }
   private async lock(tx:Tx,w:string,id:string){await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;return this.campaigns.get(w,id,tx);}
   async current(w:string,id:string){return this.db.campaignSendJob.findFirst({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN'},orderBy:{createdAt:'desc'},include:LIVE_INCLUDE});}
   async problems(job:any,tx:Tx=this.db,checkQuota=true){
@@ -84,7 +106,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       const sender=await tx.senderAddress.findFirst({where:{id:c.senderAddressId??'',workspaceId:w},include:{sendingDomain:true,relay:true}});if(!sender?.relay)fail('Select a sender associated with a tested connection');
       if(saved.senderVersion!==sender!.version)fail('Sender configuration changed. Save and review the campaign again',409);
       if(c.replyTo)mailbox(c.replyTo);if(!sender!.postalAddress.trim()||!c.senderName.trim()||!renderEmail(saved.document).unsubscribe)fail('Sender identification, postal address, and unsubscribe content are required');
-      const mode=sender!.relay!.mode,dueAt=b.scheduled===true?c.scheduledAt:new Date();if(!dueAt||b.scheduled===true&&dueAt<=new Date())fail('Choose a future approved schedule before arming it');
+      const mode=sender!.relay!.mode,dueAt=b.scheduled===true?c.scheduledAt:new Date();if(!dueAt)fail('Save a future schedule before arming it');if(b.scheduled===true&&dueAt<=new Date())fail('The saved schedule time has passed and was never armed, so nothing was sent. Reschedule for a future time or send now.',409);
       const ws=await tx.workspace.findUniqueOrThrow({where:{id:w},select:{name:true}});
       const snapshot={...saved,sender:{id:sender!.id,version:sender!.version,email:sender!.email,name:c.senderName,replyTo:c.replyTo||sender!.replyTo,postalAddress:sender!.postalAddress,domain:sender!.email.split('@')[1]},workspaceName:ws.name};
       const candidate={workspaceId:w,campaign:c,approval:approval!,revision:revision!,sender:sender!,relay:sender!.relay!,actorUserId:actor,relayVersion:sender!.relay!.version,relayId:sender!.relay!.id,mode,snapshot};
@@ -93,7 +115,8 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       const total=await tx.contact.count({where:approvedWhere(w,snapshot)});if(!total)fail('No consented, subscribed audience matches');if(total>checks.setting.maxRecipients||total>10000)fail('Audience exceeds the configured campaign limit');
       if(mode==='GMAIL')await this.google.checkAudience(tx,candidate,total);
       const job=await tx.campaignSendJob.create({data:{workspaceId:w,campaignId:id,revisionId:revision!.id,approvalId:approval!.id,senderId:sender!.id,relayId:sender!.relay!.id,relayVersion:sender!.relay!.version,actorUserId:actor,mode,snapshot,idempotencyKey:key,dueAt}});
-      await tx.campaign.update({where:{id},data:{status:b.scheduled===true?'SCHEDULED':mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});
+      const supersede=b.scheduled!==true&&mode!=='CAPTURE';if(supersede)await tx.campaignSchedule.updateMany({where:{workspaceId:w,campaignId:id,status:'SCHEDULED'},data:{status:'CANCELLED',cancelledAt:new Date()}});
+      await tx.campaign.update({where:{id},data:{status:b.scheduled===true?'SCHEDULED':mode==='CAPTURE'?'READY_TO_SEND':'SENDING',...(supersede?{scheduledAt:null}:{})}});
       await tx.auditEvent.create({data:{workspaceId:w,actorUserId:actor,action:'sending.job-created',metadata:{jobId:job.id,revisionId:revision!.id,mode,scheduled:b.scheduled===true}}});return job;
     },{timeout:30000});
   }
@@ -109,6 +132,8 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     await this.db.$transaction(async tx=>{
       const rows=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "CampaignSendJob" WHERE state='PREPARING' AND "dueAt" <= (NOW() AT TIME ZONE 'UTC') ORDER BY "createdAt" FOR UPDATE SKIP LOCKED LIMIT 1`;
       if(!rows.length)return;const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:rows[0].id},include:LIVE_INCLUDE});const checks=await this.problems(job,tx);if(checks.errors.length){await tx.campaignSendJob.update({where:{id:job.id},data:{state:'PAUSED',reason:checks.errors[0]}});if(!job.automationExecutionId&&!job.experimentVariantId)await tx.campaign.update({where:{id:job.campaignId},data:{status:'PAUSED'}});return;}
+      // An armed scheduled send has started: the campaign is now sending, not merely scheduled.
+      if(!job.automationExecutionId&&!job.experimentVariantId)await tx.campaign.updateMany({where:{id:job.campaignId,status:'SCHEDULED'},data:{status:job.mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});
       const snapshot=job.snapshot as any;const contacts=await tx.contact.findMany({where:{AND:[approvedWhere(job.workspaceId,snapshot),...(job.preparationCursor?[{id:{gt:job.preparationCursor}}]:[])]},orderBy:{id:'asc'},take:250});
       const suppressed=new Set((await tx.suppression.findMany({where:{workspaceId:job.workspaceId,normalizedEmail:{in:contacts.map(c=>c.normalizedEmail)}},select:{normalizedEmail:true}})).map(s=>s.normalizedEmail));
       const eligible=contacts.filter(c=>{try{mailbox(c.email);return !!c.consentSource?.trim()&&!suppressed.has(c.normalizedEmail);}catch{return false;}});if(job.total+eligible.length>checks.setting.maxRecipients||job.total+eligible.length>10000){await tx.campaignSendJob.update({where:{id:job.id},data:{state:'PAUSED',reason:'AUDIENCE_LIMIT_EXCEEDED'}});return;}
@@ -199,9 +224,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     return {ok:true};
   }
   private async recover(){await this.db.$transaction(async tx=>{const expired=await tx.campaignRecipient.findMany({where:{state:'SENDING',leaseUntil:{lt:new Date()}},take:100});for(const r of expired){const state=r.submissionStartedAt?'UNKNOWN':'QUEUED';const changed=await tx.campaignRecipient.updateMany({where:{id:r.id,state:'SENDING',leaseToken:r.leaseToken,leaseUntil:{lt:new Date()}},data:{state,leaseToken:null,leaseUntil:null,nextAttemptAt:new Date(),processedAt:state==='UNKNOWN'?new Date():null,reason:state==='UNKNOWN'?'CRASH_AFTER_POSSIBLE_SUBMISSION':'RECOVERED_BEFORE_SUBMISSION'}});if(changed.count){await tx.deliveryAttempt.updateMany({where:{recipientId:r.id,number:r.attemptCount,state:{in:['PREPARED','SUBMITTING']}},data:{state:state==='UNKNOWN'?'UNKNOWN':'ABANDONED_BEFORE_SUBMISSION',finishedAt:new Date(),errorCode:'WORKER_LEASE_EXPIRED'}});if(state==='UNKNOWN')await tx.sendingHealthEvent.create({data:{workspaceId:r.workspaceId,jobId:r.jobId,code:'UNCERTAIN_SUBMISSION',severity:'warning',message:'A worker stopped after possible SMTP submission. This recipient will not be resent automatically.'}});}}});}
-  private async finalize(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50});for(const job of jobs){const remaining=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{notIn:terminal}}});const processed=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{in:terminal}}});await this.db.campaignSendJob.updateMany({where:{id:job.id,state:{in:['QUEUED','RUNNING']}},data:{processed,...(!remaining?{state:'COMPLETED',completedAt:new Date()}: {})}});if(!remaining&&!job.automationExecutionId&&!job.experimentVariantId)await this.db.campaign.updateMany({where:{id:job.campaignId,status:{in:['SENDING','READY_TO_SEND']}},data:{status:job.mode==='CAPTURE'?'APPROVED':'COMPLETED'}});}}
+  private async finalize(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50});for(const job of jobs){const remaining=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{notIn:terminal}}});const processed=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{in:terminal}}});await this.db.campaignSendJob.updateMany({where:{id:job.id,state:{in:['QUEUED','RUNNING']}},data:{processed,...(!remaining?{state:'COMPLETED',completedAt:new Date()}: {})}});if(!remaining&&!job.automationExecutionId&&!job.experimentVariantId)await this.db.campaign.updateMany({where:{id:job.campaignId,status:{in:['SENDING','READY_TO_SEND','SCHEDULED']}},data:{status:job.mode==='CAPTURE'?'APPROVED':'COMPLETED'}});}}
   private async safeguards(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50,include:{sender:{include:{sendingDomain:true}}}});for(const job of jobs){const healthScope=job.automationExecutionId?{workspaceId:job.workspaceId,queuedAt:{gte:new Date(Date.now()-86400000)},job:{automationExecutionId:{not:null}}}:{jobId:job.id};const group=await this.db.campaignRecipient.groupBy({by:['state'],where:healthScope,_count:true});const counts=Object.fromEntries(group.map(g=>[g.state,g._count]));const settings=await this.setup.settings(job.workspaceId);const attempts=await this.db.campaignRecipient.count({where:{...healthScope,attemptCount:{gt:0}}});const complaints=await this.db.campaignRecipient.count({where:{...healthScope,complainedAt:{not:null}}});if(complaints>=settings.complaintLimit||attempts>=settings.bounceMinimum&&(counts.BOUNCED||0)*100/Math.max(1,attempts)>=settings.bouncePercent){await this.db.workspaceSendingSetting.update({where:{workspaceId:job.workspaceId},data:{suspended:true,suspensionReason:'UNHEALTHY_LIST'}});await this.setup.pause(job.workspaceId,'UNHEALTHY_LIST');}if(['SMTP','RESEND'].includes(job.mode)&&job.sender.sendingDomain&&job.sender.sendingDomainId&&(!job.sender.sendingDomain.lastCheckedAt||Date.now()-job.sender.sendingDomain.lastCheckedAt.getTime()>300000))await this.setup.verifyDomain(job.workspaceId,job.sender.sendingDomainId,undefined,false);}}
-  async tick(){if(this.ticking||this.stopping)return;this.ticking=true;try{if(Date.now()-this.maintenanceAt>2000){this.maintenanceAt=Date.now();await this.recover();await this.finalize();await this.safeguards();}await this.prepare();const slots=Math.max(0,Math.min(16,numberSetting('SENDING_WORKERS',4,1,16))-this.active.size);for(let i=0;i<slots;i++){const key=randomUUID();const work=(async()=>{for(let n=0;n<100&&!this.stopping;n++){const r=await this.claim();if(!r)break;await this.process(r);}})().catch(()=>this.reportWorkerFailure()).finally(()=>this.active.delete(key));this.active.set(key,work);}}finally{this.ticking=false;}}
+  async tick(){if(this.ticking||this.stopping)return;this.ticking=true;try{if(Date.now()-this.maintenanceAt>2000){this.maintenanceAt=Date.now();await this.recover();await this.finalize();await this.safeguards();await this.refreshDispatchEvidence().catch(()=>undefined);}await this.prepare();const slots=Math.max(0,Math.min(16,numberSetting('SENDING_WORKERS',4,1,16))-this.active.size);for(let i=0;i<slots;i++){const key=randomUUID();const work=(async()=>{for(let n=0;n<100&&!this.stopping;n++){const r=await this.claim();if(!r)break;await this.process(r);}})().catch(()=>this.reportWorkerFailure()).finally(()=>this.active.delete(key));this.active.set(key,work);}}finally{this.ticking=false;}}
 
   private async previewReadiness(w:string,c:any,actor:string){
     const errors:string[]=[];
@@ -237,10 +262,13 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const blockers=job&&activeJobs.includes(job.state)?(await this.problems(job)).errors:readiness.errors;
     const setting=await this.db.workspaceSendingSetting.findUnique({where:{workspaceId:w}});
     let publicOriginConfigured=true;try{publicBase('SMTP');}catch{publicOriginConfigured=false;}
-    return {jobs,job:job?{id:job.id,state:job.state,mode:job.mode,reason:job.reason,total:job.total,processed:groups.filter(g=>terminal.includes(g.state)).reduce((n,g)=>n+g._count,0),dueAt:job.dueAt,revisionId:job.revisionId,createdAt:job.createdAt}:null,items,total,page,
+    const hasActive=jobs.some(j=>activeJobs.includes(j.state)),revisionSent=!!(job&&job.revision.version===c.version&&job.mode===sender?.relay?.mode),eligible=operators.includes(role)&&['APPROVED','SCHEDULED'].includes(c.status)&&!hasActive&&!revisionSent;
+    const latest=jobs[0]??null,count=(s:string)=>groups.find(g=>g.state===s)?._count??0,scheduledAt=(c as any).scheduledAt??null;
+    const state=deliveryState({status:c.status,scheduledAt,job:latest,outcome:latest&&job&&latest.id===job.id?{total:job.total,accepted,captured:count('CAPTURED'),uncertain:count('UNKNOWN')}:undefined});
+    return {deliveryState:state,schedule:{scheduledAt,overdue:state.state==='SCHEDULE_OVERDUE_NOT_ARMED'},jobs,job:job?{id:job.id,state:job.state,mode:job.mode,reason:job.reason,total:job.total,processed:groups.filter(g=>terminal.includes(g.state)).reduce((n,g)=>n+g._count,0),dueAt:job.dueAt,revisionId:job.revisionId,createdAt:job.createdAt}:null,items,total,page,
       counts:Object.fromEntries(groups.map(g=>[g.state,g._count])),facts:{accepted,delivered,bounced,complained,unsubscribed},recentEvents:recent,
       readinessDetails:dispatchIssues(blockers),configuration:{campaignSendingEnabled:process.env.ENABLE_CAMPAIGN_SENDING==='true',credentialEncryptionConfigured:encryptionConfigured(),unsubscribeSigningConfigured:Buffer.from(process.env.UNSUBSCRIBE_SIGNING_KEY||'','base64').length===32,publicOriginConfigured,workspaceSmtpEnabled:setting?.smtpEnabled??false},
       observability:sender?.relay?.mode==='RESEND'?'Resend API acceptance is not delivery. Only verified signed Resend events confirm delivery, bounces and complaints.':sender?.relay?.mode==='GMAIL'?'Gmail API acceptance is not recipient delivery. Send-only access does not expose bounce or complaint tracking.':sender?.relay?.webhookProvider==='sendgrid'?'SendGrid event bridge selected. SMTP acceptance is not delivery; only verified signed events can confirm delivery.':'SMTP acceptance is not delivery. Configure a signed event bridge for delivery/bounce/complaint visibility.',
-      actions:{start:operators.includes(role)&&!readiness.errors.length&&!jobs.some(j=>activeJobs.includes(j.state))&&!(job&&job.revision.version===c.version&&job.mode===sender?.relay?.mode),pause:operators.includes(role)&&!!job&&['PREPARING','QUEUED','RUNNING'].includes(job.state),resume:operators.includes(role)&&job?.state==='PAUSED'&&!blockers.length,cancel:operators.includes(role)&&!!job&&activeJobs.includes(job.state)},blockers,externalEnabled:sender?.relay?.mode==='RESEND'?sendingConfigured()&&resendCampaignEnabled():sender?.relay?.mode==='GMAIL'?this.google.configuration().sendingEnabled:sendingConfigured(),connectionMode:sender?.relay?.mode??null};
+      actions:{start:eligible&&!readiness.errors.length,startEligible:eligible,revisionAlreadyDispatched:revisionSent,pause:operators.includes(role)&&!!job&&['PREPARING','QUEUED','RUNNING'].includes(job.state),resume:operators.includes(role)&&job?.state==='PAUSED'&&!blockers.length,cancel:operators.includes(role)&&!!job&&activeJobs.includes(job.state)},blockers,externalEnabled:sender?.relay?.mode==='RESEND'?sendingConfigured()&&resendCampaignEnabled():sender?.relay?.mode==='GMAIL'?this.google.configuration().sendingEnabled:sendingConfigured(),connectionMode:sender?.relay?.mode??null};
   }
 }

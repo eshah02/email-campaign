@@ -137,3 +137,49 @@ test('mailbox confirmation errors and success are shown inside the identity card
  await button.click();const alert=card.getByRole('alert');await expect(alert).toHaveText('External sending and provider authorization must be explicitly configured');await expect(alert).toBeInViewport();await expect(page.getByRole('alert').filter({hasText:'External sending and provider authorization'})).toHaveCount(1);
  await button.click();await expect(card.getByRole('alert')).toHaveCount(0);await expect(card.getByRole('status')).toContainText('Confirmation submitted to the sender mailbox');expect(attempt).toBe(2);
 });
+
+// Scheduled dispatch: a saved schedule never sends by itself; arming is explicit and visible.
+const delivery=(over:Record<string,unknown>)=>({jobs:[],job:null,items:[],total:0,page:1,counts:{},facts:{accepted:0,delivered:0,bounced:0,complained:0},recentEvents:[],observability:'Resend API acceptance is not delivery.',externalEnabled:true,connectionMode:'RESEND',blockers:[],readinessDetails:[],...over});
+async function deliveryView(page:Page,data:Record<string,unknown>){await page.route(/\/api\/workspaces\/qa\/campaigns\/qa-campaign\/delivery(?:\?.*)?$/,route=>route.fulfill({json:data}));await page.getByRole('button',{name:'Refresh',exact:true}).click();}
+
+test('saved schedule is labeled not armed and arming is an explicit, distinct action',async({page})=>{
+ await fixture(page,true,'RESEND');const bodies:any[]=[];
+ await page.route('**/api/workspaces/qa/campaigns/qa-campaign/send',route=>{bodies.push(route.request().postDataJSON());return route.fulfill({status:400,json:{code:'DISPATCH_BLOCKED',message:'Dispatch blocked in browser fixture',errors:[]}})});
+ await deliveryView(page,delivery({deliveryState:{state:'SCHEDULE_SAVED_NOT_ARMED',label:'Schedule saved · not armed'},schedule:{scheduledAt:'2027-01-01T10:00:00Z',overdue:false},actions:{start:true,startEligible:true,pause:false,resume:false,cancel:false}}));
+ await expect(page.getByRole('status').filter({hasText:'Schedule saved · not armed'})).toContainText('Nothing will be sent at the scheduled time unless you arm it');
+ await expect(page.getByRole('button',{name:'Send approved campaign',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:/^Arm scheduled send for /}).click();await expect(page.getByRole('dialog')).toContainText('Arm this scheduled send?');await page.getByRole('button',{name:'Confirm arm',exact:true}).click();await expect.poll(()=>bodies.length).toBe(1);
+ await page.getByRole('button',{name:'Back',exact:true}).click();await page.getByRole('button',{name:'Send now instead',exact:true}).click();await expect(page.getByRole('dialog')).toContainText('The saved schedule is replaced by this send.');await page.getByRole('button',{name:'Confirm dispatch',exact:true}).click();await expect.poll(()=>bodies.length).toBe(2);
+ expect(bodies[0].scheduled).toBe(true);expect(bodies[1].scheduled).toBe(false);expect(bodies[0].idempotencyKey).not.toBe(bodies[1].idempotencyKey);
+});
+
+test('suspension and stale DNS are shown beside visible, disabled dispatch controls',async({page})=>{
+ await fixture(page,true,'RESEND');
+ await deliveryView(page,delivery({deliveryState:{state:'SCHEDULE_SAVED_NOT_ARMED',label:'Schedule saved · not armed'},schedule:{scheduledAt:'2027-01-01T10:00:00Z',overdue:false},blockers:['PLATFORM_SUSPENDED','DNS_RECHECK_REQUIRED'],readinessDetails:[{code:'PLATFORM_SUSPENDED',message:'Sending is suspended platform-wide.'},{code:'DNS_RECHECK_REQUIRED',message:'Check domain DNS again; the last check is more than one hour old.'}],actions:{start:false,startEligible:true,pause:false,resume:false,cancel:false}}));
+ const arm=page.getByRole('button',{name:/^Arm scheduled send for /});await expect(arm).toBeDisabled();await expect(arm).toHaveAttribute('aria-describedby','dispatch-blockers');await expect(page.getByRole('button',{name:'Send now instead',exact:true})).toBeDisabled();
+ const panel=page.locator('#dispatch-blockers');await expect(panel).toContainText('Resolve before dispatch');await expect(panel).toContainText('Sending is suspended platform-wide.');await expect(panel).toContainText('more than one hour old');
+});
+
+for(const width of [1440,390])test(width+'px overdue unarmed schedule says nothing was sent and offers Reschedule or Send now',async({page})=>{
+ await page.setViewportSize({width,height:1000});await fixture(page,true,'RESEND');
+ await deliveryView(page,delivery({deliveryState:{state:'SCHEDULE_OVERDUE_NOT_ARMED',label:'Schedule passed · not armed · nothing sent'},schedule:{scheduledAt:'2026-11-22T16:48:00Z',overdue:true},actions:{start:true,startEligible:true,pause:false,resume:false,cancel:false}}));
+ await expect(page.getByRole('alert').filter({hasText:'passed without being armed'})).toContainText('Nothing was sent.');await expect(page.getByRole('button',{name:/^Arm scheduled send/})).toHaveCount(0);await expect(page.getByRole('button',{name:'Send now',exact:true})).toBeEnabled();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await page.getByRole('button',{name:'Reschedule',exact:true}).click();await expect(page.getByRole('heading',{name:'Put a date on your idea.'})).toBeVisible();
+});
+
+test('armed, paused and completed jobs are labeled from real job state',async({page})=>{
+ await fixture(page,true,'RESEND');
+ for(const [state,label,job] of [['ARMED_WAITING','Armed · waiting for due time','PREPARING'],['PAUSED','Paused','PAUSED'],['COMPLETED','Completed','COMPLETED']]){
+  const j={id:'qa-job',state:job,mode:'RESEND',reason:job==='PAUSED'?'PLATFORM_SUSPENDED':null,total:1,processed:job==='COMPLETED'?1:0,dueAt:'2027-01-01T10:00:00Z'};
+  await deliveryView(page,delivery({deliveryState:{state,label},job:j,jobs:[j],actions:{start:false,startEligible:false,pause:job==='PREPARING',resume:false,cancel:job!=='COMPLETED'}}));
+  await expect(page.getByRole('status').filter({hasText:'Delivery status'})).toContainText(label);await expect(page.locator('.sending-delivery-controls').getByRole('button',{name:/^(Send|Arm)/})).toHaveCount(0);
+ }
+});
+
+test('campaign list shows the real delivery state instead of a static label',async({page})=>{
+ await fixture(page,true,'RESEND');
+ const item={id:'qa-campaign',name:'Ramin7',subject:'Isolated campaign',status:'SCHEDULED',version:8,createdAt:'2026-11-19T12:00:00Z',updatedAt:'2026-11-19T12:00:00Z',scheduledAt:'2026-11-22T16:48:00Z',senderName:'QA sender',delivery:{state:'SCHEDULE_OVERDUE_NOT_ARMED',label:'Schedule passed · not armed · nothing sent'}};
+ await page.route(/\/api\/workspaces\/qa\/campaigns(?:\?.*)?$/,route=>route.fulfill({json:{items:[item],total:1,counts:{SCHEDULED:1}}}));await page.reload();
+ await expect(page.locator('[data-delivery-state="SCHEDULE_OVERDUE_NOT_ARMED"]')).toHaveText('Schedule passed · not armed · nothing sent');await expect(page.getByText('Not sending',{exact:true})).toHaveCount(0);
+});
