@@ -21,6 +21,17 @@
   --red: #ef7379;
   --red-soft: rgba(239, 115, 121, .12);
   --shadow: 0 16px 40px rgba(0, 0, 0, .28);
+  /* Form controls and status text (contrast-checked: borders >= 3:1, text >= 4.5:1). */
+  --control-bg: #0c1626;
+  --control-border: #5b6c88;
+  --control-border-hover: #7486a3;
+  --control-placeholder: #8494aa;
+  --control-disabled-bg: #182233;
+  --focus-ring: 0 0 0 3px rgba(79, 141, 247, .38);
+  --green-text: #41c693;
+  --amber-text: #e8ad55;
+  --red-text: #ef7379;
+  --accent-text: #7eaaf9;
   --sidebar-width: 252px;
   font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   background: var(--bg);
@@ -52,6 +63,16 @@
   --red: #d54d55;
   --red-soft: rgba(213, 77, 85, .1);
   --shadow: 0 14px 36px rgba(23, 41, 72, .09);
+  --control-bg: #f8fafc;
+  --control-border: #7d8a9f;
+  --control-border-hover: #5f6b80;
+  --control-placeholder: #5f6b80;
+  --control-disabled-bg: #eef1f5;
+  --focus-ring: 0 0 0 3px rgba(52, 120, 237, .28);
+  --green-text: #0e7352;
+  --amber-text: #8a5a12;
+  --red-text: #b3363f;
+  --accent-text: #2361cf;
 }
 
 * { box-sizing: border-box; }
@@ -478,4 +499,22 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 @media (max-width:800px) {
   .sidebar { visibility:hidden; }
   .sidebar.mobile-open { visibility:visible; overflow-y:auto; }
+}
+/* Contacts: dedicated search control (input + Search button). Scoped to .contact-search-form. */
+.contact-search-form { display: flex; align-items: stretch; gap: 8px; flex: 1 1 230px; min-width: 0; margin: 0; }
+.contact-search-form .contact-search { flex: 1 1 auto; min-width: 0; height: 36px; border-color: var(--control-border); background: var(--control-bg); transition: border-color 120ms ease, box-shadow 120ms ease; }
+.contact-search-form .contact-search:hover { border-color: var(--control-border-hover); }
+.contact-search-form .contact-search:focus-within { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.contact-search-form .contact-search input { font-size: 13px; }
+.contact-search-form .contact-search input::placeholder { color: var(--control-placeholder); }
+.contact-search-form .contact-search input::-webkit-search-cancel-button { cursor: pointer; }
+.contact-search-button { flex: 0 0 auto; min-height: 36px; padding-inline: 14px; font-size: 13px; }
+.contact-search-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .contact-search-form { flex-basis: 100%; }
+  .contact-search-form .contact-search { flex-basis: auto; }
+}
+@media (max-width: 380px) {
+  .contact-search-button .contact-search-button-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .contact-search-button { padding-inline: 11px; }
 }
