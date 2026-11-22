@@ -127,6 +127,41 @@ test('managed domain onboarding uses isolated PostgreSQL, captured auth mail and
    assert.ok(limited>=5,'Invalid-token abuse remains rate limited');
    assert.ok((await unsubscribe(tokenOf(a))).status<300);assert.equal((await suppression(ws,shared)).reason,'unsubscribed');assert.equal((await suppression(other,shared)).reason,'complaint','Tenant A unsubscribe leaves tenant B suppression unchanged');
   });
+  await t.test('sender onboarding: verified domain + authorized relay, existing senders, relay authorization, tenancy, duplicates, pending domain and separate gates',async()=>{
+   assert.equal(process.env.CAMPAIGN_SENDING_SUSPENDED,'true','Sender identities are saved while sending stays suspended');
+   await reset();const status=()=>good('owner',sp+'/onboarding/'+d.id),base={displayName:'QA sender',postalAddress:'Test business address',sendingDomainId:d.id,relayId:d.relayId};
+   let s=await status();assert.equal(s.ownershipVerified,true);assert.equal(s.phase,'ACTIVE');assert.ok(Array.isArray(s.otherSenders));assert.ok(s.senders.some(x=>x.email==='hello@news.example.test'));
+   // Sender Identities payload (replyTo:'') and onboarding payload (no replyTo) both succeed for a VERIFIED domain and its authorized relay.
+   const viaIdentities=await good('owner',sp+'/identities','POST',{...base,email:'team@news.example.test',replyTo:''});
+   const viaOnboarding=await good('owner',sp+'/identities','POST',{...base,email:'news@news.example.test'});
+   s=await status();for(const x of [viaIdentities,viaOnboarding])assert.ok(s.senders.some(y=>y.id===x.id),'A sender created in either UI path is listed by onboarding');
+   // Duplicate email is a clear 409.
+   const dup=await req('owner',sp+'/identities','POST',{...base,email:'TEAM@news.example.test'});assert.equal(dup.status,409);assert.match(dup.data.message,/already exists in this workspace/);
+   // A same-workspace relay that does not authorize this exact domain is rejected, on create and on edit.
+   const unrelated=await db.smtpRelayConnection.create({data:{workspaceId:ws,label:'Unrelated domain connection',host:'api.resend.com',port:443,tlsMode:'HTTPS',mode:'RESEND',allowedDomains:['unrelated.example.test'],providerReference:randomUUID(),webhookProvider:'resend'}});
+   try{
+    let r=await req('owner',sp+'/identities','POST',{...base,email:'other@news.example.test',relayId:unrelated.id});assert.equal(r.status,400);assert.match(r.data.message,/not authorized for news\.example\.test/);
+    r=await req('owner',sp+'/identities/'+viaIdentities.id,'PATCH',{version:viaIdentities.version,relayId:unrelated.id});assert.equal(r.status,400);assert.equal((await db.senderAddress.findUniqueOrThrow({where:{id:viaIdentities.id}})).relayId,d.relayId);
+    await reset();
+    // Cross-tenant: another workspace's relay, domain, or member cannot be used.
+    const bBinding=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'tenant-b.example.test'}}),bDomain=await db.sendingDomain.findUniqueOrThrow({where:{domain:'tenant-b.example.test'}});
+    assert.equal((await req('owner',sp+'/identities','POST',{...base,email:'x@news.example.test',relayId:bBinding.relayId})).status,404);
+    assert.equal((await req('owner',sp+'/identities','POST',{...base,email:'x@tenant-b.example.test',sendingDomainId:bDomain.id})).status,400);
+    assert.equal((await req('owner',sp+'/identities','POST',{...base,email:'x@tenant-b.example.test'})).status,400);
+    assert.equal((await req('other',sp+'/identities','POST',{...base,email:'x@news.example.test'})).status,403);
+    assert.equal(await db.senderAddress.count({where:{email:{startsWith:'x@'}}}),0);
+    // PENDING domain: onboarding reports it as not verified (UI hides the form) and the backend still refuses.
+    const before=await db.sendingDomain.findUniqueOrThrow({where:{id:d.id}});await db.sendingDomain.update({where:{id:d.id},data:{status:'PENDING'}});
+    try{s=await status();assert.equal(s.ownershipVerified,false);assert.equal(s.phase,'ACTIVE');r=await req('owner',sp+'/identities','POST',{...base,email:'pending@news.example.test'});assert.equal(r.status,400);assert.match(r.data.message,/owned and verified/)}
+    finally{await db.sendingDomain.update({where:{id:d.id},data:{status:before.status}})}
+    // A disabled same-domain identity is reported separately instead of inviting a duplicate; no secrets in the payload.
+    await db.senderAddress.update({where:{id:viaOnboarding.id},data:{disabledAt:new Date()}});s=await status();
+    assert.ok(s.otherSenders.some(x=>x.id===viaOnboarding.id&&x.disabled===true));assert.ok(!s.senders.some(x=>x.id===viaOnboarding.id));assert.deepEqual(Object.keys(s.otherSenders[0]).sort(),['disabled','email','id','verificationStatus']);
+    // Mailbox confirmation and real sending remain separately gated.
+    assert.equal(s.confirmationAvailable,false);const tokenBefore=confirmationToken;r=await req('owner',sp+'/identities/'+viaIdentities.id+'/verify','POST',{});assert.ok(r.status>=400,String(r.status));assert.equal(confirmationToken,tokenBefore,'No confirmation email is submitted while suspended');
+    assert.equal((await db.senderAddress.findUniqueOrThrow({where:{id:viaIdentities.id}})).verificationStatus,'PENDING');
+   }finally{await db.senderAddress.updateMany({where:{id:{in:[viaIdentities.id,viaOnboarding.id]}},data:{disabledAt:new Date()}});await db.smtpRelayConnection.update({where:{id:unrelated.id},data:{enabled:false}});await reset()}
+  });
   const createPosts=()=>requests.filter(x=>x.method==='POST'&&['/api-keys','/webhooks','/domains'].includes(x.path)).length;
   await t.test('a provider-domain recheck out of ACTIVE still applies signed bounces and re-activates without support or provider creates',async()=>{
    const binding=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}}),r=await db.campaignRecipient.findFirstOrThrow({where:{workspaceId:ws,providerMessageId:{not:null},job:{relayId:binding.relayId,mode:'RESEND'}}}),envelope=await db.campaignApiSubmission.findUniqueOrThrow({where:{recipientId:r.id}}),body=JSON.parse(decryptCredentials(ws,'campaign-api:'+r.id,envelope.payloadCiphertext).body),hook=hooks.get(binding.providerWebhookId),creates=createPosts();
