@@ -1,4 +1,5 @@
-import { defineConfig } from '@playwright/test';
+﻿import { defineConfig } from '@playwright/test';
 import auth from './playwright.auth.config';
-// Sending infrastructure + Contacts UI checks against a production build with mocked APIs.
-export default defineConfig({...auth,testMatch:['ui-refinement.spec.ts'],outputDir:'./test-results/ui-refinement'});
+// Sending infrastructure, Contacts, dialogs, selects and sidebar UI checks against a production build with mocked APIs.
+// Scrollbars are shown (Playwright hides them by default in headless Chromium) so sidebar scrollbar checks are real.
+export default defineConfig({...auth,testMatch:['ui-refinement.spec.ts','ui-followup.spec.ts'],outputDir:'./test-results/ui-refinement',use:{...auth.use,launchOptions:{ignoreDefaultArgs:['--hide-scrollbars']}}});

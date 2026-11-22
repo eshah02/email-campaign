@@ -99,3 +99,42 @@
  .onboarding-actions .button{flex:1 1 auto}
 }
 @media(max-width:420px){.onboarding-steps{grid-template-columns:1fr}}
+/* Sending configuration dialog (Add/Edit domain, connection, sender identity, workspace controls). */
+.modal-card.sending-config-dialog{width:min(580px,100%);padding:0}
+.sending-config-form{display:grid;gap:16px;padding-bottom:0}
+.sending-config-form>*:not(.modal-heading):not(.modal-actions){margin-inline:24px}
+.sending-config-form>.modal-heading{position:sticky;top:0;z-index:2;margin:0;padding:20px 24px 16px;border-bottom:1px solid var(--border-soft);background:var(--surface)}
+.sending-config-form>.modal-heading h2{font-size:19px}
+.sending-config-form>.modal-heading .eyebrow{margin:0 0 4px;font-size:10px;font-weight:700;letter-spacing:.12em;color:var(--accent-text)}
+.sending-config-form>.modal-heading .icon-button{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--text-secondary);cursor:pointer}
+.sending-config-form>.modal-heading .icon-button:hover:not(:disabled){background:var(--surface-hover);color:var(--text)}
+.sending-config-form>.campaign-alert{margin-bottom:0}
+.sending-config-form>.modal-actions{position:sticky;bottom:0;z-index:2;margin:4px 0 0;padding:14px 24px 18px;border-top:1px solid var(--border-soft);background:var(--surface)}
+.sending-config-form>.modal-actions .button{min-height:38px;padding:0 16px;font-size:13px}
+.sending-config-form .form-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.sending-config-form>label:not(.sending-check),.sending-config-form .form-two>label,.sending-config-form .config-field{display:grid;gap:7px;min-width:0;color:var(--text);font-size:13px;font-weight:600}
+.sending-config-form .config-field>label{color:var(--text);font-size:13px;font-weight:600}
+.sending-config-form label>input:not([type=checkbox]),.sending-config-form .config-field>input,.sending-config-form label>select{width:100%;min-width:0;min-height:42px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;color:var(--text);background:var(--control-bg);font-size:14px;font-weight:400;transition:border-color 120ms ease,box-shadow 120ms ease}
+.sending-config-form label>select{appearance:none;padding-right:36px;background:var(--control-bg) url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center;cursor:pointer}
+.sending-config-form input::placeholder{color:var(--control-placeholder);opacity:1}
+.sending-config-form label>input:not([type=checkbox]):hover:not(:disabled),.sending-config-form .config-field>input:hover:not(:disabled),.sending-config-form label>select:hover:not(:disabled){border-color:var(--control-border-hover)}
+.sending-config-form label>input:not([type=checkbox]):focus-visible,.sending-config-form .config-field>input:focus-visible,.sending-config-form label>select:focus-visible{outline:none;border-color:var(--accent);box-shadow:var(--focus-ring)}
+.sending-config-form input:disabled,.sending-config-form select:disabled{color:var(--text-secondary);background-color:var(--control-disabled-bg);cursor:not-allowed}
+.sending-config-form input:user-invalid,.sending-config-form input[aria-invalid=true]{border-color:var(--red-text)}
+.sending-config-form input[aria-invalid=true]:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--red) 28%,transparent)}
+.sending-config-form label>small,.sending-config-form .config-field>small{display:block;color:var(--text-secondary);font-size:12px;font-weight:400;line-height:1.55}
+.sending-config-form .config-error{margin:0;color:var(--red-text);font-size:12px;font-weight:600}
+.sending-config-form .config-help-block{padding:11px 13px;border:1px solid var(--border);border-radius:9px;background:var(--surface-raised);color:var(--text-secondary);font-size:12px;font-weight:400;line-height:1.6}
+.sending-config-form .config-help-block strong{display:block;color:var(--text);font-weight:600}
+.sending-config-form .config-help-block p{margin:3px 0 0}
+.sending-config-form .config-help-block code{padding:1px 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent-text);font:600 11.5px ui-monospace,SFMono-Regular,Consolas,monospace}
+.sending-config-form>.helper-copy{margin-block:0;color:var(--text-secondary);font-size:12px;line-height:1.6}
+.sending-config-form>.config-note{padding:11px 13px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--accent-soft);color:var(--text)}
+@media(max-width:650px){
+ .modal-card.sending-config-dialog{padding:0}
+ .sending-config-form>*:not(.modal-heading):not(.modal-actions){margin-inline:16px}
+ .sending-config-form>.modal-heading{padding:16px 16px 12px}
+ .sending-config-form>.modal-actions{padding:12px 16px calc(14px + env(safe-area-inset-bottom))}
+ .sending-config-form>.modal-actions .button{flex:1 1 0}
+ .sending-config-form .form-two{grid-template-columns:1fr}
+}

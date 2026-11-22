@@ -32,6 +32,12 @@
   --amber-text: #e8ad55;
   --red-text: #ef7379;
   --accent-text: #7eaaf9;
+  --menu-bg: #1a273c;
+  --menu-hover: #26375a;
+  --menu-shadow: 0 14px 36px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .3);
+  --scrollbar-thumb: #4a5c7a;
+  --scrollbar-thumb-hover: #63779a;
+  --scroll-shadow: rgba(0, 0, 0, .55);
   --sidebar-width: 252px;
   font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   background: var(--bg);
@@ -73,6 +79,12 @@
   --amber-text: #8a5a12;
   --red-text: #b3363f;
   --accent-text: #2361cf;
+  --menu-bg: #ffffff;
+  --menu-hover: #e9f0fb;
+  --menu-shadow: 0 12px 32px rgba(23, 41, 72, .16), 0 2px 6px rgba(23, 41, 72, .08);
+  --scrollbar-thumb: #9aa6b8;
+  --scrollbar-thumb-hover: #75839a;
+  --scroll-shadow: rgba(23, 41, 72, .16);
 }
 
 * { box-sizing: border-box; }
@@ -518,3 +530,38 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
   .contact-search-button .contact-search-button-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .contact-search-button { padding-inline: 11px; }
 }
+
+/* Sidebar: only the navigation list scrolls; brand, workspace picker and footer stay pinned.
+   Negative inline margins keep the active-item indicator inside the scroll container. */
+.side-nav { flex: 1 1 auto; min-height: 0; margin-inline: -14px; padding: 2px 14px 10px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
+  background: linear-gradient(var(--sidebar) 30%, transparent) center top / 100% 26px no-repeat local, linear-gradient(transparent, var(--sidebar) 70%) center bottom / 100% 26px no-repeat local, radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent) center top / 100% 9px no-repeat scroll, radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent) center bottom / 100% 9px no-repeat scroll; }
+.side-nav:hover { scrollbar-color: var(--scrollbar-thumb-hover) transparent; }
+.side-nav::-webkit-scrollbar { width: 8px; }
+.side-nav::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--scrollbar-thumb) padding-box; }
+.side-nav::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
+.side-nav::-webkit-scrollbar-track { background: transparent; }
+.sidebar-collapsed .side-nav { margin-inline: -10px; padding-inline: 10px; }
+@media (max-width: 800px) { .sidebar-collapsed .side-nav { margin-inline: -14px; padding-inline: 14px; } }
+
+/* Themed select (components/ui/select.tsx): closed trigger + portalled listbox panel. */
+.cos-select { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0 9px 0 12px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-bg); font-size: 13px; font-weight: 500; line-height: 1.2; text-align: left; cursor: pointer; transition: border-color 120ms ease, box-shadow 120ms ease; }
+.cos-select:hover:not(:disabled) { border-color: var(--control-border-hover); }
+.cos-select:focus-visible, .cos-select[aria-expanded='true'] { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.cos-select:disabled { color: var(--text-muted); background: var(--control-disabled-bg); border-color: var(--border); cursor: not-allowed; }
+.cos-select-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cos-select-value.is-placeholder { color: var(--control-placeholder); }
+.cos-select-chevron { flex: 0 0 auto; width: 16px; height: 16px; color: var(--text-muted); transition: transform 140ms ease; }
+.cos-select[aria-expanded='true'] .cos-select-chevron { transform: rotate(180deg); color: var(--accent-text); }
+.cos-select.select-control, .cos-select.select-control:focus { padding: 0 9px 0 12px; border-color: var(--control-border); color: var(--text); background: var(--control-bg); font-size: 13px; }
+.cos-select.select-control:focus-visible, .cos-select.select-control[aria-expanded='true'] { border-color: var(--accent); }
+.cos-select-panel { position: fixed; z-index: 1000; box-sizing: border-box; max-width: calc(100vw - 16px); margin: 0; padding: 5px; overflow-y: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--border); border-radius: 10px; color: var(--text); background: var(--menu-bg); box-shadow: var(--menu-shadow); animation: cos-select-in 110ms ease-out; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+.cos-select-panel.is-above { animation-name: cos-select-in-above; }
+@keyframes cos-select-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes cos-select-in-above { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .cos-select-panel { animation: none; } .cos-select-chevron { transition: none; } }
+.cos-select-option { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 36px; padding: 8px 10px; border-radius: 7px; color: var(--text); font-size: 13px; line-height: 1.35; white-space: nowrap; cursor: pointer; user-select: none; }
+.cos-select-option.is-active { background: var(--menu-hover); }
+.cos-select-option.is-selected { color: var(--accent-text); font-weight: 600; }
+.cos-select-option[aria-disabled='true'] { color: var(--text-muted); cursor: not-allowed; opacity: .6; }
+.cos-select-check { flex: 0 0 auto; width: 15px; height: 15px; color: var(--accent-text); }
+@media (pointer: coarse) { .cos-select { min-height: 42px; } .cos-select-option { min-height: 44px; } }

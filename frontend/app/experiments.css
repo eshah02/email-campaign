@@ -9,3 +9,11 @@
 .experiment-workbench,.experiment-steps{min-width:0;max-width:100%}.experiment-step{max-width:100%}
 
 .evidence-studio,.studio-form-stack{grid-template-columns:minmax(0,1fr)}.evidence-studio>*,.evidence-studio label{min-width:0}.evidence-studio input[type=range]{width:100%;min-width:0}
+/* Audience intelligence: themed selects in the rule builder. */
+.studio-select-field{display:grid;gap:8px;min-width:0;font-size:12px;font-weight:550}
+.studio-select-field .cos-select{width:100%;min-height:42px}
+.audience-rule-group legend .cos-select{min-height:32px;padding-inline:10px 7px;font-size:12px}
+.audience-rule-row .cos-select{width:100%;min-height:38px;font-size:12px}
+.audience-rule-row>label{min-width:0}
+.audience-reference-input .cos-select{width:100%;font-size:12px}
+@media(max-width:760px){.audience-rule-row>.cos-select:nth-of-type(2){grid-row:2;grid-column:1/3}}
