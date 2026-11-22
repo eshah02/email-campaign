@@ -85,7 +85,7 @@ async function openSenderStep(page:Page,status:any){
 const activeStatus=(over:any={})=>({id:'qa-domain',domain:'news.example.test',ownershipVerified:true,state:'SENDER_SETUP_REQUIRED',phase:'ACTIVE',lastError:null,provider:{id:'other',name:'Your DNS provider',url:null,automaticAvailable:false},records:[],relayId:'qa-relay',connectionStatus:'CONNECTED',senders:[],otherSenders:[],suggestedFrom:'hello@news.example.test',blocked:['Sending is safely suspended. Setup checks do not send email.'],confirmationAvailable:false,setupComplete:false,campaignApprovalRequired:true,message:'Complete the steps below.',...over});
 
 test('sender step is not actionable while domain ownership is not currently verified',async({page})=>{
- await fixture(page,false,'RESEND',true);let posts=0;await page.route('**/api/workspaces/qa/sending/identities',route=>{posts++;return route.fulfill({status:500,json:{message:'must not be called'}})});
+ await fixture(page,false,'RESEND',true);let posts=0;await page.route('**/api/workspaces/qa/sending/identities',route=>{if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});posts++;return route.fulfill({status:500,json:{message:'must not be called'}})});
  const dialog=await openSenderStep(page,()=>activeStatus({ownershipVerified:false}));const step=dialog.getByRole('region',{name:'Sender setup'});
  await expect(step).toContainText('Domain ownership needs a fresh successful check');await expect(step.getByRole('button',{name:'Save sender address'})).toHaveCount(0);await expect(step.getByLabel('From email')).toHaveCount(0);expect(posts).toBe(0);
 });
@@ -119,3 +119,21 @@ for(const width of [1440,820,390]){
   const evidence=page.getByLabel('Domain authentication evidence');await expect(evidence).toContainText('Ownership verified');await expect(evidence).toContainText('Provider verification: verified');await expect(evidence).toContainText('SPF CNAME at mail: verified');await expect(evidence).toContainText('(inherited)');await expect(evidence).toContainText('Message alignment: not evaluated');await expect(evidence).not.toContainText('SPF PASS');await expect(evidence).not.toContainText('Ready to send');await expect(evidence).toContainText('Do not add a second SPF record');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await page.screenshot({path:info.outputPath('provider-evidence.png'),fullPage:true});
  });
 }
+
+const identity=(over:any={})=>({id:'qa-identity',email:'hello@news.example.test',displayName:'QA sender',verificationStatus:'PENDING',disabledAt:null,replyTo:'',postalAddress:'Test business address',version:1,relay:{id:'qa-relay',label:'news.example.test managed sending',mode:'RESEND',version:1},confirmation:{available:true,reason:null},...over});
+async function openIdentities(page:Page,items:any[]){await page.route('**/api/workspaces/qa/sending/identities',route=>route.fulfill({json:{items}}));await page.getByRole('tab',{name:'Sender identities',exact:true}).click();return page.locator('article').filter({hasText:'hello@news.example.test'});}
+
+test('mailbox confirmation is disabled with an explanation when the server reports it unavailable',async({page})=>{
+ await fixture(page,false,'RESEND',true);let requests=0;await page.route('**/api/workspaces/qa/sending/identities/*/verify',route=>{requests++;return route.fulfill({status:500,json:{message:'must not be called'}})});
+ const card=await openIdentities(page,[identity({confirmation:{available:false,reason:'Campaign sending is suspended, and mailbox confirmation during the suspension has not been enabled by the platform administrator.'}})]);
+ const button=card.getByRole('button',{name:'Send mailbox confirmation'});await expect(button).toBeDisabled();
+ await expect(card).toContainText('Mailbox confirmation is unavailable: Campaign sending is suspended');await expect(button).toHaveAttribute('aria-describedby','confirm-reason-qa-identity');expect(requests).toBe(0);
+});
+
+test('mailbox confirmation errors and success are shown inside the identity card',async({page})=>{
+ await fixture(page,false,'RESEND',true);let attempt=0;
+ await page.route('**/api/workspaces/qa/sending/identities/*/verify',route=>{attempt++;expect(route.request().method()).toBe('POST');return attempt===1?route.fulfill({status:400,json:{statusCode:400,message:'External sending and provider authorization must be explicitly configured'}}):route.fulfill({json:{state:'ACCEPTED_BY_PROVIDER',externallySent:true,message:'Confirmation submitted to the sender mailbox. Submission acceptance does not prove delivery.'}})});
+ const card=await openIdentities(page,[identity()]);const button=card.getByRole('button',{name:'Send mailbox confirmation'});
+ await button.click();const alert=card.getByRole('alert');await expect(alert).toHaveText('External sending and provider authorization must be explicitly configured');await expect(alert).toBeInViewport();await expect(page.getByRole('alert').filter({hasText:'External sending and provider authorization'})).toHaveCount(1);
+ await button.click();await expect(card.getByRole('alert')).toHaveCount(0);await expect(card.getByRole('status')).toContainText('Confirmation submitted to the sender mailbox');expect(attempt).toBe(2);
+});

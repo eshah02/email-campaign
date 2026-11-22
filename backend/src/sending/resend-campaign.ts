@@ -71,5 +71,7 @@ export class ResendCampaignAdapter {
     if(result.providerMessageId)await this.db.campaignApiSubmission.update({where:{recipientId},data:{providerMessageId:result.providerMessageId}});
     return result;
   }
-  async confirm(relay:any,message:SendMailOptions,gate:()=>Promise<void>){return this.submit(relay,JSON.stringify(this.body(message)),'sender-confirmation/'+randomUUID(),gate)}
+  // Sender confirmation: exactly one recipient, the sender's own mailbox, on a
+  // domain this connection authorizes. Never usable for arbitrary recipients.
+  async confirm(relay:any,message:SendMailOptions,gate:()=>Promise<void>){const from=message.from as {address?:string};if(typeof message.to!=='string'||typeof from?.address!=='string'||message.cc||message.bcc||mailbox(message.to)!==mailbox(from.address)||!relay.allowedDomains?.includes(mailbox(from.address).split('@')[1]))return {state:'FAILED',errorCode:'RESEND_CONFIRMATION_RECIPIENT_INVALID',policy:true} as RelayResult;return this.submit(relay,JSON.stringify(this.body(message)),'sender-confirmation/'+randomUUID(),gate)}
 }
