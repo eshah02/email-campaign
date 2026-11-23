@@ -6,15 +6,17 @@
 .auth-setup-key svg { display: block; width: 192px; max-width: 100%; height: auto; margin: 16px auto; background: white; }
 .auth-brand { text-decoration: none; color: inherit; }
 .auth-security-card .form-stack { margin-top: 24px; }
-.auth-security-card small,.account-security small { color: var(--muted); font-size: 12px; }
+.auth-security-card small,.account-security small { color: var(--text-secondary); font-size: 12px; }
 .auth-links { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin: 22px 0 16px; font-size: 13px; }
 .auth-links a,.account-security a { color: var(--accent); }
-.auth-links span { color: var(--muted); }
+.auth-links span { color: var(--text-secondary); }
 .auth-status { border: 1px solid var(--border); border-radius: 10px; padding: 14px; color: var(--text); background: var(--surface); line-height: 1.6; overflow-wrap: anywhere; }
 .auth-password-note { font-size: 12px; line-height: 1.6; color: var(--text-secondary); margin: 22px 0 0; }
 .account-security { margin-top: 28px; }
 .standalone-security { max-width: 1120px; padding: 32px 20px; margin: auto; }
-.account-security p { color: var(--muted); line-height: 1.6; }
+.account-security p { line-height: 1.6; }
+/* Plain descriptive copy only: classed paragraphs (errors, statuses, eyebrows) keep their own colours. */
+.account-security p:not([class]) { color: var(--text-secondary); }
 .account-security h3 { margin: 0 0 12px; }
 .account-security-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; margin: 20px 0; }
 .account-security .panel { padding: 24px; min-width: 0; }
