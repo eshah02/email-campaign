@@ -64,7 +64,7 @@ for(const theme of ['light','dark'] as const)for(const width of [390,1280]){
    await expectNoOldBrand(page);expect(await page.title()).toBe('Campaign Genz | Audience workspace');expect(await noOverflow(page)).toBe(true);
    await shot(page,`brand-auth-${path.split('/').pop()}-${theme}-${width}`);
   }
-  await page.goto('/auth/login');await expect(page.getByText('Use your Campaign Genz password.',{exact:false})).toBeVisible();await expect(page.getByText(/Campaign Genz account access/)).toBeVisible();
+  await page.goto('/auth/login');const note=page.locator('.auth-password-note');await expect(note).toHaveText("Use your Campaign Genz password to sign in. Your Gmail password isn't needed.");await expect(note).toHaveCSS('color',theme==='light'?'rgb(94, 107, 128)':'rgb(154, 169, 190)');await expect(note).toHaveCSS('font-size','12px');{const n=(await note.boundingBox())!,l=(await page.getByRole('button',{name:'Resend verification email'}).boundingBox())!,card=(await page.locator('.auth-card').boundingBox())!;expect(n.y-(l.y+l.height)).toBeGreaterThanOrEqual(16);expect(n.y+n.height).toBeLessThanOrEqual(card.y+card.height-16);}await expect(page.getByText(/Campaign Genz account access/)).toBeVisible();
   expect(writes).toEqual([]);
  });
 }

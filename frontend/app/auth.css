@@ -11,7 +11,7 @@
 .auth-links a,.account-security a { color: var(--accent); }
 .auth-links span { color: var(--muted); }
 .auth-status { border: 1px solid var(--border); border-radius: 10px; padding: 14px; color: var(--text); background: var(--surface); line-height: 1.6; overflow-wrap: anywhere; }
-.auth-password-note { font-size: 12px; line-height: 1.6; color: var(--muted); margin-top: 24px; }
+.auth-password-note { font-size: 12px; line-height: 1.6; color: var(--text-secondary); margin: 22px 0 0; }
 .account-security { margin-top: 28px; }
 .standalone-security { max-width: 1120px; padding: 32px 20px; margin: auto; }
 .account-security p { color: var(--muted); line-height: 1.6; }

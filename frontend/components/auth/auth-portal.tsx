@@ -36,6 +36,6 @@ export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenti
     <nav className="auth-links" aria-label="Account access">{mode==='login'?<><a href="/auth/forgot-password">Forgot password?</a>{config?.registrationMode&&config.registrationMode!=='closed'?<a href="/auth/signup">Create an account</a>:<span>Public registration is currently unavailable.</span>}</>:<a href="/auth/login">Back to sign in</a>}</nav>
     {['login','signup'].includes(mode)&&<button className="text-button" disabled={busy||!email} onClick={()=>void resend()}>Resend verification email</button>}
     {config&&!config.emailDeliveryAvailable&&!['login','signup'].includes(mode)&&<p className="muted">Account email delivery is currently unavailable. Contact your service administrator.</p>}
-    <p className="auth-password-note">Use your Campaign Genz password. Never enter your Google password here.</p>
+    <p className="auth-password-note">Use your Campaign Genz password to sign in. Your Gmail password isn't needed.</p>
   </section><p className="auth-footnote">Campaign Genz account access · Recovery links and codes are private.</p></main>;
 }
