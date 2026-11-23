@@ -4,6 +4,11 @@ import { digest, randomToken } from './crypto';
 import { extensionsEnabled, openMail, outboxConfigured, sealMail } from './security-settings';
 export function appOrigin(){const u=new URL(process.env.APP_ORIGIN||'http://localhost:3000');if(u.username||u.password||u.pathname!=='/'||u.search||u.hash||!(u.protocol==='https:'||process.env.NODE_ENV!=='production'&&u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)))throw Error('Valid APP_ORIGIN required');return u.origin;}
 type Message={to:string;subject:string;text:string;from?:string};
+// Customer-facing brand for account emails. Display text only: sender address, idempotency keys,
+// token handling and URLs are unaffected.
+export const AUTH_EMAIL_BRAND='Campaign Genz';
+const FOOTER=`\n\n— ${AUTH_EMAIL_BRAND}`;
+export const authEmailSubjects={VERIFY:`Verify your ${AUTH_EMAIL_BRAND} email`,RESET:`Reset your ${AUTH_EMAIL_BRAND} password`,SECURITY:`${AUTH_EMAIL_BRAND} account security changed`,INVITE:`Your ${AUTH_EMAIL_BRAND} workspace invitation`} as const;
 type Payload={message:Message;authVersion:number;invitationId?:string};
 export class MailFailure extends Error {
   constructor(readonly retryable:boolean,readonly ambiguous:boolean,readonly retryAfterMs=60000){super('TRANSACTIONAL_EMAIL_FAILED');}
@@ -45,7 +50,7 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
   async enqueueInvitation(tx:any,userId:string,invitationId:string,to:string,token:string,expiresAt:Date){
     const user=await tx.user.findUniqueOrThrow({where:{id:userId},select:{authVersion:true}});
     const job=await tx.authMail.create({data:{userId,kind:'INVITE'}});
-    const payload:Payload={authVersion:user.authVersion,invitationId,message:{to,from:process.env.AUTH_EMAIL_FROM||'capture@example.test',subject:'Your CampaignOS workspace invitation',text:`You have been invited to a CampaignOS workspace. Sign in or create your own account at ${appOrigin()}. Open Workspaces and paste this invitation code:\n${token}\n\nThis code expires in seven days and works only for the email address receiving this message. Never share it. CampaignOS will never ask for your password by email.`}};
+    const payload:Payload={authVersion:user.authVersion,invitationId,message:{to,from:process.env.AUTH_EMAIL_FROM||'capture@example.test',subject:authEmailSubjects.INVITE,text:`You have been invited to a ${AUTH_EMAIL_BRAND} workspace. Sign in or create your own account at ${appOrigin()}. Open Workspaces and paste this invitation code:\n${token}\n\nThis code expires in seven days and works only for the email address receiving this message. Never share it. ${AUTH_EMAIL_BRAND} will never ask for your password by email.${FOOTER}`}};
     await tx.authMailEnvelope.create({data:{jobId:job.id,payloadCiphertext:sealMail(job.id,payload),expiresAt}});
     return job;
   }
@@ -83,8 +88,8 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
         // existing link merely because delivery is retried or requested again.
         await tx.authToken.create({data:{userId:user.id,purpose:job.kind,tokenHash:digest(token),authVersion:user.authVersion,expiresAt}});
         const url=`${appOrigin()}/auth/${job.kind==='RESET'?'reset-password':'verify-email'}#token=${token}`;
-        message={to:user.email,subject:job.kind==='RESET'?'Reset your CampaignOS password':'Verify your CampaignOS email',text:`${job.kind==='RESET'?'Reset your password within 30 minutes':'Verify your email within 23 hours'}:\n${url}\n\nIf you did not request this, ignore this message. Never share this link.`};
-      }else message={to:user.email,subject:'CampaignOS account security changed',text:'Your CampaignOS password, authenticator or account sessions were changed. If this was not you, recover your account or contact your service administrator. CampaignOS will never ask for your password by email.'};
+        message={to:user.email,subject:job.kind==='RESET'?authEmailSubjects.RESET:authEmailSubjects.VERIFY,text:`${job.kind==='RESET'?`Reset your ${AUTH_EMAIL_BRAND} password within 30 minutes`:`Verify your ${AUTH_EMAIL_BRAND} email within 23 hours`}:\n${url}\n\nIf you did not request this, ignore this message. Never share this link.${FOOTER}`};
+      }else message={to:user.email,subject:authEmailSubjects.SECURITY,text:`Your ${AUTH_EMAIL_BRAND} password, authenticator or account sessions were changed. If this was not you, recover your account or contact your service administrator. ${AUTH_EMAIL_BRAND} will never ask for your password by email.${FOOTER}`};
       message.from=process.env.AUTH_EMAIL_FROM||'capture@example.test';
       const payload:Payload={message,authVersion:user.authVersion};
       const envelope=await tx.authMailEnvelope.create({data:{jobId:job.id,payloadCiphertext:sealMail(job.id,payload),expiresAt}});
