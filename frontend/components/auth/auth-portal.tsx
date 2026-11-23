@@ -2,6 +2,7 @@
 import { FormEvent,useEffect,useState } from 'react';
 import { authApi as api } from './auth-api';
 import { PasswordField } from './password-field';
+import { BrandIcon, BrandWordmark } from '../brand';
 type Mode='login'|'signup'|'forgot'|'reset'|'verify';
 export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenticated?:(user:any)=>Promise<void>}){
   const [config,setConfig]=useState<{registrationMode:string;emailDeliveryAvailable:boolean}|null>(null);
@@ -21,7 +22,7 @@ export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenti
   async function resend(){setBusy(true);setError('');try{const result=await api<any>('/auth/resend-verification',{method:'POST',body:JSON.stringify({email})});setNotice(result.message);}catch(reason){setError(reason instanceof Error?reason.message:'Unable to resend.');}finally{setBusy(false);}}
   const registrationClosed=mode==='signup'&&config?.registrationMode==='closed';
   const registrationUnavailable=mode==='signup'&&(!config||registrationClosed||!config.emailDeliveryAvailable);
-  return <main className="auth-screen"><a className="auth-brand" href="/"><div className="brand-mark">C</div><span>CampaignOS</span></a><section className="auth-card auth-security-card" aria-labelledby="auth-title"><p className="eyebrow">YOUR ACCOUNT, PROTECTED</p><h1 id="auth-title">{title}</h1><p className="muted">{mode==='forgot'?'We will send a recovery link if your account is eligible.':mode==='reset'?'Recovery links expire after 30 minutes and work once.':mode==='verify'?'Confirm this request to verify your email. Opening the link alone makes no changes.':mode==='signup'?'Verify your email before signing in.':'Sign in to your CampaignOS workspace.'}</p>
+  return <main className="auth-screen"><a className="auth-brand" href="/"><BrandIcon/><BrandWordmark/></a><section className="auth-card auth-security-card" aria-labelledby="auth-title"><p className="eyebrow">YOUR ACCOUNT, PROTECTED</p><h1 id="auth-title">{title}</h1><p className="muted">{mode==='forgot'?'We will send a recovery link if your account is eligible.':mode==='reset'?'Recovery links expire after 30 minutes and work once.':mode==='verify'?'Confirm this request to verify your email. Opening the link alone makes no changes.':mode==='signup'?'Verify your email before signing in.':'Sign in to your Campaign Genz workspace.'}</p>
     {registrationUnavailable?<p className="auth-status" role="status">{!config?'Checking registration availability…':registrationClosed?'Public registration is currently unavailable.':'Account registration is unavailable while email delivery is offline. Please try again later.'}</p>:<form className="form-stack" onSubmit={submit}>
       {mode==='signup'&&<label>Your name<input value={name} onChange={e=>setName(e.target.value)} maxLength={100} autoComplete="name"/></label>}
       {['login','signup','forgot'].includes(mode)&&<label>Email address<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} maxLength={254} autoComplete="email"/></label>}
@@ -35,6 +36,6 @@ export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenti
     <nav className="auth-links" aria-label="Account access">{mode==='login'?<><a href="/auth/forgot-password">Forgot password?</a>{config?.registrationMode&&config.registrationMode!=='closed'?<a href="/auth/signup">Create an account</a>:<span>Public registration is currently unavailable.</span>}</>:<a href="/auth/login">Back to sign in</a>}</nav>
     {['login','signup'].includes(mode)&&<button className="text-button" disabled={busy||!email} onClick={()=>void resend()}>Resend verification email</button>}
     {config&&!config.emailDeliveryAvailable&&!['login','signup'].includes(mode)&&<p className="muted">Account email delivery is currently unavailable. Contact your service administrator.</p>}
-    <p className="auth-password-note">Use your CampaignOS password. Never enter your Google password here.</p>
-  </section><p className="auth-footnote">CampaignOS account access · Recovery links and codes are private.</p></main>;
+    <p className="auth-password-note">Use your Campaign Genz password. Never enter your Google password here.</p>
+  </section><p className="auth-footnote">Campaign Genz account access · Recovery links and codes are private.</p></main>;
 }

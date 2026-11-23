@@ -9,5 +9,5 @@ import '@xyflow/react/dist/style.css';
 import './automation.css';
 import './experiments.css';
 import './auth.css';
-export const metadata={title:'CampaignOS | Audience workspace',description:'Manage contacts, tags, segments, and consent across your workspace.'};
+export const metadata={title:'Campaign Genz | Audience workspace',applicationName:'Campaign Genz',description:'Manage contacts, tags, segments, and consent across your workspace.'};
 export default function Layout({children}:{children:React.ReactNode}){return <html lang="en" suppressHydrationWarning><body>{children}</body></html>}

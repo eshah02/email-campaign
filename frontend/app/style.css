@@ -565,3 +565,15 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .cos-select-option[aria-disabled='true'] { color: var(--text-muted); cursor: not-allowed; opacity: .6; }
 .cos-select-check { flex: 0 0 auto; width: 15px; height: 15px; color: var(--accent-text); }
 @media (pointer: coarse) { .cos-select { min-height: 42px; } .cos-select-option { min-height: 44px; } }
+/* Campaign Genz brand: official gradient G icon (with paper-plane mark) + theme-aware live-text wordmark. */
+:root { --brand-campaign: #f8fafc; --brand-genz-from: #38bdf8; --brand-genz-to: #c84dff; --brand-icon-glow: rgba(56, 120, 255, .28); }
+:root[data-theme='light'] { --brand-campaign: #0b1534; --brand-genz-from: #0b6bf5; --brand-genz-to: #a020f0; --brand-icon-glow: rgba(40, 90, 255, .16); }
+.brand-icon { display: block; flex: 0 0 auto; width: 32px; height: 32px; object-fit: contain; user-select: none; -webkit-user-drag: none; filter: drop-shadow(0 3px 9px var(--brand-icon-glow)); }
+.auth-brand .brand-icon { width: 42px; height: 42px; }
+.auth-loading .brand-icon { width: 52px; height: 52px; }
+.brand-wordmark { display: inline-block; white-space: nowrap; font: 800 16.5px "Inter Variable", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: -.45px; line-height: 1.15; }
+.brand-wordmark span { font: inherit; letter-spacing: inherit; }
+.auth-brand .brand-wordmark { font-size: 21px; letter-spacing: -.55px; }
+.brand-word-campaign { color: var(--brand-campaign); }
+.brand-word-genz { color: var(--brand-genz-to); background: linear-gradient(90deg, var(--brand-genz-from), var(--brand-genz-to)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-right: .04em; }
+@media (forced-colors: active) { .brand-word-genz { background: none; -webkit-text-fill-color: currentColor; color: CanvasText; } .brand-word-campaign { color: CanvasText; } }
