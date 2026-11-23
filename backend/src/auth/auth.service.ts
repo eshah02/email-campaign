@@ -6,6 +6,9 @@ import type { Request, Response } from 'express';
 import { Database } from '../database';
 import { TransactionalEmail } from './transactional-email';
 import { base32,checkPassword,decryptMfa,deny,digest,email,encryptMfa,hashPassword,mfaConfigured,password,randomToken,recoveryHash,totpStep } from './crypto';
+// Display label shown by authenticator apps for NEW enrollments only. It is not stored and not part of
+// TOTP verification (secret + time step only), so entries enrolled under the former label keep working.
+export const MFA_ISSUER='Campaign Genz';
 import { cookieValue,Session,setAuthenticated } from './request-security';
 import { extensionsEnabled } from './security-settings';
 type Tx=Prisma.TransactionClient;
@@ -205,7 +208,7 @@ export class AuthService {
   async reauthenticate(tx:Tx,user:User,b:any){if(!await checkPassword(b?.password,user.passwordHash))deny('Unable to authenticate');await this.secondFactor(tx,user,b?.code);}
   async mfaSetup(req:Request,actor:Session,b:any){
     await this.limits(req,'mfa',actor.sub);if(!mfaConfigured())deny('Authenticator setup is unavailable',503);
-    return this.db.$transaction(async tx=>{await this.lock(tx,actor.sub);const user=await tx.user.findUniqueOrThrow({where:{id:actor.sub}});await this.reauthenticate(tx,user,b);if(!user.emailVerifiedAt)deny('Verify your email before enabling an authenticator',403);if(user.mfaEnabledAt)deny('Authenticator is already enabled',409);const secret=base32(randomBytes(20));await tx.user.update({where:{id:user.id},data:{mfaPendingSecret:encryptMfa(user.id,secret),mfaPendingUntil:new Date(Date.now()+600000)}});return{secret,uri:`otpauth://totp/${encodeURIComponent('CampaignOS:'+user.email)}?secret=${secret}&issuer=CampaignOS&algorithm=SHA1&digits=6&period=30`,expiresIn:600};});
+    return this.db.$transaction(async tx=>{await this.lock(tx,actor.sub);const user=await tx.user.findUniqueOrThrow({where:{id:actor.sub}});await this.reauthenticate(tx,user,b);if(!user.emailVerifiedAt)deny('Verify your email before enabling an authenticator',403);if(user.mfaEnabledAt)deny('Authenticator is already enabled',409);const secret=base32(randomBytes(20));await tx.user.update({where:{id:user.id},data:{mfaPendingSecret:encryptMfa(user.id,secret),mfaPendingUntil:new Date(Date.now()+600000)}});return{secret,uri:`otpauth://totp/${encodeURIComponent(MFA_ISSUER+':'+user.email)}?secret=${secret}&issuer=${encodeURIComponent(MFA_ISSUER)}&algorithm=SHA1&digits=6&period=30`,expiresIn:600};});
   }
   async mfaChange(req:Request,actor:Session,b:any,action:'enable'|'disable'|'recover',res:Response){
     await this.limits(req,'mfa',actor.sub);

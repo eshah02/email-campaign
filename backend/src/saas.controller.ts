@@ -195,7 +195,7 @@ export class SaaSController {
   async exportContacts(@Req() req: Request,@Param('workspaceId') workspaceId: string,@Res() res: Response) {
     await this.member(req,workspaceId);
     res.setHeader('Content-Type','text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition','attachment; filename="campaignos-contacts.csv"');
+    res.setHeader('Content-Disposition','attachment; filename="campaign-genz-contacts.csv"');
     res.write('\uFEFF'+['email','first_name','last_name','company','phone','status','source','date_added'].map(csvCell).join(',')+'\r\n');
     let cursor: string | undefined;
     while (true) {
