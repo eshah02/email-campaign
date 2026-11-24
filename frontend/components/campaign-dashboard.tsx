@@ -8,6 +8,7 @@ import { AccountSecurity } from './auth/account-security';
 import { Dialog } from './ui/dialog';
 import { BrandIcon, BrandWordmark } from './brand';
 import { Icon, Badge, EmptyState } from './ui/primitives';
+import { SectionTabs, type SectionTab } from './ui/section-tabs';
 import { VerificationDashboard, VerificationEvidence } from './verification/verification-dashboard';
 import { ImportWizard } from './contacts/import-wizard';
 import { CampaignsDashboard } from './campaigns/campaigns-dashboard';
@@ -47,26 +48,28 @@ type ImportJob = {
 const API_PREFIX = '/api';
 const PAGE_SIZE = 10;
 
-const navItems = [
-  { id: 'overview', label: 'Overview', icon: 'grid' },
-  { id: 'onboarding', label: 'Getting started', icon: 'shield' },
-  { id: 'campaigns', label: 'Campaigns', icon: 'upload' },
-  { id: 'advanced-audiences', label: 'Audience intelligence', icon: 'layers' },
-  { id: 'experiments', label: 'Experiments', icon: 'split' },
-  { id: 'optimization', label: 'Optimization', icon: 'chart' },
-  { id: 'automations', label: 'Automations', icon: 'workflow' },
-  { id: 'sending', label: 'Sending infrastructure', icon: 'shield' },
-  { id: 'analytics', label: 'Analytics', icon: 'grid' },
-  { id: 'deliverability', label: 'Deliverability center', icon: 'shield' },
-  { id: 'reputation', label: 'Sender reputation', icon: 'layers' },
-  { id: 'alerts', label: 'Health alerts', icon: 'shield' },
-  { id: 'contacts', label: 'Contacts', icon: 'users' },
-  { id: 'segments', label: 'Audience segments', icon: 'layers' },
-  { id: 'verification', label: 'Email verification', icon: 'shield' },
-  { id: 'tags', label: 'Tags', icon: 'tag' },
-  { id: 'imports', label: 'Import history', icon: 'upload' },
-  { id: 'suppressions', label: 'Suppression list', icon: 'shield' },
+// Page ids are unchanged (they are the URL hashes and the targets child components navigate to).
+// The sidebar shows parent sections; a section with several pages shows them as horizontal tabs.
+const pageTitles: Record<string, string> = {
+  overview: 'Overview', onboarding: 'Getting started', sending: 'Sending infrastructure',
+  contacts: 'Contacts', segments: 'Audience segments', 'advanced-audiences': 'Audience intelligence', tags: 'Tags', verification: 'Email verification', imports: 'Import history',
+  campaigns: 'Campaigns', experiments: 'Experiments', optimization: 'Optimization', automations: 'Automations',
+  analytics: 'Analytics', deliverability: 'Deliverability center', alerts: 'Health alerts', reputation: 'Sender reputation', suppressions: 'Suppression list',
+  contributors: 'Contributors', settings: 'Workspace settings',
+};
+const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[] = [
+  { id: 'overview', label: 'Overview', icon: 'grid', tabs: [{ id: 'overview', label: 'Overview' }] },
+  { id: 'getting-started', label: 'Getting started', icon: 'shield', tabs: [{ id: 'onboarding', label: 'Setup guide' }, { id: 'sending', label: 'Sending infrastructure' }] },
+  { id: 'audience', label: 'Audience', icon: 'users', tabs: [{ id: 'contacts', label: 'Contacts' }, { id: 'segments', label: 'Segments' }, { id: 'advanced-audiences', label: 'Intelligence' }, { id: 'tags', label: 'Tags' }, { id: 'verification', label: 'Email verification' }, { id: 'imports', label: 'Import history' }] },
+  { id: 'campaigns', label: 'Campaigns', icon: 'upload', tabs: [{ id: 'campaigns', label: 'All campaigns' }, { id: 'experiments', label: 'Experiments / A/B' }, { id: 'optimization', label: 'Optimization' }] },
+  { id: 'automations', label: 'Automations', icon: 'workflow', tabs: [{ id: 'automations', label: 'Automations' }] },
+  { id: 'analytics', label: 'Analytics', icon: 'chart', tabs: [{ id: 'analytics', label: 'Overview' }, { id: 'deliverability', label: 'Deliverability center' }, { id: 'alerts', label: 'Health alerts' }] },
+  { id: 'reputation', label: 'Sender reputation', icon: 'layers', tabs: [{ id: 'reputation', label: 'Reputation overview' }, { id: 'suppressions', label: 'Suppression list' }] },
 ];
+const sectionFor = (page: string) => sections.find(section => section.tabs.some(tab => tab.id === page));
+// Every page id is deep-linkable; '#audience' is a friendly alias for its default tab.
+const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings']);
+const routeAliases: Record<string, string> = { audience: 'contacts' };
 
 export default function CampaignDashboard() {
   const [user, setUser] = useState<User | null>(null);
@@ -149,8 +152,7 @@ export default function CampaignDashboard() {
 
   useEffect(() => {
     const params=new URLSearchParams(window.location.search);if(params.has('postmaster_workspace'))setPostmasterWorkspace(params.get('postmaster_workspace')||'');if(params.has('google_result')){setGoogleReturn({result:params.get('google_result')||'',workspace:params.get('google_workspace')||''});window.history.replaceState(null,'',window.location.pathname+window.location.hash);}
-    const valid = ['onboarding','sending','overview','contacts','segments','tags','imports','suppressions','contributors','settings','campaigns','automations','verification','analytics','deliverability','reputation','alerts'];
-    const sync = () => { const route = window.location.hash.slice(1); if (valid.includes(route)) setPage(route); };
+    const sync = () => { const hash = window.location.hash.slice(1), route = routeAliases[hash] || hash; if (routes.has(route)) setPage(route); };
     sync(); window.addEventListener('hashchange', sync); return () => window.removeEventListener('hashchange',sync);
   }, []);
   useEffect(() => { if (page !== 'overview' || window.location.hash) window.history.replaceState(null,'',`#${page}`); }, [page]);
@@ -398,10 +400,9 @@ export default function CampaignDashboard() {
     });
   }
 
-  const title = navItems.find(item => item.id === page)?.label || ({
-    contributors: 'Contributors', settings: 'Workspace settings', campaigns: 'Campaigns',
-    verification: 'Email verification', analytics: 'Analytics', deliverability: 'Deliverability center', reputation: 'Sender reputation', alerts: 'Health alerts',
-  }[page] || 'Overview');
+  const title = pageTitles[page] || 'Overview';
+  const section = sectionFor(page);
+  const sectionTabs = section && section.tabs.length > 1 ? section : null;
 
   if (!loaded) return <div className="auth-loading"><BrandIcon/><p>Loading Campaign Genz…</p></div>;
   if (!user) return <AuthPortal onAuthenticated={async account => { setUser(account); await refreshWorkspaces(); }}/>;
@@ -431,7 +432,7 @@ export default function CampaignDashboard() {
       </div>
       <nav className="side-nav" aria-label="Main navigation">
         {!collapsed && <span className="side-label nav-label">MENU</span>}
-        {navItems.map(item => <button key={item.id} title={collapsed ? item.label : undefined} aria-current={page === item.id ? 'page' : undefined} className={`nav-link ${page === item.id ? 'active' : ''}`} onClick={() => changePage(item.id)}><Icon name={item.icon} />{!collapsed && <span>{item.label}</span>}{item.id === 'contacts' && !collapsed && summary?.contacts ? <span className="nav-count">{summary.contacts.toLocaleString()}</span> : null}</button>)}
+        {sections.map(item => { const current = section?.id === item.id; return <button key={item.id} title={collapsed ? item.label : undefined} aria-current={current ? 'page' : undefined} className={`nav-link ${current ? 'active' : ''}`} onClick={() => { if (current) setMobileNav(false); else changePage(item.tabs[0].id); }}><Icon name={item.icon} />{!collapsed && <span>{item.label}</span>}{item.id === 'audience' && !collapsed && summary?.contacts ? <span className="nav-count">{summary.contacts.toLocaleString()}</span> : null}</button>; })}
       </nav>
       <div className="sidebar-bottom">
         <button className={`nav-link ${page === 'contributors' ? 'active' : ''}`} onClick={() => changePage('contributors')} title={collapsed ? 'Contributors' : undefined}><Icon name="users" />{!collapsed && <span>Contributors</span>}</button>
@@ -443,11 +444,12 @@ export default function CampaignDashboard() {
 
     <div className="main-column" inert={mobileNav}>
       <header className="topbar">
-        <div className="topbar-left"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => {setCollapsed(false);setMobileNav(true);}}><Icon name="menu" /></button><div className="breadcrumbs"><span>{workspace.workspace.name}</span><Icon name="chevron" /><strong>{title}</strong></div></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => {setCollapsed(false);setMobileNav(true);}}><Icon name="menu" /></button><div className="breadcrumbs"><span>{workspace.workspace.name}</span><Icon name="chevron" />{sectionTabs && sectionTabs.label !== title && <span className="crumb-section"><span>{sectionTabs.label}</span><Icon name="chevron" /></span>}<strong>{title}</strong></div></div>
         <div className="topbar-actions"><button className="search-trigger" onClick={() => { changePage('contacts'); window.setTimeout(() => document.getElementById('contact-search')?.focus(), 0); }}><Icon name="search" /><span>Search contacts</span><kbd>⌘ K</kbd></button><button className="icon-button" title="Deliverability alerts" aria-label="View health alerts" onClick={()=>changePage('alerts')}><Icon name="dots" /></button><button className="icon-button theme-toggle" title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button><div className="account-menu-wrap"><button className="top-avatar account-trigger" aria-label="Open account menu" aria-expanded={accountMenu} onClick={() => setAccountMenu(value => !value)}>{(user.displayName || user.email).slice(0, 1).toUpperCase()}</button>{accountMenu && <div className="account-menu"><strong>{user.displayName || user.email}</strong><small>{user.email}</small><button onClick={() => { setAccountMenu(false); logout(); }}>Sign out</button></div>}</div></div>
       </header>
       {(error || notice) && <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label="Dismiss message" onClick={() => { setError(''); setNotice(''); }}><Icon name="close" /></button></div>}
       <main className="page-content">
+        {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
         <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage sending identities, provider connections, and delivery health.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
           {page === 'contacts' && canEdit && <button className="button button-primary" onClick={() => { setEditing(null); setModal('contact'); }}><Icon name="plus" />Add contact</button>}
         </div>

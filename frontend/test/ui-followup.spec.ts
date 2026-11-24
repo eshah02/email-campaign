@@ -40,6 +40,9 @@ const shots=process.env.UI_SHOTS_DIR;
 const shot=async(page:Page,name:string)=>{if(!shots)return;await page.evaluate(()=>Promise.all(document.getAnimations().map(x=>x.finished.catch(()=>undefined))));await page.screenshot({path:`${shots}/${name}.png`});};
 const noOverflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1);
 const nav=(page:Page,label:string)=>page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:label,exact:true}).click();
+const SECTION_OF:Record<string,[string,string]>={'Audience intelligence':['Audience','Intelligence'],'Audience segments':['Audience','Segments'],'Email verification':['Audience','Email verification'],'Import history':['Audience','Import history'],Tags:['Audience','Tags'],Contacts:['Audience','Contacts'],Experiments:['Campaigns','Experiments / A/B'],Optimization:['Campaigns','Optimization'],'Sending infrastructure':['Getting started','Sending infrastructure'],'Deliverability center':['Analytics','Deliverability center'],'Health alerts':['Analytics','Health alerts'],'Suppression list':['Sender reputation','Suppression list']};
+// Sidebar sections; pages that moved into a section are opened through its horizontal tabs.
+async function openPage(page:Page,name:string){const [section,tab]=SECTION_OF[name]||[name,''];if((page.viewportSize()?.width??1440)<=800)await page.getByRole('button',{name:'Open navigation'}).click();await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:new RegExp('^'+section)}).click();if(tab)await page.getByRole('navigation',{name:section+' sections'}).getByRole('button',{name:tab,exact:true}).click();}
 async function inViewport(page:Page,l:Locator){const b=(await l.boundingBox())!,v=page.viewportSize()!;expect(b.x).toBeGreaterThanOrEqual(0);expect(b.y).toBeGreaterThanOrEqual(0);expect(b.x+b.width).toBeLessThanOrEqual(v.width+1);expect(b.y+b.height).toBeLessThanOrEqual(v.height+1);return b;}
 async function openCampaigns(page:Page,theme='light',width=1280){await page.setViewportSize({width,height:900});const log=await fixture(page,{theme});await page.goto('/#campaigns');await expect(page.locator('.campaign-name').filter({hasText:'Bravo launch'})).toBeVisible();return log;}
 const names=async(page:Page)=>[...new Set(await page.locator('.campaign-list .campaign-name strong').allInnerTexts())];
@@ -50,7 +53,7 @@ test('Campaigns sort: mouse selection keeps API values and sorts results; ARIA r
  await expect(sort).toHaveText('Recently updated');await expect(sort).toHaveAttribute('aria-expanded','false');await expect(sort).toHaveAttribute('aria-haspopup','listbox');
  await sort.click();const list=page.getByRole('listbox',{name:'Sort campaigns'});await expect(list).toBeVisible();await expect(sort).toHaveAttribute('aria-expanded','true');expect(await sort.getAttribute('aria-controls')).toBe(await list.getAttribute('id'));
  await expect(list.getByRole('option')).toHaveText(['Recently updated','Newest first','Name A–Z','Scheduled time']);await expect(list.getByRole('option',{name:'Recently updated'})).toHaveAttribute('aria-selected','true');
- const tb=(await sort.boundingBox())!,lb=await inViewport(page,list);expect(lb.width).toBeGreaterThanOrEqual(tb.width-1);expect(lb.y).toBeGreaterThan(tb.y);
+ const tb=(await sort.boundingBox())!,lb=await inViewport(page,list);expect(lb.width).toBeGreaterThanOrEqual(tb.width-1);expect(lb.y>=tb.y+tb.height-1||lb.y+lb.height<=tb.y+1).toBe(true); // opens below, or flips above when space is short
  await list.getByRole('option',{name:'Name A–Z'}).click();await expect(list).toHaveCount(0);await expect(sort).toHaveText('Name A–Z');await expect(sort).toBeFocused();
  await expect.poll(()=>log.campaignSorts.at(-1)).toBe('name:asc');await expect.poll(()=>names(page)).toEqual(['Alpha digest','Bravo launch','Charlie promo']);
 });
@@ -77,7 +80,7 @@ for(const theme of ['light','dark'])for(const width of [375,768,1280,1440])test(
 });
 
 // ---------- Themed select: Audience intelligence ----------
-async function openAudience(page:Page,theme='light',width=1280){await page.setViewportSize({width,height:900});const log=await fixture(page,{theme});await page.goto('/#campaigns');if(width<=800)await page.getByRole('button',{name:'Open navigation'}).click();await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Audience intelligence',exact:true}).click();await expect(page.getByRole('combobox',{name:'Rule field'}).first()).toBeVisible();return log;}
+async function openAudience(page:Page,theme='light',width=1280){await page.setViewportSize({width,height:900});const log=await fixture(page,{theme});await page.goto('/#campaigns');await openPage(page,'Audience intelligence');await expect(page.getByRole('combobox',{name:'Rule field'}).first()).toBeVisible();return log;}
 async function choose(page:Page,combo:Locator,option:string){await combo.click();await page.getByRole('listbox').getByRole('option',{name:option,exact:true}).click();await expect(page.getByRole('listbox')).toHaveCount(0);}
 
 test('Audience rules: field/operator/value/logic selections produce the exact preview filter',async({page})=>{

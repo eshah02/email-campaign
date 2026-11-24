@@ -28,7 +28,7 @@ test('desktop audience workflows, theme persistence and dialog keyboard access',
   await expect(page.locator('html')).toHaveAttribute('data-theme','light');
   await expect(page.locator('.stat-card > strong').first()).not.toHaveText('—');
   await page.screenshot({path:'test-results/evidence/overview-light.png',fullPage:true});
-  await page.getByRole('navigation').getByRole('button',{name:/^Contacts/}).click();
+  await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:/^Audience/}).click();
   await expect(page.getByRole('heading',{name:'Contacts',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Add contact',exact:true}).first().click();
   const dialog=page.getByRole('dialog');await expect(dialog).toBeVisible();
@@ -42,7 +42,7 @@ test('desktop audience workflows, theme persistence and dialog keyboard access',
   await page.keyboard.press('Shift+Tab');
   expect(await page.evaluate(()=>document.activeElement?.closest('[role="dialog"]')!==null)).toBeTruthy();
   await page.keyboard.press('Escape');await expect(dialog).toBeHidden();
-  await page.getByRole('button',{name:'Audience segments',exact:true}).click();
+  await page.getByRole('navigation',{name:'Audience sections'}).getByRole('button',{name:'Segments',exact:true}).click();
   await page.getByRole('button',{name:'Create segment',exact:true}).click();
   const segmentName=`Browser QA ${Date.now()}`;
   await page.getByLabel('Segment name').fill(segmentName);
@@ -71,7 +71,7 @@ test('mobile drawer, theme and tables fit a 390px viewport',async({page})=>{
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog',{name:'Workspace navigation'})).toBeHidden();
   await page.getByRole('button',{name:'Open navigation'}).click();
-  await page.getByRole('navigation').getByRole('button',{name:/^Contacts/}).click();
+  await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:/^Audience/}).click();
   await expect(page.getByRole('heading',{name:'Contacts',exact:true})).toBeVisible();
   const overflow=await page.evaluate(()=>({width:window.innerWidth,scroll:document.documentElement.scrollWidth,elements:Array.from(document.querySelectorAll('*')).map(el=>({tag:el.tagName,cls:el.className,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right})).filter(r=>r.right>window.innerWidth+1 && r.left>=0).slice(0,12)}));
   expect(overflow.scroll,JSON.stringify(overflow)).toBeLessThanOrEqual(overflow.width);

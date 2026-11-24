@@ -577,3 +577,22 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .brand-word-campaign { color: var(--brand-campaign); }
 .brand-word-genz { color: var(--brand-genz-to); background: linear-gradient(90deg, var(--brand-genz-from), var(--brand-genz-to)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-right: .04em; }
 @media (forced-colors: active) { .brand-word-genz { background: none; -webkit-text-fill-color: currentColor; color: CanvasText; } .brand-word-campaign { color: CanvasText; } }
+/* Section tabs: horizontal navigation between the pages of one sidebar section. Existing theme tokens only. */
+.section-tabs { min-width: 0; max-width: 100%; margin: -10px 0 24px; border-bottom: 1px solid var(--border); }
+.section-tabs-track { display: flex; gap: 4px; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; -webkit-overflow-scrolling: touch; }
+.section-tab { position: relative; flex: 0 0 auto; min-height: 42px; padding: 10px 14px; border: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: color .15s ease, background-color .15s ease; }
+.section-tab::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: transparent; transition: background-color .15s ease; }
+.section-tab:hover { color: var(--text); background: var(--surface-hover); }
+.section-tab.active { color: var(--accent-text); }
+.section-tab.active::after { background: var(--accent); }
+.section-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (pointer: coarse) { .section-tab { min-height: 44px; } .section-tabs-track { scrollbar-width: none; } .section-tabs-track::-webkit-scrollbar { display: none; } }
+@media (max-width: 800px) { .section-tabs { margin: -6px 0 20px; } .section-tab { padding-inline: 12px; } }
+@media (prefers-reduced-motion: reduce) { .section-tab, .section-tab::after { transition: none; } }
+/* Breadcrumbs carry the section name; keep the top bar within the viewport on narrow screens. */
+.topbar-left { min-width: 0; }
+.topbar-actions { flex-shrink: 0; }
+.breadcrumbs { min-width: 0; }
+.breadcrumbs strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumb-section { display: flex; align-items: center; gap: inherit; white-space: nowrap; }
+@media (max-width: 800px) { .crumb-section { display: none; } }
