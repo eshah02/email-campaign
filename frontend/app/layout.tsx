@@ -9,5 +9,7 @@ import '@xyflow/react/dist/style.css';
 import './automation.css';
 import './experiments.css';
 import './auth.css';
-export const metadata={title:'Campaign Genz | Audience workspace',applicationName:'Campaign Genz',description:'Manage contacts, tags, segments, and consent across your workspace.'};
+import type { Metadata } from 'next';
+import { BRAND } from '../components/brand';
+export const metadata:Metadata={title:BRAND.title,applicationName:BRAND.name,icons:{icon:[{url:BRAND.icons.favicon,sizes:'48x48'},{url:BRAND.icons.app192,type:'image/png',sizes:'192x192'}],apple:[{url:BRAND.icons.apple,sizes:'180x180'}]},description:BRAND.description,openGraph:{type:'website',siteName:BRAND.name,title:BRAND.title,description:BRAND.description},twitter:{card:'summary',title:BRAND.title,description:BRAND.description},appleWebApp:{title:BRAND.name}};
 export default function Layout({children}:{children:React.ReactNode}){return <html lang="en" suppressHydrationWarning><body>{children}</body></html>}

@@ -30,7 +30,7 @@ export async function oauthCallback(request: Request, provider: 'google' | 'post
   headers.set('Content-Type', 'text/html; charset=utf-8');
   const section = provider === 'google' ? 'onboarding' : 'reputation';
   return new Response(
-    `<!doctype html><title>Connection unavailable</title><p>Authorization could not be completed. Return to Campaign Genz and try again when the service is available.</p><a href="/#${section}">Return to Campaign Genz</a>`,
+    `<!doctype html><title>Connection unavailable</title><p>Authorization could not be completed. Return to EmailGenZ and try again when the service is available.</p><a href="/#${section}">Return to EmailGenZ</a>`,
     { status: 503, headers },
   );
 }

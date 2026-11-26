@@ -3,7 +3,7 @@ import { KeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffec
 import { createPortal } from 'react-dom';
 
 // Themed, accessible replacement for a native <select> whose OPEN menu must match
-// Campaign Genz (native option popups are drawn by the browser/OS and cannot be themed).
+// EmailGenZ (native option popups are drawn by the browser/OS and cannot be themed).
 // WAI-ARIA APG "select-only combobox": a focusable trigger with role="combobox"
 // controls a role="listbox"; focus stays on the trigger and the active option is
 // exposed through aria-activedescendant. The panel is portalled to <body> with fixed

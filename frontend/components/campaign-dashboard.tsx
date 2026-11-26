@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 import { AuthPortal } from './auth/auth-portal';
 import { AccountSecurity } from './auth/account-security';
 import { Dialog } from './ui/dialog';
-import { BrandIcon, BrandWordmark } from './brand';
+import { BRAND, BrandLogo } from './brand';
 import { Icon, Badge, EmptyState } from './ui/primitives';
 import { SectionTabs, type SectionTab } from './ui/section-tabs';
 import { VerificationDashboard, VerificationEvidence } from './verification/verification-dashboard';
@@ -404,11 +404,11 @@ export default function CampaignDashboard() {
   const section = sectionFor(page);
   const sectionTabs = section && section.tabs.length > 1 ? section : null;
 
-  if (!loaded) return <div className="auth-loading"><BrandIcon/><p>Loading Campaign Genz…</p></div>;
+  if (!loaded) return <div className="auth-loading"><BrandLogo variant="icon" size="xl" label=""/><p>Loading {BRAND.name}…</p></div>;
   if (!user) return <AuthPortal onAuthenticated={async account => { setUser(account); await refreshWorkspaces(); }}/>;
 
   if (!workspace) return <main className="auth-screen">
-    <div className="auth-brand"><BrandIcon/><BrandWordmark/></div>
+    <div className="auth-brand"><BrandLogo variant="full" size="lg"/></div>
     <section className="auth-card">
       <a href="/account/security">Account security</a>
       <p className="eyebrow">ONE TEAM, ONE AUDIENCE</p><h1>Create a workspace</h1>
@@ -423,7 +423,7 @@ export default function CampaignDashboard() {
   return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
     {mobileNav && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside ref={sidebarRef} role={mobileNav ? 'dialog' : undefined} aria-modal={mobileNav || undefined} aria-label="Workspace navigation" className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
-      <div className="brand-row"><BrandIcon label={collapsed ? 'Campaign Genz' : undefined}/>{!collapsed && <BrandWordmark className="brand-name"/>}<button className="icon-button mobile-close" aria-label="Close navigation" onClick={() => setMobileNav(false)}><Icon name="close" /></button></div>
+      <div className="brand-row"><BrandLogo variant={collapsed ? 'icon' : 'horizontal'} size={collapsed ? 'sm' : 'md'}/><button className="icon-button mobile-close" aria-label="Close navigation" onClick={() => setMobileNav(false)}><Icon name="close" /></button></div>
       <div className="sidebar-workspace">
         {!collapsed && <span className="side-label">WORKSPACE</span>}
         <select aria-label="Select workspace" value={active} onChange={event => {if(!unsavedCampaign||window.confirm("This editor has unsaved changes. Switch workspace and discard those changes?"))setActive(event.target.value);}}>
@@ -525,7 +525,7 @@ export default function CampaignDashboard() {
 
         {['analytics','deliverability','reputation','alerts'].includes(page)&&<AnalyticsDashboard key={active+':'+page} workspaceId={active} role={workspace.role} view={page as 'analytics'|'deliverability'|'reputation'|'alerts'} onNavigate={changePage} onCampaign={id=>{setOnboardingCampaign({workspace:active,id});changePage('campaigns');}}/>}
       </main>
-      <footer className="app-footer"><span>Campaign Genz <i>·</i> Audience workspace</span><span>External sending requires explicit configuration.</span></footer>
+      <footer className="app-footer"><span>{BRAND.name} <i>·</i> Audience workspace</span><span>External sending requires explicit configuration.</span></footer>
     </div>
 
     {modal && <Dialog onClose={() => { if (!formBusy) { setModal(''); setEditing(null); } }}>
