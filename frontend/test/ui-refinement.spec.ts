@@ -34,7 +34,7 @@ export async function fixture(page:Page,{theme='light',onboarding=()=>status() a
    '/api/workspaces/qa/campaigns':{items:[],total:0,counts:{}},'/api/workspaces/qa/campaigns/senders':{items:[]},'/api/workspaces/qa/campaigns/settings':{campaignSeparationOfDuties:false,personalizationTokens:[]},
    '/api/workspaces/qa/sending/settings':{configured:true,smtpEnabled:true,perDay:500,perMinute:20,publicOrigin:'https://campaignos.example.test'},
    '/api/workspaces/qa/sending/domains':{items:[{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
-   '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
+   '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/sender-grants':{enforced:false,items:[]},'/api/workspaces/qa/sending/sender-grants/diagnostics':{enforced:false,checkedJobs:0,wouldBlock:0,items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
    '/api/workspaces/qa/analytics/overview':{metrics:[],counts:{},states:{},trend:[],providers:[],campaigns:[],pendingChanges:0},'/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
    '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
   };

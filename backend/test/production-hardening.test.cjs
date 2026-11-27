@@ -23,13 +23,14 @@ test('production invitation response never exposes code; off delivery and denied
   try{
     process.env.NODE_ENV='production';process.env.APP_ORIGIN='https://app.example.test';
     const req={headers:{origin:process.env.APP_ORIGIN}};setAuthenticated(req,{sub:'actor',sid:'session',purpose:'session'});
-    let role='OWNER',created=0,mode='resend';const limits=[],queued=[];
-    const tx={invitation:{create:async({data})=>{created++;assert.match(data.tokenHash,/^[a-f0-9]{64}$/);return{id:'invitation',email:data.email,role:data.role,expiresAt:data.expiresAt};}}};
+    let role='OWNER',created=0,mode='resend';const limits=[],queued=[],audits=[];
+    const tx={invitation:{create:async({data})=>{created++;assert.match(data.tokenHash,/^[a-f0-9]{64}$/);return{id:'invitation',email:data.email,role:data.role,expiresAt:data.expiresAt};}},auditEvent:{create:async({data})=>{audits.push(data);return data;}}};
     const db={membership:{findUnique:async()=>({userId:'actor',role,status:'ACTIVE'})},user:{findUnique:async()=>null},$transaction:async f=>f(tx)};
     const mail={mode:()=>mode,enqueueInvitation:async(...args)=>{assert.match(args[4],/^[a-f0-9]{64}$/);queued.push(args);}};
     const auth={limit:async(...args)=>limits.push(args)};
     const controller=new SaaSController(db,{}, {},mail,auth);
     const result=await controller.invite(req,'workspace',{email:'recipient@example.test',role:'EDITOR'});
+    assert.equal(audits.at(-1).action,'workspace.invitation.created');assert.doesNotMatch(JSON.stringify(audits),/@/);
     assert.equal(result.delivery,'queued');assert.equal('developmentInviteToken' in result,false);assert.equal(created,1);assert.equal(queued.length,1);assert.equal(limits.length,2);
     assert.ok(!JSON.stringify(result).includes(queued[0][4]));
     mode='off';await assert.rejects(controller.invite(req,'workspace',{email:'recipient@example.test',role:'EDITOR'}),e=>e.getStatus()===503);assert.equal(created,1);

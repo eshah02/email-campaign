@@ -139,6 +139,7 @@ export class SaaSController {
     const expiresAt=new Date(Date.now()+7*24*60*60*1000);
     const invitation=await this.db.$transaction(async tx=>{
       const result=await tx.invitation.create({data:{workspaceId:id,email,role,tokenHash:tokenHash(rawToken),expiresAt},select:{id:true,email:true,role:true,expiresAt:true}});
+      await tx.auditEvent.create({data:{workspaceId:id,actorUserId:actor.userId,action:'workspace.invitation.created',metadata:{invitationId:result.id,role}}});
       if(!development)await this.mail.enqueueInvitation(tx,actor.userId,result.id,email,rawToken,expiresAt);
       return result;
     });
@@ -157,7 +158,9 @@ export class SaaSController {
     await this.db.$transaction(async tx=>{
       const updated=await tx.invitation.updateMany({where:{id:invite.id,acceptedAt:null,expiresAt:{gt:new Date()}},data:{acceptedAt:new Date()}});
       if(updated.count!==1) fail(409,'Invitation already used');
-      await tx.membership.create({data:{workspaceId:invite.workspaceId,userId:sub,role:invite.role}});
+      // An existing (for example suspended) membership is never replaced or reactivated by an invitation.
+      await tx.membership.create({data:{workspaceId:invite.workspaceId,userId:sub,role:invite.role}}).catch((e:any)=>{if(e?.code==='P2002')fail(409,'You already belong to this workspace.');throw e;});
+      await tx.auditEvent.create({data:{workspaceId:invite.workspaceId,actorUserId:sub,action:'workspace.invitation.accepted',metadata:{invitationId:invite.id,role:invite.role}}});
     });
     return {ok:true,workspaceId:invite.workspaceId};
   }

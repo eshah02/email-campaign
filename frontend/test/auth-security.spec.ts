@@ -30,6 +30,8 @@ async function invitationFixture(page:import('@playwright/test').Page,response:(
       '/api/workspaces':[{role:'OWNER',workspace:{id:'qa',name:'QA workspace',slug:'qa'}}],
       '/api/workspaces/qa/summary':{members:1,contacts:0,subscribed:0,unsubscribed:0,segments:0,recentImports:0,recentContacts:[],recentImportJobs:[]},
       '/api/workspaces/qa/members':[{id:'qa-member',role:'OWNER',status:'ACTIVE',user:{id:'qa-owner',email:'owner@example.test',displayName:'QA owner'}}],
+      // Phase 3B member administration (Owner/Admin Contributors view).
+      '/api/workspaces/qa/member-admin':{actorRole:'OWNER',assignableRoles:['OWNER','ADMIN','CAMPAIGN_MANAGER','EDITOR','ANALYST'],members:[{id:'qa-member',userId:'qa-owner',email:'owner@example.test',displayName:'QA owner',role:'OWNER',status:'ACTIVE',joinedAt:'2026-11-01T10:00:00Z',self:true,manageable:false,activeSenderGrants:0,personalSenders:0,googleConnections:0}],invitations:[]},
     };
     if(!(url.pathname in replies))throw Error('Unexpected API route');return route.fulfill({json:replies[url.pathname]});
   });

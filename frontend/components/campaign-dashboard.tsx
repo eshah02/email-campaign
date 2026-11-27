@@ -20,6 +20,7 @@ const OptimizationCenter=dynamic(()=>import('./experiments/optimization-center')
 const AutomationDashboard=dynamic(()=>import('./automation/automation-dashboard').then(m=>m.AutomationDashboard),{ssr:false,loading:()=> <div className="panel automation-skeleton" role="status">Loading your journey studio…</div>});
 import { AnalyticsDashboard } from './analytics/analytics-dashboard';
 import { SendingDashboard } from './sending/sending-dashboard';
+import { MemberAdmin } from './members/member-admin';
 
 type User = { id: string; email: string; displayName: string | null };
 type Membership = { role: string; workspace: { id: string; name: string; slug: string } };
@@ -120,6 +121,7 @@ export default function CampaignDashboard() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('EDITOR');
   const [inviteToken, setInviteToken] = useState('');
+  const [membersVersion, setMembersVersion] = useState(0);
   const [acceptToken, setAcceptToken] = useState('');
   const [tagName, setTagName] = useState('');
   const [tagColor, setTagColor] = useState('#3B82F6');
@@ -268,7 +270,7 @@ export default function CampaignDashboard() {
     event.preventDefault();
     await runAction(async () => {
       const result = await api<{ developmentInviteToken?: string; delivery?: 'queued' }>(`/workspaces/${active}/invitations`, { method: 'POST', body: JSON.stringify({ email: inviteEmail, role: inviteRole }) });
-      setInviteToken(result.developmentInviteToken || ''); setNotice(result.delivery === 'queued' ? 'Invitation email queued for the recipient. They can sign in and paste the emailed code in Workspaces.' : 'Development invitation token created. Share it privately.');
+      setInviteToken(result.developmentInviteToken || ''); setMembersVersion(v => v + 1); setNotice(result.delivery === 'queued' ? 'Invitation email queued for the recipient. They can sign in and paste the emailed code in Workspaces.' : 'Development invitation token created. Share it privately.');
     });
   }
 
@@ -516,7 +518,7 @@ export default function CampaignDashboard() {
           {suppressions.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Email</th><th>Reason</th><th>Source</th><th>Added</th></tr></thead><tbody>{suppressions.map(item => <tr key={item.id}><td>{item.email || item.normalizedEmail}</td><td><Badge status={item.reason}>{item.reason.replace('_', ' ')}</Badge></td><td>{item.source}</td><td>{new Date(item.createdAt).toLocaleDateString()}</td></tr>)}</tbody></table></div> : <EmptyState title="No suppressed addresses" detail="Addresses that unsubscribe, bounce, or are manually suppressed will be listed here." />}<div className="pagination"><span>{suppressionTotal} suppressed addresses</span><div><button className="button button-quiet" disabled={suppressionPage<=1} onClick={()=>setSuppressionPage(n=>n-1)}>Previous</button><span>Page {suppressionPage}</span><button className="button button-quiet" disabled={suppressionPage*50>=suppressionTotal} onClick={()=>setSuppressionPage(n=>n+1)}>Next</button></div></div></section>}
 
         {page === 'contributors' && <section className="panel"><div className="panel-heading"><div><h2>Workspace contributors</h2><p>Manage access to {workspace.workspace.name}.</p></div></div>
-          <div className="table-wrap"><table className="data-table"><thead><tr><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.user.email}</td><td><Badge status={member.role}>{member.role.replace('_', ' ')}</Badge></td><td>{member.status}</td></tr>)}</tbody></table></div>
+          {(() => { const list = <div className="table-wrap"><table className="data-table"><thead><tr><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.user.email}</td><td><Badge status={member.role}>{member.role.replace('_', ' ')}</Badge></td><td>{member.status}</td></tr>)}</tbody></table></div>; return ['OWNER', 'ADMIN'].includes(workspace.role) ? <MemberAdmin workspaceId={workspace.workspace.id} version={membersVersion} fallback={list} /> : list; })()}
           {['OWNER', 'ADMIN'].includes(workspace.role) && <form className="invite-form" onSubmit={inviteContributor}><h3>Invite a contributor</h3><div className="invite-fields"><input type="email" required placeholder="name@company.com" value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} /><select value={inviteRole} onChange={event => setInviteRole(event.target.value)}>{(workspace.role === 'OWNER' ? ['ADMIN', 'CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST'] : ['CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST']).map(role => <option key={role}>{role}</option>)}</select><button className="button button-primary" disabled={formBusy}>Create invitation</button></div>{inviteToken && <textarea readOnly value={inviteToken} aria-label="Development invitation token" />}</form>}
         </section>}
 

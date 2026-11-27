@@ -49,7 +49,7 @@ export class CampaignController {
     @Req()
     r: Request, 
     @Param('workspaceId')
-    w: string) { await this.access(r, w); return { items: (await this.db.senderAddress.findMany({ where: { workspaceId: w }, include: { sendingDomain: true,relay:{select:{id:true,label:true,mode:true,googleConnection:{select:{email:true,status:true,perDay:true,perMinute:true}}}} }, orderBy: { email: 'asc' } })).map(({confirmationHash,...safe})=>safe), configurationAvailable: true, message: 'Manage verified domains, mailbox confirmation, and relay associations in Sending infrastructure.' }; }
+    w: string) { await this.access(r, w); return { items: (await this.db.senderAddress.findMany({ where: { workspaceId: w }, include: { sendingDomain: true,relay:{select:{id:true,label:true,mode:true,googleConnection:{select:{email:true,status:true,perDay:true,perMinute:true}}}} }, orderBy: { email: 'asc' } })).map(({confirmationHash,classificationNote,confirmationUserId,...safe})=>safe), configurationAvailable: true, message: 'Manage verified domains, mailbox confirmation, and relay associations in Sending infrastructure.' }; }
     @Get('campaigns/:id')
     async get(
     @Req()
