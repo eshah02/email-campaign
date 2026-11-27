@@ -565,17 +565,17 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .cos-select-option[aria-disabled='true'] { color: var(--text-muted); cursor: not-allowed; opacity: .6; }
 .cos-select-check { flex: 0 0 auto; width: 15px; height: 15px; color: var(--accent-text); }
 @media (pointer: coarse) { .cos-select { min-height: 42px; } .cos-select-option { min-height: 44px; } }
-/* EmailGenZ brand: official EGz artwork. Light/dark files are swapped by theme; size via BrandLogo `size`. */
+/* EmailGenZ brand: approved envelope logo. Light/dark files are swapped by theme; size via BrandLogo `size`. */
 .brand-logo { display: inline-flex; flex: 0 0 auto; align-items: center; min-width: 0; max-width: 100%; line-height: 0; }
 .brand-art { display: block; max-width: 100%; height: auto; object-fit: contain; object-position: left center; user-select: none; -webkit-user-drag: none; }
 .brand-art-on-light { display: none; }
 :root[data-theme='light'] .brand-art-on-light { display: block; }
 :root[data-theme='light'] .brand-art-on-dark { display: none; }
-.brand-logo-full.brand-size-md .brand-art { width: 168px; }
-.brand-logo-full.brand-size-lg .brand-art { width: 208px; }
-.brand-logo-horizontal .brand-art { width: auto; height: 34px; }
+.brand-logo-full.brand-size-md .brand-art { width: 140px; }
+.brand-logo-full.brand-size-lg .brand-art { width: 160px; }
+.brand-logo-horizontal .brand-art { width: auto; height: 30px; }
 .brand-logo-icon.brand-size-sm .brand-art { width: 42px; }
-.brand-logo-icon.brand-size-xl .brand-art { width: 136px; }
+.brand-logo-icon.brand-size-xl .brand-art { width: 96px; }
 /* Section tabs: horizontal navigation between the pages of one sidebar section. Existing theme tokens only. */
 .section-tabs { min-width: 0; max-width: 100%; margin: -10px 0 24px; border-bottom: 1px solid var(--border); }
 .section-tabs-track { display: flex; gap: 4px; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; -webkit-overflow-scrolling: touch; }

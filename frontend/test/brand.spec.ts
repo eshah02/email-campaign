@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 
-// EmailGenZ brand: official EGz artwork on auth screens, the workspace shell (sidebar
+// EmailGenZ brand: approved envelope logo on auth screens, the workspace shell (sidebar
 // expanded/collapsed/mobile), loading state, favicon, app icons, metadata and manifest.
 // Mocked APIs only; nothing leaves the browser.
 const OLD=/campaign\s?os|campaign\s?gen\s?z|\bCGz\b/i;
@@ -8,7 +8,7 @@ const TITLE='EmailGenZ — Email Marketing & Campaign Automation';
 const DESCRIPTION='Create, manage, automate and track email campaigns with EmailGenZ, a modern email marketing platform designed for businesses.';
 type Theme='light'|'dark';
 type Variant='full'|'horizontal'|'icon';
-const ART:Record<Variant,{file:string;width:number;height:number}>={full:{file:'emailgenz-logo',width:480,height:319},horizontal:{file:'emailgenz-horizontal',width:637,height:128},icon:{file:'emailgenz-icon',width:320,height:166}};
+const ART:Record<Variant,{file:string;width:number;height:number}>={full:{file:'emailgenz-logo',width:480,height:326},horizontal:{file:'emailgenz-horizontal',width:656,height:128},icon:{file:'emailgenz-icon',width:320,height:177}};
 async function fixture(page:Page,{theme,signedIn}:{theme:Theme;signedIn:boolean}){
  const writes:string[]=[];
  await page.addInitScript(t=>localStorage.setItem('campaignos-theme',t),theme);
@@ -59,14 +59,14 @@ async function expectNoOldBrand(page:Page){
 }
 const pngSize=(b:Buffer)=>[b.readUInt32BE(16),b.readUInt32BE(20)];
 
-for(const theme of ['light','dark'] as const)for(const width of [390,1280]){
+for(const theme of ['light','dark'] as const)for(const width of [375,390,768,1280,1440]){
  test(`auth screens ${theme} ${width}px: EmailGenZ logo, copy and title`,async({page})=>{
   await page.setViewportSize({width,height:900});const writes=await fixture(page,{theme,signedIn:false});
   for(const path of ['/auth/login','/auth/signup','/auth/forgot-password','/auth/reset-password']){
    await page.goto(path);await expect(page.locator('.auth-card')).toBeVisible();
    await expect.poll(()=>page.evaluate(()=>document.documentElement.dataset.theme)).toBe(theme);
-   await expectLogo(page,'.auth-brand',theme,'full',{width:208});await expect(page.locator('.auth-brand')).toHaveAccessibleName('EmailGenZ');
-   {const logo=(await page.locator('.auth-brand .brand-art:visible').boundingBox())!,card=(await page.locator('.auth-card').boundingBox())!;expect(logo.y+logo.height).toBeLessThanOrEqual(card.y-16);expect(Math.abs((logo.x+logo.width/2)-(card.x+card.width/2))).toBeLessThanOrEqual(2);}
+   await expectLogo(page,'.auth-brand',theme,'full',{width:160});await expect(page.locator('.auth-brand')).toHaveAccessibleName('EmailGenZ');
+   {const logo=(await page.locator('.auth-brand .brand-art:visible').boundingBox())!,card=(await page.locator('.auth-card').boundingBox())!;expect(logo.y+logo.height).toBeLessThanOrEqual(card.y-16);expect(logo.y).toBeGreaterThanOrEqual(16);expect(logo.height).toBeLessThanOrEqual(112); /* compact: supports the form */expect(Math.abs((logo.x+logo.width/2)-(card.x+card.width/2))).toBeLessThanOrEqual(2);}
    await expectNoOldBrand(page);expect(await page.title()).toBe(TITLE);expect(await noOverflow(page)).toBe(true);
    await shot(page,`brand-auth-${path.split('/').pop()}-${theme}-${width}`);
   }
@@ -76,10 +76,10 @@ for(const theme of ['light','dark'] as const)for(const width of [390,1280]){
 }
 
 for(const theme of ['light','dark'] as const){
- test(`workspace shell ${theme}: horizontal logo, collapsed monogram, footer, no old brand`,async({page})=>{
+ test(`workspace shell ${theme}: horizontal logo, collapsed envelope icon, footer, no old brand`,async({page})=>{
   await page.setViewportSize({width:1280,height:860});const writes=await fixture(page,{theme,signedIn:true});await page.goto('/');
   const sidebar=page.getByRole('complementary',{name:'Workspace navigation'});await expect(sidebar).toBeVisible();
-  await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:34});
+  await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:30});
   {const l=(await page.locator('.sidebar .brand-row .brand-art:visible').boundingBox())!,sb=(await sidebar.boundingBox())!;expect(l.x+l.width).toBeLessThanOrEqual(sb.x+sb.width-12);}
   await expect(page.locator('.app-footer')).toContainText('EmailGenZ · Audience workspace');
   await expectNoOldBrand(page);await shot(page,`brand-sidebar-${theme}-1280`);
@@ -88,7 +88,7 @@ for(const theme of ['light','dark'] as const){
   await expectLogo(page,'.sidebar .brand-row',theme,'icon',{width:42});await expect(page.locator('.sidebar .brand-logo-horizontal')).toHaveCount(0);
   {const ib=(await page.locator('.sidebar .brand-row .brand-art:visible').boundingBox())!,sb=(await sidebar.boundingBox())!;expect(ib.x).toBeGreaterThanOrEqual(sb.x);expect(ib.x+ib.width).toBeLessThanOrEqual(sb.x+sb.width);}
   await shot(page,`brand-sidebar-collapsed-${theme}`);
-  await page.getByRole('button',{name:'Expand sidebar'}).click();await page.evaluate(()=>Promise.all(document.getAnimations().map(x=>x.finished.catch(()=>undefined))));await page.waitForTimeout(250);await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:34});
+  await page.getByRole('button',{name:'Expand sidebar'}).click();await page.evaluate(()=>Promise.all(document.getAnimations().map(x=>x.finished.catch(()=>undefined))));await page.waitForTimeout(250);await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:30});
   expect(writes).toEqual([]);
  });
 
@@ -96,7 +96,7 @@ for(const theme of ['light','dark'] as const){
   await page.setViewportSize({width:390,height:844});await fixture(page,{theme,signedIn:true});await page.goto('/');
   await page.getByRole('button',{name:'Open navigation'}).click();await expect(page.locator('.sidebar.mobile-open')).toBeVisible();
   await page.evaluate(()=>Promise.all(document.getAnimations().map(x=>x.finished.catch(()=>undefined))));
-  await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:34});
+  await expectLogo(page,'.sidebar .brand-row',theme,'horizontal',{height:30});
   const row=(await page.locator('.sidebar .brand-row').boundingBox())!;expect(row.x).toBeGreaterThanOrEqual(0);expect(row.x+row.width).toBeLessThanOrEqual(391);
   expect(await noOverflow(page)).toBe(true);await expectNoOldBrand(page);await shot(page,`brand-mobile-drawer-${theme}`);
  });
@@ -104,10 +104,10 @@ for(const theme of ['light','dark'] as const){
 
 test('switching theme swaps the logo artwork without reloading',async({page})=>{
  await page.setViewportSize({width:1280,height:860});await fixture(page,{theme:'dark',signedIn:true});await page.goto('/');
- await expectLogo(page,'.sidebar .brand-row','dark','horizontal',{height:34});
+ await expectLogo(page,'.sidebar .brand-row','dark','horizontal',{height:30});
  await page.getByRole('button',{name:'Switch to light theme'}).click();
  await expect.poll(()=>page.evaluate(()=>document.documentElement.dataset.theme)).toBe('light');
- await expectLogo(page,'.sidebar .brand-row','light','horizontal',{height:34});
+ await expectLogo(page,'.sidebar .brand-row','light','horizontal',{height:30});
 });
 
 test('loading state, account security page, favicon, app icons, metadata and manifest',async({page,request})=>{
@@ -115,9 +115,9 @@ test('loading state, account security page, favicon, app icons, metadata and man
  let release!:()=>void;const gate=new Promise<void>(r=>release=r);
  await page.route('**/api/auth/me',async route=>{await gate;await route.fallback();});
  await page.goto('/');const loading=page.locator('.auth-loading');await expect(loading).toContainText('Loading EmailGenZ…');
- await expectLogo(page,'.auth-loading','dark','icon',{width:136},''); // decorative beside the loading text
+ await expectLogo(page,'.auth-loading','dark','icon',{width:96},''); // decorative beside the loading text
  await shot(page,'brand-loading-dark');release();await expect(page.locator('.app-shell')).toBeVisible();
- await page.goto('/account/security');await expectLogo(page,'.standalone-security .auth-brand','dark','full',{width:168});await expectNoOldBrand(page);await shot(page,'brand-account-security-dark');
+ await page.goto('/account/security');await expectLogo(page,'.standalone-security .auth-brand','dark','full',{width:140});await expectNoOldBrand(page);await shot(page,'brand-account-security-dark');
  const icons=await page.locator('link[rel="icon"]').evaluateAll(l=>l.map(e=>e.getAttribute('href')));
  expect(icons).toEqual(['/favicon.ico','/brand/icon-192.png']);
  expect(await page.locator('link[rel="apple-touch-icon"]').getAttribute('href')).toBe('/brand/apple-touch-icon.png');

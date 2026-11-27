@@ -1,5 +1,6 @@
 // EmailGenZ brand: single source for the product name, metadata copy and logo assets.
-// Logo artwork is the official EGz raster (background removed; no redrawing). Each lockup has a
+// Logo artwork is the approved gradient envelope logo raster (background removed; no redrawing).
+// "Email" is navy on light backgrounds and near-white on dark; the whole "GenZ" carries the gradient. Each lockup has a
 // light-background and a dark-background file; the app theme picks one with CSS, so no
 // theme state is needed here. The wordmark is part of the artwork, so it is never repeated as text.
 export const BRAND = {
@@ -10,12 +11,12 @@ export const BRAND = {
   description: 'Create, manage, automate and track email campaigns with EmailGenZ, a modern email marketing platform designed for businesses.',
   themeColor: '#0b1120',
   logo: {
-    /** Primary logo: EGz monogram above the EmailGenZ wordmark (the reference composition). */
-    full: { light: '/brand/emailgenz-logo.png', dark: '/brand/emailgenz-logo-dark.png', width: 480, height: 319 },
-    /** EGz monogram beside the wordmark. */
-    horizontal: { light: '/brand/emailgenz-horizontal.png', dark: '/brand/emailgenz-horizontal-dark.png', width: 637, height: 128 },
-    /** EGz monogram only (compact navigation, loading). */
-    icon: { light: '/brand/emailgenz-icon.png', dark: '/brand/emailgenz-icon-dark.png', width: 320, height: 166 },
+    /** Primary logo: envelope above the EmailGenZ wordmark (the reference composition). */
+    full: { light: '/brand/emailgenz-logo.png', dark: '/brand/emailgenz-logo-dark.png', width: 480, height: 326 },
+    /** Envelope beside the wordmark. */
+    horizontal: { light: '/brand/emailgenz-horizontal.png', dark: '/brand/emailgenz-horizontal-dark.png', width: 656, height: 128 },
+    /** Envelope only (collapsed navigation, loading). */
+    icon: { light: '/brand/emailgenz-icon.png', dark: '/brand/emailgenz-icon-dark.png', width: 320, height: 177 },
   },
   icons: { favicon: '/favicon.ico', apple: '/brand/apple-touch-icon.png', app192: '/brand/icon-192.png', app512: '/brand/icon-512.png' },
 } as const;
