@@ -17,7 +17,26 @@ import { clean, fail, object } from './security';
 export const SENDER_GRANT_ROLES = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'];
 export const SENDER_GRANT_KINDS = ['PERSONAL', 'SHARED'] as const;
 export type SenderGrantKind = typeof SENDER_GRANT_KINDS[number];
-export const SENDER_AUTHORIZATION_CODES = ['SENDER_NOT_AUTHORIZED_FOR_ACTOR', 'GOOGLE_CONNECTION_NOT_OWNED', 'RESUME_NOT_AUTHORIZED'] as const;
+export const SENDER_AUTHORIZATION_CODES = ['SENDER_CLASSIFICATION_REQUIRED', 'SENDER_NOT_AUTHORIZED_FOR_ACTOR', 'GOOGLE_CONNECTION_NOT_OWNED', 'RESUME_NOT_AUTHORIZED'] as const;
+export const MAILBOX_TYPES = ['PERSONAL', 'SHARED'] as const;
+export type MailboxType = typeof MAILBOX_TYPES[number];
+/** Classification fields of a sender. A classification only counts for the address it was made for. */
+type Classified = { email: string; mailboxType: string | null; assignedUserId: string | null; classifiedEmail: string | null; ownerConfirmedByUserId: string | null; ownerConfirmedEmail: string | null };
+const CLASSIFICATION_SELECT = { email: true, mailboxType: true, assignedUserId: true, classifiedEmail: true, ownerConfirmedByUserId: true, ownerConfirmedEmail: true } as const;
+/** The sender's effective type, or null when unclassified (legacy) or classified for a different address. */
+export function effectiveMailboxType(sender: Classified | null | undefined): MailboxType | null {
+  if (!sender || !sender.mailboxType || !(MAILBOX_TYPES as readonly string[]).includes(sender.mailboxType)) return null;
+  const address = normalizeSenderEmail(sender.email);
+  if (sender.classifiedEmail !== address) return null;
+  if (sender.mailboxType === 'PERSONAL' && !sender.assignedUserId) return null;
+  return sender.mailboxType as MailboxType;
+}
+/** A personal mailbox is usable only after its assigned member confirmed this exact address while signed in. */
+export const personalOwnerConfirmed = (sender: Classified, userId: string) => effectiveMailboxType(sender) === 'PERSONAL' && sender.assignedUserId === userId && sender.ownerConfirmedByUserId === userId && sender.ownerConfirmedEmail === normalizeSenderEmail(sender.email);
+/** A shared mailbox is usable only after whoever controls it confirmed it, after it was classified as
+ *  shared, through the confirmation that explains shared sending. An administrator therefore cannot
+ *  silently turn someone's mailbox into a shared one: the mailbox holder has to agree. */
+export const sharedMailboxConfirmed = (sender: Classified) => effectiveMailboxType(sender) === 'SHARED' && sender.ownerConfirmedByUserId === null && sender.ownerConfirmedEmail === normalizeSenderEmail(sender.email);
 /** Sender verification states that prove mailbox control. */
 const CONFIRMED_SENDER_STATES = ['MAILBOX_CONFIRMED', 'GOOGLE_AUTHORIZED'];
 /** The only exempt mode: local capture never leaves EmailGenZ. Every other mode, including any
@@ -35,33 +54,30 @@ const senderIdOf = (job: JobLike) => job.senderId || job.sender.id || '';
 
 /**
  * Authorization issues for the job's actor and sender, or [] when authorized.
- * - Sender: an active (unrevoked) grant for this actor and this sender, still bound to the
- *   sender's current address; PERSONAL grants also require the actor's account email to
- *   still be that address. For Gmail, the user who connected the account is authorized for
- *   its sender without a separate grant.
- * - Gmail: only the user who connected (authorized) the Google account may send through it.
- *   A sender grant never overrides this: the OAuth consent belongs to that user.
+ * - Gmail: only the user who connected (authorized) the Google account may send through it; a
+ *   sender grant never overrides this (the OAuth consent belongs to that user). The connecting
+ *   user is authorized for its sender without classification or a grant.
+ * - Every other sender must be explicitly classified for its current address. Unclassified
+ *   (legacy) senders are never authorized: SENDER_CLASSIFICATION_REQUIRED.
+ * - The actor needs an active grant of the same kind as the classification, bound to the current
+ *   address. PERSONAL also requires the actor to be the assigned member who confirmed the mailbox;
+ *   SHARED requires the mailbox to have been confirmed as shared after it was classified.
+ * The sender's classification is read fresh from the database, never from a cached job snapshot.
  */
 export async function senderAuthorizationIssues(tx: Tx, job: JobLike): Promise<string[]> {
   if (NON_SENDING_MODES.includes(job.mode)) return [];
-  const issues: string[] = [];
-  let gmailOwner = false;
   if (job.mode === 'GMAIL') {
+    // Gmail authorization is the OAuth consent of the connecting user and nothing else.
     const connection = await tx.googleEmailConnection.findFirst({ where: { workspaceId: job.workspaceId, relayId: job.relayId }, select: { connectedByUserId: true } });
-    if (!connection || connection.connectedByUserId !== job.actorUserId) issues.push('GOOGLE_CONNECTION_NOT_OWNED');
-    else gmailOwner = true;
+    return connection && connection.connectedByUserId === job.actorUserId ? [] : ['GOOGLE_CONNECTION_NOT_OWNED'];
   }
-  if (!gmailOwner) {
-    const grant = await tx.senderGrant.findFirst({
-      where: { workspaceId: job.workspaceId, senderAddressId: senderIdOf(job), userId: job.actorUserId, revokedAt: null },
-      select: { kind: true, senderEmail: true, membership: { select: { user: { select: { email: true, emailVerifiedAt: true } } } } },
-    });
-    const address = normalizeSenderEmail(job.sender.email);
-    const valid = !!grant && grant.senderEmail === address
-      && (grant.kind !== 'PERSONAL' || (!!grant.membership.user.emailVerifiedAt && normalizeSenderEmail(grant.membership.user.email) === address));
-    if (!valid) issues.push('SENDER_NOT_AUTHORIZED_FOR_ACTOR');
-  }
-  return issues;
+  const address = normalizeSenderEmail(job.sender.email);
+  const sender: Classified | null = await tx.senderAddress.findFirst({ where: { id: senderIdOf(job), workspaceId: job.workspaceId }, select: CLASSIFICATION_SELECT });
+  const type = sender && normalizeSenderEmail(sender.email) === address ? effectiveMailboxType(sender) : null;
+  if (!type) return ['SENDER_CLASSIFICATION_REQUIRED', 'SENDER_NOT_AUTHORIZED_FOR_ACTOR'];
+  const grant = await tx.senderGrant.findFirst({ where: { workspaceId: job.workspaceId, senderAddressId: senderIdOf(job), userId: job.actorUserId, revokedAt: null }, select: { kind: true, senderEmail: true } });
+  const valid = !!grant && grant.senderEmail === address && grant.kind === type && (type === 'PERSONAL' ? personalOwnerConfirmed(sender!, job.actorUserId) : sharedMailboxConfirmed(sender!));
+  return valid ? [] : ['SENDER_NOT_AUTHORIZED_FOR_ACTOR'];
 }
 
 // Secret-free shadow telemetry: identifiers and codes only (no email addresses, recipient
@@ -156,33 +172,90 @@ export class SenderGrants {
     if (!SENDER_GRANT_KINDS.includes(kind)) fail('Choose PERSONAL for a member\'s own mailbox or SHARED for a shared mailbox.');
     const id = clean(senderId, 'sender ID', 100, true);
     return this.db.$transaction(async (tx: Tx) => {
-      // Serialize grant changes for this sender so concurrent requests cannot race.
+      // Serialize grant and classification changes for this sender so concurrent requests cannot race.
       await tx.$queryRaw`SELECT id FROM "SenderAddress" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;
-      const sender = await tx.senderAddress.findFirst({ where: { id, workspaceId: w, disabledAt: null } });
+      const sender = await tx.senderAddress.findFirst({ where: { id, workspaceId: w, disabledAt: null }, include: { relay: { select: { mode: true } } } });
       if (!sender) fail('Sender identity not found', 404);
+      if (sender.relay?.mode === 'GMAIL') fail('Only the member who connected this Google account can send through it. Google-connected senders are not granted.', 409);
+      const type = effectiveMailboxType(sender);
+      if (!type) fail('Classify this sender as a personal or shared mailbox before granting access to it.', 409);
+      if (kind !== type) fail(`This sender is classified as a ${type.toLowerCase()} mailbox. Grant it as ${type}.`, 409);
       if (!CONFIRMED_SENDER_STATES.includes(sender.verificationStatus) || !sender.verifiedAt) fail('Confirm this sender mailbox before granting access to it.', 409);
-      const member = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId } }, include: { user: { select: { email: true, emailVerifiedAt: true } } } });
+      const member = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId } } });
       // Same response for "not in this workspace" and "unknown user": no cross-workspace probing.
       if (!member || member.status !== 'ACTIVE') fail('This person is not an active member of this workspace.', 404);
       if (!SENDER_GRANT_ROLES.includes(member.role)) fail('Only Owners, Admins and Campaign Managers can send campaigns. Change this member\'s role before granting sender access.', 409);
       const address = normalizeSenderEmail(sender.email);
-      const ownsAddress = !!member.user.emailVerifiedAt && normalizeSenderEmail(member.user.email) === address;
-      if (kind === 'PERSONAL' && !ownsAddress) fail('A personal sender can only be granted to the member whose verified account email is this address.', 409);
-      if (kind === 'SHARED') {
+      if (type === 'PERSONAL') {
+        if (sender.assignedUserId !== userId) fail('A personal mailbox can only be granted to the member it is assigned to.', 409);
+        if (!personalOwnerConfirmed(sender, userId)) fail('The assigned member must confirm this mailbox while signed in before it can be granted.', 409);
+      } else {
         if (b.confirmShared !== true) fail('Confirm that this is a shared mailbox and that you authorize this member to send from it.', 400);
-        if (normalizeSenderEmail(member.user.email) === address) fail('This is the member\'s own address. Grant it as a personal sender instead.', 409);
-        // A workspace member's own mailbox is personal: only that member may be granted it.
+        if (!sharedMailboxConfirmed(sender)) fail('Send a new mailbox confirmation for this shared mailbox and have it confirmed before granting access to it.', 409);
+        // Defense in depth: a workspace member's own account address is personal by nature.
         const owner = await tx.membership.findFirst({ where: { workspaceId: w, user: { email: { equals: address, mode: 'insensitive' } } }, select: { id: true } });
-        if (owner) fail('This address belongs to a member of this workspace. Only that member can be granted it, as a personal sender.', 409);
+        if (owner) fail('This address belongs to a member of this workspace. Classify it as that member\'s personal mailbox instead.', 409);
       }
       const existing = await tx.senderGrant.findUnique({ where: { senderAddressId_userId: { senderAddressId: id, userId } } });
-      if (existing && !existing.revokedAt && existing.senderEmail === address) fail('This member already has access to this sender.', 409);
+      if (existing && !existing.revokedAt && existing.senderEmail === address && existing.kind === kind) fail('This member already has access to this sender.', 409);
       const data = { kind, senderEmail: address, grantedByUserId: actor, grantedAt: new Date(), revokedAt: null, revokedByUserId: null, revokeReason: null };
       const grant = existing
         ? await tx.senderGrant.update({ where: { id: existing.id }, data, select: view })
         : await tx.senderGrant.create({ data: { workspaceId: w, senderAddressId: id, userId, ...data }, select: view });
       await this.audit(tx, w, actor, 'sender_grant.granted', { grantId: grant.id, senderId: id, userId, kind });
       return grant;
+    });
+  }
+
+  /**
+   * Owner/Admin classification. PERSONAL: assigned to one ACTIVE member, who must then confirm the
+   * mailbox while signed in. SHARED: explicit confirmation plus written evidence of company
+   * authorization; never a workspace member's account address, and usable only once the mailbox is
+   * confirmed again as shared. Changing the type or assignee revokes every active grant
+   * (SENDER_RECLASSIFIED), clears the owner/shared confirmation and cancels any pending confirmation
+   * link. Existing mailbox verification is kept and the sender version is not bumped, so sending is
+   * not interrupted while enforcement is off.
+   */
+  async classify(w: string, actor: string, senderId: string, raw: unknown) {
+    const b = object(raw, ['mailboxType', 'assignedUserId', 'note', 'confirmShared']);
+    const type = b.mailboxType as MailboxType;
+    if (!(MAILBOX_TYPES as readonly string[]).includes(type)) fail('Choose PERSONAL for one member\'s own mailbox or SHARED for a company-controlled mailbox.');
+    const id = clean(senderId, 'sender ID', 100, true);
+    return this.db.$transaction(async (tx: Tx) => {
+      await tx.$queryRaw`SELECT id FROM "SenderAddress" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;
+      const sender = await tx.senderAddress.findFirst({ where: { id, workspaceId: w, disabledAt: null }, include: { relay: { select: { mode: true } } } });
+      if (!sender) fail('Sender identity not found', 404);
+      if (sender.relay?.mode === 'GMAIL') fail('Google-connected senders are authorized by the member who connected them and are not classified.', 409);
+      const address = normalizeSenderEmail(sender.email);
+      let assignedUserId: string | null = null, note: string | null = null;
+      if (type === 'PERSONAL') {
+        assignedUserId = clean(b.assignedUserId, 'assigned member', 100, true);
+        const member = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId: assignedUserId } } });
+        if (!member || member.status !== 'ACTIVE') fail('This person is not an active member of this workspace.', 404);
+        if (b.confirmShared !== undefined) fail('A personal mailbox cannot be confirmed as shared.');
+        // A member's own account address can only ever be that member's personal mailbox.
+        const owner = await tx.membership.findFirst({ where: { workspaceId: w, user: { email: { equals: address, mode: 'insensitive' } } }, select: { userId: true } });
+        if (owner && owner.userId !== assignedUserId) fail('This address is another workspace member\'s account email. It can only be assigned to that member.', 409);
+        note = b.note === undefined ? null : clean(b.note, 'note', 500, false) || null;
+      } else {
+        if (b.assignedUserId !== undefined) fail('A shared mailbox is not assigned to one member.');
+        if (b.confirmShared !== true) fail('Confirm that this is a company-controlled mailbox that members you authorize may send from.', 400);
+        note = clean(b.note, 'company authorization evidence', 500, true);
+        if (note.trim().length < 10) fail('Describe the company authorization for this shared mailbox (at least 10 characters).');
+        const owner = await tx.membership.findFirst({ where: { workspaceId: w, user: { email: { equals: address, mode: 'insensitive' } } }, select: { id: true } });
+        if (owner) fail('This address is a workspace member\'s account email. Classify it as that member\'s personal mailbox instead.', 409);
+      }
+      const previous = effectiveMailboxType(sender);
+      const changed = previous !== type || sender.assignedUserId !== assignedUserId;
+      const revoked = changed ? (await tx.senderGrant.updateMany({ where: { workspaceId: w, senderAddressId: id, revokedAt: null }, data: { revokedAt: new Date(), revokedByUserId: actor, revokeReason: 'SENDER_RECLASSIFIED' } })).count : 0;
+      const updated = await tx.senderAddress.update({
+        where: { id },
+        data: { mailboxType: type, assignedUserId, classifiedEmail: address, classifiedByUserId: actor, classifiedAt: new Date(), classificationNote: note,
+          ...(changed ? { ownerConfirmedByUserId: null, ownerConfirmedEmail: null, ownerConfirmedAt: null, ...(sender.confirmationHash ? { confirmationHash: null, confirmationExpiresAt: null, confirmationUserId: null } : {}) } : {}) },
+        select: { id: true, email: true, mailboxType: true, assignedUserId: true, classifiedEmail: true, classifiedByUserId: true, classifiedAt: true, classificationNote: true, ownerConfirmedByUserId: true, ownerConfirmedAt: true, verificationStatus: true },
+      });
+      await this.audit(tx, w, actor, 'sender.classified', { senderId: id, from: previous, to: type, assignedUserId, changed, revokedGrants: revoked, evidenceProvided: !!note });
+      return { ...updated, changed, revokedGrants: revoked };
     });
   }
 

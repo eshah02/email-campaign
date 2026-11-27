@@ -454,6 +454,21 @@ model SenderAddress {
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
   disabledAt DateTime?
+  // Mailbox classification (Phase 3A). NULL mailboxType = unclassified legacy sender: it keeps working
+  // while sender enforcement is off and is never authorized under enforcement until classified.
+  // classifiedEmail binds the classification to the address it was made for.
+  mailboxType String?
+  assignedUserId String?
+  classifiedEmail String?
+  classifiedByUserId String?
+  classifiedAt DateTime?
+  classificationNote String?
+  // Personal confirmation: the pending token is bound to confirmationUserId; completion is recorded
+  // with the confirming user and the address confirmed.
+  confirmationUserId String?
+  ownerConfirmedByUserId String?
+  ownerConfirmedEmail String?
+  ownerConfirmedAt DateTime?
   workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   sendingDomain   SendingDomain?  @relation(fields: [sendingDomainId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
   campaigns       Campaign[]

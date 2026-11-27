@@ -1,6 +1,7 @@
 import { HttpException } from '@nestjs/common';
 
 const guidance:Record<string,string>={
+  SENDER_CLASSIFICATION_REQUIRED:'This sender has not been classified as a personal or shared mailbox for its current address. A workspace Owner or Admin must classify it in Sending infrastructure before anyone can be authorized to send from it.',
   SENDER_NOT_AUTHORIZED_FOR_ACTOR:'You are not authorized to send as this sender identity. Ask a workspace Owner or Admin to grant you access to it in Sending infrastructure, or choose a sender you are authorized to use.',
   GOOGLE_CONNECTION_NOT_OWNED:'Only the person who connected this Google account can send through it. Ask them to send this campaign, or connect your own Google account.',
   RESEND_CONNECTION_TEST_REQUIRED:'Test the current Resend HTTPS connection in Sending infrastructure. Its domain UUID/name must match a verified sending domain; the key needs domain-read permission. Tests expire after 24 hours.',
