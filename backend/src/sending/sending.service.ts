@@ -16,6 +16,7 @@ import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
 import { domainReadiness } from './domain-authentication';
 import { resendCampaignEnabled } from './resend-campaign';
 import { deliveryState } from './delivery-state';
+import { reportShadowAuthorization, senderAuthorizationIssues, senderGrantsEnforced } from './sender-authorization';
 
 type Tx=Prisma.TransactionClient;
 const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
@@ -67,6 +68,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const platform=await tx.platformSendingControl.findUnique({where:{id:'global'}});
     const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.actorUserId}}});
     if(!member||member.status!=='ACTIVE'||!operators.includes(member.role))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
+    // Per-sender authorization. Shadow mode (default) only reports; enforcement blocks at every gate.
+    const authorization=await senderAuthorizationIssues(tx,job);
+    if(authorization.length){if(senderGrantsEnforced())errors.push(...authorization);else reportShadowAuthorization(job,authorization);}
     if(process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||platform?.suspended)errors.push('PLATFORM_SUSPENDED');
     if(setting.suspended)errors.push('WORKSPACE_SUSPENDED');
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');

@@ -272,6 +272,7 @@ model Membership {
   joinedAt    DateTime     @default(now())
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderGrants SenderGrant[]
   @@unique([workspaceId, userId])
   @@index([userId, status])
 }
@@ -457,6 +458,7 @@ model SenderAddress {
   sendingDomain   SendingDomain?  @relation(fields: [sendingDomainId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
   campaigns       Campaign[]
   relay SmtpRelayConnection? @relation(fields:[relayId,workspaceId],references:[id,workspaceId])
+  grants SenderGrant[]
   sendJobs CampaignSendJob[]
   @@unique([workspaceId, email])
   @@unique([id, workspaceId])
@@ -1595,4 +1597,30 @@ model ExperimentDecision {
   createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC'::text)"))
   experiment Experiment @relation(fields:[experimentId,workspaceId],references:[id,workspaceId],onDelete:Restrict)
   @@index([workspaceId,experimentId,createdAt])
+}
+
+// Workspace-scoped permission for one member to send as one sender identity.
+// Compound foreign keys share workspaceId with both the sender and the membership,
+// so a grant can never cross workspaces. PERSONAL: the member's verified account
+// email is the sender address. SHARED: explicit Owner/Admin authorization for a
+// confirmed shared mailbox. Revocation keeps the row for audit (revokedAt).
+model SenderGrant {
+  id String @id @default(uuid())
+  workspaceId String
+  senderAddressId String
+  userId String
+  kind String
+  senderEmail String
+  grantedByUserId String
+  grantedAt DateTime @default(now())
+  revokedAt DateTime?
+  revokedByUserId String?
+  revokeReason String?
+  updatedAt DateTime @updatedAt
+  sender SenderAddress @relation(fields:[senderAddressId,workspaceId],references:[id,workspaceId],onDelete:Cascade)
+  membership Membership @relation(fields:[workspaceId,userId],references:[workspaceId,userId],onDelete:Cascade)
+  @@unique([senderAddressId,userId])
+  @@unique([id,workspaceId])
+  @@index([workspaceId,userId,revokedAt])
+  @@index([workspaceId,senderAddressId,revokedAt])
 }

@@ -9,6 +9,7 @@ import { receiveResend } from './resend-events';
 import { receiveManagedResend } from './managed-events';
 import { boolean,clean,fail,object } from './security';
 import { escapeHtml } from '../campaigns/email-document';
+import { SenderGrants } from './sender-authorization';
 const admins=['OWNER','ADMIN'];
 @Controller()
 export class SendingController{
@@ -32,6 +33,13 @@ export class SendingController{
   @Post('workspaces/:workspaceId/sending/identities') async createIdentity(@Req()r:Request,@Param('workspaceId')w:string,@Body()b:unknown){const m=await this.access(r,w,true);return this.setup.saveIdentity(w,m.userId,null,b);}
   @Patch('workspaces/:workspaceId/sending/identities/:id') async updateIdentity(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string,@Body()b:unknown){const m=await this.access(r,w,true);return this.setup.saveIdentity(w,m.userId,id,b);}
   @Post('workspaces/:workspaceId/sending/identities/:id/verify') async confirmRequest(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string){const m=await this.access(r,w,true);return this.setup.requestConfirmation(w,id,m.userId);}
+  // Sender authorization grants: Owner/Admin only, workspace-scoped (reads included).
+  private get grants(){return new SenderGrants(this.db,(w,a,action,meta)=>this.setup.audit(w,a,action,meta));}
+  private async grantAdmin(r:Request,w:string,write=false){const m=await this.access(r,w,write);if(!admins.includes(m.role))fail('Only workspace Owners and Admins can manage sender access.',403);return m;}
+  @Get('workspaces/:workspaceId/sending/sender-grants') async senderGrants(@Req()r:Request,@Param('workspaceId')w:string,@Query()q:Record<string,string>){await this.grantAdmin(r,w);return this.grants.list(w,q);}
+  @Get('workspaces/:workspaceId/sending/sender-grants/diagnostics') async senderGrantDiagnostics(@Req()r:Request,@Param('workspaceId')w:string){await this.grantAdmin(r,w);return this.grants.diagnostics(w);}
+  @Post('workspaces/:workspaceId/sending/identities/:id/grants') async grantSender(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string,@Body()b:unknown){const m=await this.grantAdmin(r,w,true);return this.grants.grant(w,m.userId,id,b);}
+  @Post('workspaces/:workspaceId/sending/sender-grants/:grantId/revoke') async revokeSender(@Req()r:Request,@Param('workspaceId')w:string,@Param('grantId')id:string,@Body()b:unknown){const m=await this.grantAdmin(r,w,true);return this.grants.revoke(w,m.userId,id,b);}
   @Get('workspaces/:workspaceId/campaigns/:id/delivery') async delivery(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string,@Query()q:Record<string,string>){const m=await this.access(r,w);return this.sending.delivery(w,id,q,m.role,m.userId);}
   @Get('workspaces/:workspaceId/sending/health') async health(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);const [jobs,events,recipients,settings]=await Promise.all([this.db.campaignSendJob.findMany({where:{workspaceId:w},orderBy:{createdAt:'desc'},take:30,include:{campaign:{select:{id:true,name:true}}}}),this.db.sendingHealthEvent.findMany({where:{workspaceId:w},orderBy:{createdAt:'desc'},take:50}),this.db.campaignRecipient.groupBy({where:{workspaceId:w},by:['state'],_count:true}),this.setup.settings(w)]);return {jobs,events,counts:Object.fromEntries(recipients.map(r=>[r.state,r._count])),settings,observability:'SMTP acceptance is not inbox delivery. Local captures are counted separately.'};}
   @Post('platform/sending/suspension') async platformSuspension(@Req()r:Request,@Body()raw:unknown){protectOrigin(r);const actor=session(r);if(!(process.env.PLATFORM_ADMIN_USER_IDS||'').split(',').map(v=>v.trim()).includes(actor.sub))fail('Platform administrator access required',403);const b=object(raw,['suspended','reason']);const suspended=boolean(b.suspended),reason=clean(b.reason??'','suspension reason',500,suspended);return this.db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended,reason},update:{suspended,reason}});}
