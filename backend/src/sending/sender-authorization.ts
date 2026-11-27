@@ -7,19 +7,23 @@ import { clean, fail, object } from './security';
 // every background job applies the same rule. Existing ACTIVE-membership and role checks
 // stay as they are; this adds a separate, per-sender permission.
 //
-// Shadow mode (default): issues are reported through secret-free telemetry and the
-// diagnostics endpoint only; sending behaviour is unchanged. SENDER_GRANTS_ENFORCED=true
-// turns the same issues into dispatch blockers.
+// Shadow mode (default): evaluation is observational. It runs on the root client, outside
+// the dispatch transaction and without being awaited by it, so a failed lookup can neither
+// abort (poison) the PostgreSQL transaction nor delay or fail the dispatch step; failures
+// are reported as SHADOW_EVALUATION_FAILED. SENDER_GRANTS_ENFORCED=true evaluates inside
+// the dispatch transaction and fails closed: a lookup error fails the dispatch step.
 
 /** Roles that may dispatch campaigns (mirrors SendingService operators). */
 export const SENDER_GRANT_ROLES = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'];
 export const SENDER_GRANT_KINDS = ['PERSONAL', 'SHARED'] as const;
 export type SenderGrantKind = typeof SENDER_GRANT_KINDS[number];
-export const SENDER_AUTHORIZATION_CODES = ['SENDER_NOT_AUTHORIZED_FOR_ACTOR', 'GOOGLE_CONNECTION_NOT_OWNED'] as const;
+export const SENDER_AUTHORIZATION_CODES = ['SENDER_NOT_AUTHORIZED_FOR_ACTOR', 'GOOGLE_CONNECTION_NOT_OWNED', 'RESUME_NOT_AUTHORIZED'] as const;
 /** Sender verification states that prove mailbox control. */
 const CONFIRMED_SENDER_STATES = ['MAILBOX_CONFIRMED', 'GOOGLE_AUTHORIZED'];
-/** Only external delivery modes need sender authorization; local capture never leaves EmailGenZ. */
-const EXTERNAL_MODES = ['SMTP', 'RESEND', 'GMAIL'];
+/** The only exempt mode: local capture never leaves EmailGenZ. Every other mode, including any
+ *  future provider, requires sender authorization (deny by default). */
+const NON_SENDING_MODES = ['CAPTURE'];
+const safeMode = (value: unknown) => (typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,23}$/.test(value) ? value : undefined);
 
 export const senderGrantsEnforced = (env: NodeJS.ProcessEnv = process.env) => env.SENDER_GRANTS_ENFORCED === 'true';
 export const normalizeSenderEmail = (value: string) => value.trim().toLowerCase();
@@ -39,7 +43,7 @@ const senderIdOf = (job: JobLike) => job.senderId || job.sender.id || '';
  *   A sender grant never overrides this: the OAuth consent belongs to that user.
  */
 export async function senderAuthorizationIssues(tx: Tx, job: JobLike): Promise<string[]> {
-  if (!EXTERNAL_MODES.includes(job.mode)) return [];
+  if (NON_SENDING_MODES.includes(job.mode)) return [];
   const issues: string[] = [];
   let gmailOwner = false;
   if (job.mode === 'GMAIL') {
@@ -78,17 +82,66 @@ export function reportShadowAuthorization(job: JobLike, issues: string[], now = 
     if (last !== undefined && now - last < t.intervalMs) return false;
     if (t.seen.size > 5000) t.seen.clear();
     t.seen.set(key, now);
-    t.write({ event: 'SENDER_AUTHORIZATION_SHADOW', outcome: 'WOULD_BLOCK', issues: issues.filter(code => (SENDER_AUTHORIZATION_CODES as readonly string[]).includes(code)), mode: EXTERNAL_MODES.includes(job.mode) ? job.mode : undefined, workspaceId: safeId(job.workspaceId), jobId: safeId(job.id), campaignId: safeId(job.campaignId || job.campaign?.id), senderId: safeId(senderIdOf(job)), context: job.id ? 'JOB' : 'PRE_DISPATCH', actorUserId: safeId(job.actorUserId) });
+    t.write({ event: 'SENDER_AUTHORIZATION_SHADOW', outcome: 'WOULD_BLOCK', issues: issues.filter(code => (SENDER_AUTHORIZATION_CODES as readonly string[]).includes(code)), mode: safeMode(job.mode), workspaceId: safeId(job.workspaceId), jobId: safeId(job.id), campaignId: safeId(job.campaignId || job.campaign?.id), senderId: safeId(senderIdOf(job)), context: job.id ? 'JOB' : 'PRE_DISPATCH', actorUserId: safeId(job.actorUserId) });
     return true;
   } catch { return false; /* telemetry must never change dispatch semantics */ }
 }
 
-type Audit = (workspaceId: string, actorUserId: string, action: string, metadata: any) => Promise<void>;
+const errorClass = (error: unknown) => { const code = (error as any)?.code; return typeof code === 'string' && /^P\d{4}$/.test(code) ? code : 'UNCLASSIFIED'; };
+function report(entry: Record<string, unknown>, key: string, now: number) {
+  try {
+    const t = senderAuthorizationTelemetry;
+    const last = t.seen.get(key);
+    if (last !== undefined && now - last < t.intervalMs) return false;
+    if (t.seen.size > 5000) t.seen.clear();
+    t.seen.set(key, now);
+    t.write(entry);
+    return true;
+  } catch { return false; }
+}
+const ids = (job: JobLike) => ({ workspaceId: safeId(job.workspaceId), jobId: safeId(job.id), campaignId: safeId(job.campaignId || job.campaign?.id), senderId: safeId(senderIdOf(job)), actorUserId: safeId(job.actorUserId) });
+
+/** A failed shadow lookup: error class only (Prisma code or UNCLASSIFIED), never the message. */
+export function reportShadowFailure(job: JobLike, error: unknown, now = Date.now()) {
+  return report({ event: 'SENDER_AUTHORIZATION_SHADOW', outcome: 'SHADOW_EVALUATION_FAILED', errorClass: errorClass(error), mode: safeMode(job.mode), context: job.id ? 'JOB' : 'PRE_DISPATCH', ...ids(job) }, 'failed:' + (job.id || senderIdOf(job) + ':' + job.actorUserId), now);
+}
+
+/** Shadow-mode resume by someone other than the original dispatcher or an Owner/Admin. */
+export function reportShadowResume(job: JobLike, resumingUserId: string, now = Date.now()) {
+  return report({ event: 'SENDER_AUTHORIZATION_SHADOW', outcome: 'WOULD_BLOCK', issues: ['RESUME_NOT_AUTHORIZED'], mode: safeMode(job.mode), context: 'RESUME', ...ids(job), resumingUserId: safeId(resumingUserId) }, 'resume:' + (job.id || '') + ':' + resumingUserId, now);
+}
+
+// Observational evaluation, decoupled from the caller. At most one evaluation per job (or
+// pre-dispatch sender+actor) per interval, so the worker loop adds negligible load.
+export const shadowEvaluation = { intervalMs: 60 * 1000, evaluatedAt: new Map<string, number>(), pending: new Set<Promise<void>>() };
+export function evaluateShadowAuthorization(db: Tx, job: JobLike, now = Date.now()): Promise<void> | undefined {
+  try {
+    const key = job.id || senderIdOf(job) + ':' + job.actorUserId;
+    const last = shadowEvaluation.evaluatedAt.get(key);
+    if (last !== undefined && now - last < shadowEvaluation.intervalMs) return undefined;
+    if (shadowEvaluation.evaluatedAt.size > 5000) shadowEvaluation.evaluatedAt.clear();
+    shadowEvaluation.evaluatedAt.set(key, now);
+    const snapshot: JobLike = { id: job.id, workspaceId: job.workspaceId, campaignId: job.campaignId || job.campaign?.id, senderId: senderIdOf(job), relayId: job.relayId, actorUserId: job.actorUserId, mode: job.mode, sender: { id: senderIdOf(job), email: job.sender?.email || '' } };
+    const run = (async () => {
+      try { const issues = await senderAuthorizationIssues(db, snapshot); if (issues.length) reportShadowAuthorization(snapshot, issues); }
+      catch (error) { reportShadowFailure(snapshot, error); }
+    })();
+    shadowEvaluation.pending.add(run);
+    void run.finally(() => shadowEvaluation.pending.delete(run));
+    return run;
+  } catch { return undefined; /* shadow evaluation must never change dispatch semantics */ }
+}
+/** Waits for in-flight shadow evaluations (shutdown and tests). Never throws. */
+export async function settleShadowEvaluations() { await Promise.allSettled([...shadowEvaluation.pending]); }
 const view = { id: true, kind: true, senderAddressId: true, userId: true, grantedByUserId: true, grantedAt: true, revokedAt: true, revokedByUserId: true, revokeReason: true, sender: { select: { id: true, email: true, displayName: true } }, membership: { select: { role: true, status: true, user: { select: { id: true, email: true, displayName: true } } } } } as const;
 
 /** Owner/Admin grant management. Callers must have already enforced Owner/Admin access. */
 export class SenderGrants {
-  constructor(readonly db: any, readonly audit: Audit) {}
+  constructor(readonly db: any) {}
+  /** Same transaction as the grant change: a rolled-back grant never leaves an audit claim. */
+  private audit(tx: Tx, workspaceId: string, actorUserId: string, action: string, metadata: Record<string, unknown>) {
+    return tx.auditEvent.create({ data: { workspaceId, actorUserId, action: 'sending.' + action, metadata } });
+  }
 
   async list(w: string, query: Record<string, string> = {}) {
     const senderAddressId = query.senderId ? clean(query.senderId, 'sender ID', 100, true) : undefined;
@@ -128,7 +181,7 @@ export class SenderGrants {
       const grant = existing
         ? await tx.senderGrant.update({ where: { id: existing.id }, data, select: view })
         : await tx.senderGrant.create({ data: { workspaceId: w, senderAddressId: id, userId, ...data }, select: view });
-      await this.audit(w, actor, 'sender_grant.granted', { grantId: grant.id, senderId: id, userId, kind });
+      await this.audit(tx, w, actor, 'sender_grant.granted', { grantId: grant.id, senderId: id, userId, kind });
       return grant;
     });
   }
@@ -144,7 +197,7 @@ export class SenderGrants {
         fail(known ? 'This sender access was already revoked.' : 'Sender access not found', known ? 409 : 404);
       }
       const grant = await tx.senderGrant.findFirstOrThrow({ where: { id, workspaceId: w }, select: view });
-      await this.audit(w, actor, 'sender_grant.revoked', { grantId: id, senderId: grant.senderAddressId, userId: grant.userId });
+      await this.audit(tx, w, actor, 'sender_grant.revoked', { grantId: id, senderId: grant.senderAddressId, userId: grant.userId });
       return grant;
     });
   }

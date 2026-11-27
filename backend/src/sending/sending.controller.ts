@@ -34,7 +34,7 @@ export class SendingController{
   @Patch('workspaces/:workspaceId/sending/identities/:id') async updateIdentity(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string,@Body()b:unknown){const m=await this.access(r,w,true);return this.setup.saveIdentity(w,m.userId,id,b);}
   @Post('workspaces/:workspaceId/sending/identities/:id/verify') async confirmRequest(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string){const m=await this.access(r,w,true);return this.setup.requestConfirmation(w,id,m.userId);}
   // Sender authorization grants: Owner/Admin only, workspace-scoped (reads included).
-  private get grants(){return new SenderGrants(this.db,(w,a,action,meta)=>this.setup.audit(w,a,action,meta));}
+  private get grants(){return new SenderGrants(this.db);}
   private async grantAdmin(r:Request,w:string,write=false){const m=await this.access(r,w,write);if(!admins.includes(m.role))fail('Only workspace Owners and Admins can manage sender access.',403);return m;}
   @Get('workspaces/:workspaceId/sending/sender-grants') async senderGrants(@Req()r:Request,@Param('workspaceId')w:string,@Query()q:Record<string,string>){await this.grantAdmin(r,w);return this.grants.list(w,q);}
   @Get('workspaces/:workspaceId/sending/sender-grants/diagnostics') async senderGrantDiagnostics(@Req()r:Request,@Param('workspaceId')w:string){await this.grantAdmin(r,w);return this.grants.diagnostics(w);}

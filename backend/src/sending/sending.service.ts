@@ -16,7 +16,7 @@ import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
 import { domainReadiness } from './domain-authentication';
 import { resendCampaignEnabled } from './resend-campaign';
 import { deliveryState } from './delivery-state';
-import { reportShadowAuthorization, senderAuthorizationIssues, senderGrantsEnforced } from './sender-authorization';
+import { evaluateShadowAuthorization, reportShadowResume, senderAuthorizationIssues, senderGrantsEnforced, settleShadowEvaluations } from './sender-authorization';
 
 type Tx=Prisma.TransactionClient;
 const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
@@ -36,7 +36,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   onModuleInit(){this.stopping=false;this.timer=setInterval(()=>void this.tick().catch(()=>this.reportWorkerFailure()),500);}
   stopPolling(){if(this.timer)clearInterval(this.timer);}
   private reportWorkerFailure(){if(Date.now()-this.lastFailureLog>60000){this.lastFailureLog=Date.now();console.warn('Sending worker operation failed. Check database availability; durable leases will recover. No recipient is automatically resent after possible submission.');}}
-  async onModuleDestroy(){this.stopping=true;this.stopPolling();while(this.ticking)await new Promise(r=>setTimeout(r,20));await Promise.allSettled([...this.active.values()]);}
+  async onModuleDestroy(){this.stopping=true;this.stopPolling();while(this.ticking)await new Promise(r=>setTimeout(r,20));await Promise.allSettled([...this.active.values()]);await settleShadowEvaluations();}
   // An armed job must still pass the DNS (1 hour) and provider-connection
   // (24 hours) freshness gates at its due time and for every recipient. Rather
   // than pausing every scheduled send, the worker re-runs the same read-only
@@ -68,9 +68,10 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const platform=await tx.platformSendingControl.findUnique({where:{id:'global'}});
     const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.actorUserId}}});
     if(!member||member.status!=='ACTIVE'||!operators.includes(member.role))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
-    // Per-sender authorization. Shadow mode (default) only reports; enforcement blocks at every gate.
-    const authorization=await senderAuthorizationIssues(tx,job);
-    if(authorization.length){if(senderGrantsEnforced())errors.push(...authorization);else reportShadowAuthorization(job,authorization);}
+    // Per-sender authorization. Enforced: evaluated in this transaction and fails closed (a lookup
+    // error fails this dispatch step). Shadow (default): observational only, on the root client,
+    // outside this transaction and not awaited, so it can never abort, delay or fail dispatch.
+    if(senderGrantsEnforced())errors.push(...await senderAuthorizationIssues(tx,job));else evaluateShadowAuthorization(this.db,job);
     if(process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||platform?.suspended)errors.push('PLATFORM_SUSPENDED');
     if(setting.suspended)errors.push('WORKSPACE_SUSPENDED');
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');
@@ -126,10 +127,15 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   }
   async control(w:string,id:string,actor:string,action:string){return this.db.$transaction(async tx=>{
     const c=await this.lock(tx,w,id);const job=await tx.campaignSendJob.findFirst({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN',state:{in:activeJobs}},orderBy:{createdAt:'desc'},include:LIVE_INCLUDE});if(!job)fail('No active dispatch job',409);
-    if(action==='resume'){if(job!.state!=='PAUSED')fail('Only paused jobs can resume',409);const checks=await this.problems(job,tx);if(checks.errors.length)dispatchBlocked(checks.errors,'Resume');await tx.campaignSendJob.update({where:{id:job!.id},data:{state:job!.preparedAt?'QUEUED':'PREPARING',reason:null}});await tx.campaign.update({where:{id},data:{status:job!.mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});}
+    let resumeAudit={};
+    if(action==='resume'){if(job!.state!=='PAUSED')fail('Only paused jobs can resume',409);
+      const administrative=job!.actorUserId!==actor,resumer=administrative?await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:w,userId:actor}}}):null;
+      if(administrative&&!(resumer&&resumer.status==='ACTIVE'&&['OWNER','ADMIN'].includes(resumer.role))){if(senderGrantsEnforced())fail('Only the person who dispatched this campaign, or a workspace Owner or Admin, can resume it.',403);reportShadowResume(job!,actor);}
+      resumeAudit={originalDispatcherUserId:job!.actorUserId,administrative};
+      const checks=await this.problems(job,tx);if(checks.errors.length)dispatchBlocked(checks.errors,'Resume');await tx.campaignSendJob.update({where:{id:job!.id},data:{state:job!.preparedAt?'QUEUED':'PREPARING',reason:null}});await tx.campaign.update({where:{id},data:{status:job!.mode==='CAPTURE'?'READY_TO_SEND':'SENDING'}});}
     else if(action==='pause'){await tx.campaignSendJob.update({where:{id:job!.id},data:{state:'PAUSED',reason:'PAUSED_BY_CONTRIBUTOR'}});await tx.campaign.update({where:{id},data:{status:'PAUSED'}});}
     else if(action==='cancel'){await tx.campaignSendJob.update({where:{id:job!.id},data:{state:'CANCELLED',reason:'CANCELLED_BY_CONTRIBUTOR',completedAt:new Date()}});await tx.campaignRecipient.updateMany({where:{jobId:job!.id,state:{in:['QUEUED','DEFERRED']}},data:{state:'CANCELLED',processedAt:new Date(),reason:'CAMPAIGN_CANCELLED'}});await tx.campaignSchedule.updateMany({where:{workspaceId:w,campaignId:id,status:'SCHEDULED'},data:{status:'CANCELLED',cancelledAt:new Date()}});await tx.campaign.update({where:{id},data:{status:'CANCELLED',scheduledAt:null,approvedAt:null,approvedBy:null}});await tx.campaignApproval.updateMany({where:{id:job!.approvalId},data:{status:'INVALIDATED'}});}
-    else fail('Invalid dispatch action');await tx.auditEvent.create({data:{workspaceId:w,actorUserId:actor,action:'sending.'+action,metadata:{jobId:job!.id,version:c.version}}});return tx.campaignSendJob.findUnique({where:{id:job!.id}});
+    else fail('Invalid dispatch action');await tx.auditEvent.create({data:{workspaceId:w,actorUserId:actor,action:'sending.'+action,metadata:{jobId:job!.id,version:c.version,...resumeAudit}}});return tx.campaignSendJob.findUnique({where:{id:job!.id}});
   });}
   private async eligible(tx:Tx,w:string,snapshot:any,recipient:any){if(!recipient.contactId)return null;try{mailbox(recipient.email);}catch{return null;}const contact=await tx.contact.findFirst({where:{AND:[approvedWhere(w,snapshot),{id:recipient.contactId,normalizedEmail:recipient.normalizedEmail,email:recipient.email}]}});if(!contact||!contact.consentSource?.trim())return null;if(await tx.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId:w,normalizedEmail:contact.normalizedEmail}}}))return null;return contact;}
   private async prepare(){

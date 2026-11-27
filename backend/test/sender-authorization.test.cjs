@@ -1,7 +1,7 @@
 // Sender authorization unit tests: pure rules with an in-memory transaction double.
 // No database, network, provider or email.
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {senderAuthorizationIssues,reportShadowAuthorization,senderAuthorizationTelemetry,senderGrantsEnforced,normalizeSenderEmail}=require('../dist/sending/sender-authorization');
+const {senderAuthorizationIssues,reportShadowAuthorization,reportShadowResume,senderAuthorizationTelemetry,senderGrantsEnforced,normalizeSenderEmail,evaluateShadowAuthorization,shadowEvaluation,settleShadowEvaluations}=require('../dist/sending/sender-authorization');
 const {dispatchIssues}=require('../dist/sending/dispatch-readiness');
 
 const W='11111111-1111-4111-8111-111111111111',S='22222222-2222-4222-8222-222222222222',A='33333333-3333-4333-8333-333333333333',B='44444444-4444-4444-8444-444444444444',R='55555555-5555-4555-8555-555555555555',J='66666666-6666-4666-8666-666666666666';
@@ -77,4 +77,51 @@ test('shadow telemetry is identifiers-only, allow-listed and throttled',()=>{
 test('new dispatch codes have actionable guidance',()=>{
   const [a,b]=dispatchIssues(['SENDER_NOT_AUTHORIZED_FOR_ACTOR','GOOGLE_CONNECTION_NOT_OWNED']);
   assert.match(a.message,/Owner or Admin to grant you access/);assert.match(b.message,/Only the person who connected this Google account/);
+});
+
+// ---- Phase 2.1 hardening ----
+function capture(){const lines=[],write=senderAuthorizationTelemetry.write;senderAuthorizationTelemetry.write=e=>lines.push(e);senderAuthorizationTelemetry.seen.clear();shadowEvaluation.evaluatedAt.clear();return {lines,restore(){senderAuthorizationTelemetry.write=write;senderAuthorizationTelemetry.seen.clear();shadowEvaluation.evaluatedAt.clear();}};}
+
+test('L2: every mode except local CAPTURE requires sender authorization, including future providers',async()=>{
+  for(const mode of ['SMTP','RESEND','FUTURE_PROVIDER','',undefined])assert.deepEqual(await senderAuthorizationIssues(tx(),job({mode})),['SENDER_NOT_AUTHORIZED_FOR_ACTOR'],String(mode));
+  assert.deepEqual(await senderAuthorizationIssues(tx({grants:[grant()]}),job({mode:'FUTURE_PROVIDER'})),[]);
+  assert.deepEqual(await senderAuthorizationIssues(tx(),job({mode:'CAPTURE'})),[]);
+});
+
+test('M1: shadow evaluation contains lookup failures (missing table and generic errors) and logs only an error class',async()=>{
+  const c=capture();
+  try{
+    const missing={senderGrant:{findFirst:async()=>{const e=new Error('The table `public.SenderGrant` does not exist for secret-person@example.test');e.code='P2021';throw e;}},googleEmailConnection:{findFirst:async()=>null}};
+    const run=evaluateShadowAuthorization(missing,job({sender:{email:'secret-person@example.test'}}));
+    assert.ok(run instanceof Promise);await assert.doesNotReject(run);
+    const generic={senderGrant:{findFirst:async()=>{throw new TypeError('connection reset by peer 10.0.0.5');}},googleEmailConnection:{findFirst:async()=>null}};
+    await assert.doesNotReject(evaluateShadowAuthorization(generic,job({id:B})));
+    const syncThrow={get senderGrant(){throw new Error('client destroyed');},googleEmailConnection:{findFirst:async()=>null}};
+    await assert.doesNotReject(evaluateShadowAuthorization(syncThrow,job({id:S})));
+    assert.deepEqual(c.lines.map(l=>[l.outcome,l.errorClass]),[['SHADOW_EVALUATION_FAILED','P2021'],['SHADOW_EVALUATION_FAILED','UNCLASSIFIED'],['SHADOW_EVALUATION_FAILED','UNCLASSIFIED']]);
+    assert.doesNotMatch(JSON.stringify(c.lines),/@|does not exist|10\.0\.0\.5|destroyed|secret/);
+    assert.deepEqual(Object.keys(c.lines[0]).sort(),['actorUserId','campaignId','context','errorClass','event','jobId','mode','outcome','senderId','workspaceId'].sort());
+  }finally{c.restore();}
+});
+
+test('M1: shadow evaluation is throttled per job, reports would-block, stays silent when authorized and can be settled',async()=>{
+  const c=capture();
+  try{
+    let lookups=0;const counting={senderGrant:{findFirst:async()=>{lookups++;return null;}},googleEmailConnection:{findFirst:async()=>null}};
+    await evaluateShadowAuthorization(counting,job(),1000);assert.equal(evaluateShadowAuthorization(counting,job(),1000+shadowEvaluation.intervalMs-1),undefined);
+    assert.equal(lookups,1);assert.equal(c.lines.length,1);assert.equal(c.lines[0].outcome,'WOULD_BLOCK');
+    await evaluateShadowAuthorization(counting,job(),1000+shadowEvaluation.intervalMs);assert.equal(lookups,2);
+    await evaluateShadowAuthorization(tx({grants:[grant()]}),job({id:S}));assert.equal(c.lines.length,1,'authorized: no report');
+    let release;const slow={senderGrant:{findFirst:()=>new Promise(r=>{release=()=>r(null);})},googleEmailConnection:{findFirst:async()=>null}};
+    evaluateShadowAuthorization(slow,job({id:R}));assert.equal(shadowEvaluation.pending.size,1);let settled=false;const done=settleShadowEvaluations().then(()=>settled=true);
+    await new Promise(r=>setTimeout(r,10));assert.equal(settled,false);release();await done;assert.equal(shadowEvaluation.pending.size,0);
+  }finally{c.restore();}
+});
+
+test('M2: shadow resume telemetry names the resuming user by id only',()=>{
+  const c=capture();
+  try{assert.equal(reportShadowResume(job(),B),true);assert.equal(reportShadowResume(job(),B),false,'throttled');const e=c.lines[0];
+    assert.deepEqual({outcome:e.outcome,issues:e.issues,context:e.context,resumingUserId:e.resumingUserId,actorUserId:e.actorUserId},{outcome:'WOULD_BLOCK',issues:['RESUME_NOT_AUTHORIZED'],context:'RESUME',resumingUserId:B,actorUserId:A});
+    reportShadowResume(job({id:B}),'not-a-uuid@example.test');assert.equal(c.lines[1].resumingUserId,undefined);assert.doesNotMatch(JSON.stringify(c.lines),/@/);
+  }finally{c.restore();}
 });
