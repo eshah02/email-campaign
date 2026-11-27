@@ -8,7 +8,7 @@ import { TransactionalEmail } from './transactional-email';
 import { base32,checkPassword,decryptMfa,deny,digest,email,encryptMfa,hashPassword,mfaConfigured,password,randomToken,recoveryHash,totpStep } from './crypto';
 // Display label shown by authenticator apps for NEW enrollments only. It is not stored and not part of
 // TOTP verification (secret + time step only), so entries enrolled under the former label keep working.
-export const MFA_ISSUER='Campaign Genz';
+export const MFA_ISSUER='EmailGenZ';
 import { cookieValue,Session,setAuthenticated } from './request-security';
 import { extensionsEnabled } from './security-settings';
 type Tx=Prisma.TransactionClient;

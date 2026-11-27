@@ -1,4 +1,4 @@
-// Campaign Genz branding of remaining backend user-visible text, and authenticator-issuer compatibility.
+// EmailGenZ branding of remaining backend user-visible text, and authenticator-issuer compatibility.
 // In-memory database only; no network, no email.
 const {test}=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const {memoryDatabase}=require('./auth-memory.cjs');
@@ -12,16 +12,16 @@ async function setup(){const db=memoryDatabase(),user=await db.user.create({data
 const nowCode=(secret,offset=0)=>c.totp(secret,Math.floor(Date.now()/30000)+offset);
 const parse=uri=>{const u=new URL(uri);return {type:u.host,label:decodeURIComponent(u.pathname.slice(1)),params:Object.fromEntries(u.searchParams)};};
 
-test('new authenticator enrollments show Campaign Genz; URI parameters otherwise unchanged',()=>settings(async()=>{
- assert.equal(MFA_ISSUER,'Campaign Genz');
+test('new authenticator enrollments show EmailGenZ; URI parameters otherwise unchanged',()=>settings(async()=>{
+ assert.equal(MFA_ISSUER,'EmailGenZ');
  const {db,auth,actor}=await setup();const setupResult=await auth.mfaSetup(req,actor,{password:PASS});
- assert.match(setupResult.uri,/^otpauth:\/\/totp\/Campaign%20Genz%3Asynthetic%40example\.test\?secret=[A-Z2-7]{32}&issuer=Campaign%20Genz&algorithm=SHA1&digits=6&period=30$/);
+ assert.match(setupResult.uri,/^otpauth:\/\/totp\/EmailGenZ%3Asynthetic%40example\.test\?secret=[A-Z2-7]{32}&issuer=EmailGenZ&algorithm=SHA1&digits=6&period=30$/);
  const {type,label,params}=parse(setupResult.uri);
- assert.equal(type,'totp');assert.equal(label,'Campaign Genz:synthetic@example.test');
- assert.deepEqual(params,{secret:setupResult.secret,issuer:'Campaign Genz',algorithm:'SHA1',digits:'6',period:'30'});
+ assert.equal(type,'totp');assert.equal(label,'EmailGenZ:synthetic@example.test');
+ assert.deepEqual(params,{secret:setupResult.secret,issuer:'EmailGenZ',algorithm:'SHA1',digits:'6',period:'30'});
  assert.doesNotMatch(setupResult.uri,OLD);assert.equal(setupResult.expiresIn,600);
  // The issuer is never persisted: only the encrypted pending secret is stored.
- const row=db.rows('user')[0];assert.ok(!Object.keys(row).some(k=>/issuer/i.test(k)));assert.doesNotMatch(JSON.stringify(row,(k,v)=>typeof v==='bigint'?String(v):v),/Campaign Genz|CampaignOS/);
+ const row=db.rows('user')[0];assert.ok(!Object.keys(row).some(k=>/issuer/i.test(k)));assert.doesNotMatch(JSON.stringify(row,(k,v)=>typeof v==='bigint'?String(v):v),/EmailGenZ|CampaignOS/);
  await auth.mfaChange(req,actor,{password:PASS,code:nowCode(setupResult.secret)},'enable',{cookie(){}});
  assert.ok(db.rows('user')[0].mfaEnabledAt instanceof Date);assert.equal(c.decryptMfa(row.id,db.rows('user')[0].mfaSecret),setupResult.secret);
 }));
@@ -46,7 +46,7 @@ test('public sender confirmation page is branded and still posts the same token'
  const controller=Object.create(SendingController.prototype),headers={};let html='';
  const res={setHeader:(k,v)=>{headers[k]=v;},type(){return this;},send(v){html=v;return this;}};
  controller.confirmPage('tok_"<x>',res);
- assert.match(html,/CAMPAIGN GENZ<\/small>/);assert.match(html,/for your Campaign Genz workspace\./);assert.doesNotMatch(html,OLD);
+ assert.match(html,/EMAILGENZ<\/small>/);assert.match(html,/for your EmailGenZ workspace\./);assert.doesNotMatch(html,OLD);
  assert.match(html,/<form method="post" action="\/api\/public\/sender-confirmation"><input type="hidden" name="token" value="tok_&quot;&lt;x&gt;">/);
  assert.equal(headers['Cache-Control'],'no-store');assert.match(headers['Content-Security-Policy'],/form-action 'self'/);
 });

@@ -77,8 +77,8 @@ test('explicit opt-in with every other gate satisfied submits exactly one reques
   assert.equal(init.headers.Authorization,'Bearer re_mock_domain_key');
   assert.deepEqual(body.to,['hello@news.example.test']);assert.equal(body.cc,undefined);assert.equal(body.bcc,undefined);
   assert.match(body.from,/<hello@news\.example\.test>$/);assert.equal(body.tags[0].value,'sender_confirmation');
-  assert.equal(body.subject,'Confirm your Campaign Genz sender identity');assert.doesNotMatch(body.subject+body.text.split('https://')[0],/campaign\s*os/i); // fixture host is campaignos.example.test
-  assert.match(body.text,/^Confirm this Campaign Genz sender identity within 24 hours: https:\/\/campaignos\.example\.test\/api\/public\/sender-confirmation\?token=[A-Za-z0-9_-]{43}$/);
+  assert.equal(body.subject,'Confirm your EmailGenZ sender identity');assert.doesNotMatch(body.subject+body.text.split('https://')[0],/campaign\s*os/i); // fixture host is campaignos.example.test
+  assert.match(body.text,/^Confirm this EmailGenZ sender identity within 24 hours: https:\/\/campaignos\.example\.test\/api\/public\/sender-confirmation\?token=[A-Za-z0-9_-]{43}$/);
   // Token is stored hashed with a 24h expiry and bound to the connection version.
   const data=h.state.updates[0].data,token=body.text.split('token=')[1];
   assert.notEqual(data.confirmationHash,token);assert.match(data.confirmationHash,/^[a-f0-9]{64}$/);assert.equal(data.confirmedRelayVersion,3);

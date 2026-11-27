@@ -6,7 +6,7 @@ export function appOrigin(){const u=new URL(process.env.APP_ORIGIN||'http://loca
 type Message={to:string;subject:string;text:string;from?:string};
 // Customer-facing brand for account emails. Display text only: sender address, idempotency keys,
 // token handling and URLs are unaffected.
-export const AUTH_EMAIL_BRAND='Campaign Genz';
+export const AUTH_EMAIL_BRAND='EmailGenZ';
 const FOOTER=`\n\n— ${AUTH_EMAIL_BRAND}`;
 export const authEmailSubjects={VERIFY:`Verify your ${AUTH_EMAIL_BRAND} email`,RESET:`Reset your ${AUTH_EMAIL_BRAND} password`,SECURITY:`${AUTH_EMAIL_BRAND} account security changed`,INVITE:`Your ${AUTH_EMAIL_BRAND} workspace invitation`} as const;
 type Payload={message:Message;authVersion:number;invitationId?:string};

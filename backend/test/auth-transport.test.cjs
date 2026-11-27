@@ -27,5 +27,5 @@ test('all dedicated account credential forms use the hardened transport and keep
   for(const name of ['auth-portal','account-security','change-password','workspace-mfa-policy']){
     const source=fs.readFileSync(path.join(root,'frontend/components/auth',name+'.tsx'),'utf8');assert.match(source,/authApi as api.*from '\.\/auth-api'/);assert.doesNotMatch(source,/from '\.\.\/\.\.\/lib\/api'/);
   }
-  const portal=fs.readFileSync(path.join(root,'frontend/components/auth/auth-portal.tsx'),'utf8');assert.match(portal,/mode==='login'\?'current-password':'new-password'/);assert.match(portal,/Never enter your Google password here/);
+  const portal=fs.readFileSync(path.join(root,'frontend/components/auth/auth-portal.tsx'),'utf8');assert.match(portal,/mode==='login'\?'current-password':'new-password'/);assert.match(portal,/Your Gmail password isn't needed./);
 });
