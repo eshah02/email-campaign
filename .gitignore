@@ -16,10 +16,16 @@
 **/playwright-report/
 
 *.dump
+*.dump.enc
+*.dump.partial
+emailgenz-*.manifest.json
+emailgenz-*.restore-verify-*.json
 *.sql
 # Preserve Prisma schema migrations
 !backend/prisma/migrations/**/migration.sql
 !backend/scripts/auth-schema-catalog.sql
+# Phase 5 operations SQL (read-only roles)
+!backend/scripts/ops/sql/*.sql
 *.log
 **/.next-qa/
 **/.next-security/

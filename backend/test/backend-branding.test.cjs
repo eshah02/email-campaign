@@ -27,6 +27,9 @@ test('new authenticator enrollments show EmailGenZ; URI parameters otherwise unc
 }));
 
 test('authenticators enrolled under the former CampaignOS label keep verifying (login, re-auth, replay protection)',()=>settings(async()=>{
+ // Codes below are computed from the current 30 s TOTP step; never start within 6 s of a step
+ // boundary, or a step change mid-test makes the "previous step" code two steps old (flaky).
+ const left=30000-Date.now()%30000;if(left<6000)await new Promise(r=>setTimeout(r,left+100));
  const {db,user,auth,actor}=await setup();
  // Exactly what the previous release produced and stored for an enrolled user.
  const secret=c.base32(crypto.randomBytes(20)),legacyUri=`otpauth://totp/${encodeURIComponent('CampaignOS:'+user.email)}?secret=${secret}&issuer=CampaignOS&algorithm=SHA1&digits=6&period=30`;
