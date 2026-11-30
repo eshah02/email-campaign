@@ -160,3 +160,36 @@ untouched. Without the fix, the CI job would fail at random about 5% of the time
 
 **Phase 5 is not complete.** The local foundation is built and proven. Completing it needs
 approvals A1–A9 and GitHub and Vercel access.
+
+## Addendum, 2026-11-30: production approval plan
+
+Commit `776f3de` is unchanged. One further local commit adds:
+
+- [docs/operations/production-approval-plan.md](docs/operations/production-approval-plan.md):
+  13 separately approvable production steps (S1–S13), each with action, impact, risks,
+  pre-checks, verification, rollback and downtime. It also covers:
+  - the key-saving procedure;
+  - the PITR restart and maintenance window;
+  - a restore approach that keeps customer-data exposure minimal;
+  - the `API_PROXY_ORIGIN` finding;
+  - the readiness check proposal;
+  - duplicate-email prevention;
+  - the access list;
+  - the final checklist.
+- `backend/scripts/ops/key-check.cjs` and `db-restore-verify.cjs --check-keys`: prove that the
+  password-manager copies of the four keys decrypt every encrypted value in a restored backup
+  and re-create every unsubscribe token. Values are decrypted in memory; the output is counts
+  and fingerprints only. New unit tests: 2. The backup drill now seeds encrypted data and checks
+  that the right keys pass and a wrong key fails.
+- `readonly-roles.sql` now sets `lock_timeout = 3s`. A `GRANT` therefore fails fast instead of
+  queueing behind a lock and stalling application queries.
+- The CI **Database** job now builds the backend before the drills (the key check uses the
+  compiled application crypto).
+
+Re-verified locally: backend type check passes; backend unit **300/300**; read-only role drill
+**48/48**; backup drill **15/15**. Frontend and integration code were not changed after the
+earlier run.
+
+`API_PROXY_ORIGIN` investigation: the backend never reads it (it is a Vercel setting copied
+into Railway), and URL parsing strips the leading tab, so it has no functional effect. The fix
+is to remove it from Railway with the next backend deploy and confirm the Vercel value (step S12).

@@ -93,7 +93,13 @@ connects to production or to port 5432. It passes only if all of these hold:
 5. Every constraint is restored and validated.
 
 It also lists any repository migrations the backup does not contain, which shows whether the
-current code can run against it. The restored copy is deleted afterwards (`--keep` retains it
+current code can run against it.
+
+Add `--check-keys`, with the four application keys from the password manager in `KEYCHECK_*`
+variables, to prove those keys still decrypt **every** encrypted value in the backup and
+re-create every unsubscribe token. It also lists any key id that is used but missing. The
+values are decrypted in memory, and only counts and fingerprints are printed. See
+[production-approval-plan.md](production-approval-plan.md) step S5. The restored copy is deleted afterwards (`--keep` retains it
 for investigation; delete it when done). A `.restore-verify-*.json` report, containing no
 customer data, is written next to the manifest. Keep it as evidence.
 
@@ -127,10 +133,12 @@ Follow [recovery-and-rollback.md](recovery-and-rollback.md#3-database-restore). 
 | `backend/scripts/ops/backup-format.cjs` | AES-256-GCM envelope (key fingerprint only in the manifest) |
 | `backend/scripts/ops/backup-drill.cjs` | End-to-end drill on synthetic data; runs in CI (job **Database**) |
 
-Local drill result on 2026-11-29: **13/13 checks passed.** The drill:
+Local drill result on 2026-11-30: **15/15 checks passed.** The drill:
 
 - backed up 85 tables through the read-only `emailgenz_backup` role, encrypted;
-- restored into a second new cluster with 225 rows, every table matching and 880 constraints valid;
+- restored into a second new cluster with 229 rows, every table matching and 880 constraints valid;
+- decrypted every encrypted value in the restore with the right keys (SMTP credentials under two
+  key generations, an MFA secret, a queued account email), and caught a wrong MFA key;
 - showed that writes made after the backup were correctly absent from the restore;
 - rejected a wrong key, a missing key, a single flipped bit, a flipped bit with a forged
   manifest, a plaintext output and an output inside the repository.

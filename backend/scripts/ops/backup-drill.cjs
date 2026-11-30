@@ -37,6 +37,28 @@ async function main() {
       INSERT INTO "Membership"(id,"workspaceId","userId",role) VALUES ('m1','w1','u1','OWNER'),('m2','w1','u2','EDITOR');
       INSERT INTO "Contact"(id,"workspaceId",email,"normalizedEmail","firstName","customFields","updatedAt")
         SELECT 'c'||g,'w1','Contact'||g||'@example.test','contact'||g||'@example.test','Name '||g, jsonb_build_object('n',g,'unicode','Zoë ✓'), now() FROM generate_series(1,200) g;`);
+    // Encrypted application data, made with the app's own code (dist/) and drill-only keys,
+    // so the restore can prove the keys still decrypt it (two SMTP key generations).
+    const rnd = () => crypto.randomBytes(32).toString('base64');
+    const appKeys = { SMTP_CREDENTIAL_KEYS: JSON.stringify({ drill_v1: rnd(), drill_v2: rnd() }), SMTP_ACTIVE_KEY_ID: 'drill_v2', AUTH_MFA_KEYS: JSON.stringify({ drill_mfa: rnd() }), AUTH_MFA_ACTIVE_KEY_ID: 'drill_mfa', AUTH_EMAIL_KEYS: JSON.stringify({ drill_mail: rnd() }), AUTH_EMAIL_ACTIVE_KEY_ID: 'drill_mail', UNSUBSCRIBE_SIGNING_KEY: rnd() };
+    const dist = path.resolve(__dirname, '../../dist');
+    const sealed = (() => {
+      const saved = { ...process.env }; Object.assign(process.env, appKeys);
+      try {
+        const { encryptCredentials } = require(path.join(dist, 'sending/security.js'));
+        const { encryptMfa } = require(path.join(dist, 'auth/crypto.js'));
+        const { sealMail } = require(path.join(dist, 'auth/security-settings.js'));
+        process.env.SMTP_ACTIVE_KEY_ID = 'drill_v1'; const r1 = encryptCredentials('w1', 'relay1', { password: 'drill-only' });
+        process.env.SMTP_ACTIVE_KEY_ID = 'drill_v2'; const r2 = encryptCredentials('w1', 'relay2', { password: 'drill-only' });
+        return { r1, r2, mfa: encryptMfa('u1', 'JBSWY3DPEHPK3PXP'), mail: sealMail('mail1', { to: 'drill1@example.test' }) };
+      } finally { for (const k of Object.keys(appKeys)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+    })();
+    source.sql(db, `
+      INSERT INTO "SmtpRelayConnection"(id,"workspaceId",label,host,port,"tlsMode",credentials,"updatedAt") VALUES ('relay1','w1','old key','smtp.example.test',587,'STARTTLS','${sealed.r1}',now()),('relay2','w1','new key','smtp.example.test',587,'STARTTLS','${sealed.r2}',now());
+      UPDATE "User" SET "mfaSecret"='${sealed.mfa}', "mfaEnabledAt"=now() WHERE id='u1';
+      INSERT INTO "AuthMail"(id,"userId",kind) VALUES ('mail1','u1','VERIFY_EMAIL');
+      INSERT INTO "AuthMailEnvelope"("jobId","payloadCiphertext","expiresAt") VALUES ('mail1','${sealed.mail}',now()+interval '1 day');`);
+
     // Backups run through the dedicated read-only role, exactly as in production.
     source.psqlFile(db, path.join(__dirname, 'sql/readonly-roles.sql'));
     const bkPass = crypto.randomBytes(24).toString('hex'); source.addSecret(bkPass);
@@ -59,8 +81,11 @@ async function main() {
     source.sql(db, `INSERT INTO "Contact"(id,"workspaceId",email,"normalizedEmail","updatedAt") SELECT 'late'||g,'w1','late'||g||'@example.test','late'||g||'@example.test',now() FROM generate_series(1,50) g; UPDATE "Workspace" SET name='changed after backup';`);
 
     // 3. Restore into a separate new cluster and verify.
-    const result = await verify({ manifestPath, port: RESTORE_PORT, key });
+    const result = await verify({ manifestPath, port: RESTORE_PORT, key, appKeys });
     record('restore into a new cluster passes every check', result.passed === true);
+    const kc = result.keyCheck, ok = l => kc.checks.find(c => c.label === l).ok;
+    record('restored encrypted data decrypts with the right keys (2 SMTP key generations, MFA, account mail)', kc.passed && ok('SMTP relay credentials') === 2 && ok('MFA secrets') === 1 && ok('Queued account emails') === 1);
+    await expectFailure('a wrong MFA key is caught by the key check', () => verify({ manifestPath, port: RESTORE_PORT, key, appKeys: { ...appKeys, AUTH_MFA_KEYS: JSON.stringify({ drill_mfa: rnd() }) } }), /Key check failed/, record);
     record('restore reflects the backup moment, not later writes', manifest.tables.Contact === 200 && result.totals.rows === manifest.totals.rows);
     record('restored copy deleted after verification', result.restoredCopy === 'deleted');
     summary = { manifest: path.basename(manifestPath), bytes: manifest.bytes, tables: result.totals.tables, rows: result.totals.rows, migrations: result.totals.migrations, constraints: result.totals.constraints, checks: result.checks };

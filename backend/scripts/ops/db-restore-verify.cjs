@@ -18,11 +18,12 @@ const fmt = require('./backup-format.cjs');
 const { createCluster } = require('./pg-local.cjs');
 
 function args(argv) {
-  const out = { keep: false, port: undefined };
+  const out = { keep: false, port: undefined, checkKeys: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--manifest') out.manifest = argv[++i];
     else if (a === '--keep') out.keep = true;
+    else if (a === '--check-keys') out.checkKeys = true;
     else if (a === '--port') out.port = Number(argv[++i]);
     else throw Error(`Unknown argument ${a}`);
   }
@@ -30,7 +31,7 @@ function args(argv) {
   return out;
 }
 
-async function verify({ manifestPath, keep = false, port, key = process.env.BACKUP_ENCRYPTION_KEY, log = () => {} }) {
+async function verify({ manifestPath, keep = false, port, key = process.env.BACKUP_ENCRYPTION_KEY, log = () => {}, appKeys = null }) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (manifest.format !== 'emailgenz-backup/1') throw Error('Unknown backup manifest format');
   const file = path.join(path.dirname(manifestPath), path.basename(manifest.file));
@@ -85,6 +86,15 @@ async function verify({ manifestPath, keep = false, port, key = process.env.BACK
       backupMigrationsNotInRepository: migrations.filter(m => !repoMigrations.includes(m)),
     };
     result.totals = { tables: Object.keys(tables).length, rows, migrations: migrations.length, constraints };
+
+    // Optional: prove the supplied application keys decrypt every encrypted value in this copy.
+    if (appKeys) {
+      const { checkKeys } = require('./key-check.cjs');
+      const query = sql => { const out = cluster.sql(db, sql).stdout; return out ? out.split(/\r?\n/).map(l => l.split('|')) : []; };
+      result.keyCheck = checkKeys({ query, keys: appKeys });
+      if (!result.keyCheck.passed) throw Object.assign(Error('Key check failed: some encrypted data cannot be decrypted with the supplied keys'), { keyCheck: result.keyCheck });
+      log('key check ok');
+    }
     result.passed = true;
     failed = false;
     return result;
@@ -97,13 +107,18 @@ async function verify({ manifestPath, keep = false, port, key = process.env.BACK
 if (require.main === module) {
   const opt = args(process.argv.slice(2));
   const manifestPath = path.resolve(opt.manifest);
-  verify({ manifestPath, keep: opt.keep, port: opt.port, log: m => console.error('  ' + m) })
+  let appKeys = null;
+  if (opt.checkKeys) {
+    appKeys = require('./key-check.cjs').keysFromEnv();
+    if (!Object.keys(appKeys).length) throw Error('--check-keys needs KEYCHECK_* variables (see docs/operations/production-approval-plan.md)');
+  }
+  verify({ manifestPath, keep: opt.keep, port: opt.port, log: m => console.error('  ' + m), appKeys })
     .then(r => {
       const out = manifestPath.replace(/\.manifest\.json$/, '') + `.restore-verify-${Date.now()}.json`;
       fs.writeFileSync(out, JSON.stringify({ ...r, verifiedAt: new Date().toISOString() }, null, 2));
       console.log(JSON.stringify({ ok: true, report: out, ...r }));
     })
-    .catch(e => { console.error(JSON.stringify({ ok: false, error: String(e.message || e) })); process.exitCode = 1; });
+    .catch(e => { console.error(JSON.stringify({ ok: false, error: String(e.message || e), ...(e.keyCheck ? { keyCheck: e.keyCheck } : {}) }, null, 1)); process.exitCode = 1; });
 }
 
 module.exports = { verify };

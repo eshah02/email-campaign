@@ -22,6 +22,10 @@
 
 \set ON_ERROR_STOP on
 BEGIN;
+-- GRANT briefly locks each table. Never queue behind a long lock: a queued GRANT would make
+-- the application's own queries on that table wait behind it. Fail fast and retry instead.
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '60s';
 
 DO $roles$
 BEGIN

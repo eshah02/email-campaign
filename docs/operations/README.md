@@ -9,6 +9,7 @@ Runbooks for operating EmailGenZ safely. They were written in Phase 5 (Productio
 | [staging.md](staging.md) | Creating or checking the staging environment |
 | [ci.md](ci.md) | Understanding CI failures; deploying (deploy gate) |
 | [recovery-and-rollback.md](recovery-and-rollback.md) | Anything is broken in production; the release checklist |
+| [production-approval-plan.md](production-approval-plan.md) | Authorising and executing the Phase 5 production steps one by one |
 
 ## Tools (`backend/scripts/ops/`)
 
@@ -20,7 +21,8 @@ None of these tools changes production:
 | Script | Touches | Purpose |
 | --- | --- | --- |
 | `db-backup.cjs` | Live DB, read-only | Encrypted, snapshot-consistent logical backup |
-| `db-restore-verify.cjs` | Local disposable cluster | Restore a backup and prove it is complete |
+| `db-restore-verify.cjs` | Local disposable cluster | Restore a backup and prove it is complete (`--check-keys`: prove the keys decrypt all of it) |
+| `key-check.cjs` | Restored copy only, in memory | Decrypt every encrypted value with given keys; counts and fingerprints only |
 | `readonly-verify.cjs` | Live DB, read-only, rolled back | Prove the read-only role cannot write or read secrets |
 | `staging-env-check.cjs` | Railway variables, read | Prove staging cannot send mail or share production secrets |
 | `env-snapshot.cjs` | Railway variables, read | Variable snapshot for recovery (no secret values) |

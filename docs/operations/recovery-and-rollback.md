@@ -134,12 +134,11 @@ four into the password manager is an owner action of the highest priority.
   - `CampaignRecipient`: `state`, `attemptCount`, `leaseUntil`, `acceptedAt`, `providerMessageId`.
 - **Stuck work.** A lease that expires (`leaseUntil` in the past) is reclaimed by the worker when
   sending resumes. Do not edit queue rows by hand.
-- **After a database restore, risk of duplicate sends.** Recipients that were sent after the
-  restore point appear unsent again. Before resuming:
-  1. Export the provider's sent log for the gap (Resend dashboard or events, Gmail sent folder).
-  2. Compare it with the restored `CampaignRecipient` rows.
-  3. Mark the affected campaigns or jobs paused in the app.
-  Resuming without reconciliation can e-mail the same people twice.
+- **After a database restore, risk of duplicate sends and lost opt-outs.** Recipients sent after
+  the restore point look unsent again, and unsubscribes or suppressions from that gap are
+  missing. Follow the step-by-step reconciliation in
+  [production-approval-plan.md, section 9](production-approval-plan.md#9-preventing-duplicate-campaign-emails-after-a-database-restore)
+  before any sending resumes.
 - **Resuming sending** is a separate, explicitly approved change. Phase 5 does not lift the hold.
 
 ## 7. Failed deployment handling
@@ -197,7 +196,7 @@ pass the health check, so check that sign-in works after every deploy.
 
 | Test | Where | Result |
 | --- | --- | --- |
-| Backup → encrypted restore into a new cluster, every table's row count matches, integrity failures detected | Local disposable clusters (synthetic data) | 13/13 passed |
+| Backup → encrypted restore into a new cluster, every table's row count matches, integrity failures detected | Local disposable clusters (synthetic data) | 15/15 passed (including key check) |
 | Migrations rebuild the full schema from empty, no drift, destructive scan | Local disposable cluster | Passed; drift detection proven to fail on a mismatched schema |
 | Read-only and backup roles deny every write | Local disposable cluster | 48/48 passed |
 | Production backup restore | Not run | Needs approval: backup setup plus either a local restore of a production dump or a PITR sibling restore |

@@ -111,8 +111,8 @@ jobs:
           /usr/lib/postgresql/18/bin/postgres --version
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Generate Prisma client
-        run: npx prisma generate
+      - name: Generate Prisma client and build (the backup drill uses the app's own crypto)
+        run: npx prisma generate && npm run build
       - name: Migrations apply cleanly, no drift, no unreviewed destructive SQL
         run: node scripts/ops/migration-check.cjs
       - name: Read-only roles deny every write and hide secrets
