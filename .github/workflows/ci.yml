@@ -1,0 +1,163 @@
+# EmailGenZ CI. Runs on every pull request and every push to main.
+# Uses no secrets and no production access: every database is a disposable local cluster
+# created inside the runner. Job names are checked by backend/scripts/ops/deploy-gate.cjs —
+# rename a job only together with REQUIRED in that file.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '24.18.0'
+  NEXT_TELEMETRY_DISABLED: '1'
+  PRISMA_HIDE_UPDATE_MESSAGE: '1'
+  CHECKPOINT_DISABLE: '1'
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate Prisma schema
+        run: npx prisma validate
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/ci
+      - name: Generate Prisma client
+        run: npx prisma generate
+      - name: Type check
+        run: npm run typecheck
+      - name: Build and unit tests
+        run: npm test
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type check
+        run: npm run typecheck
+      - name: Production build
+        run: npx next build
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: UI tests (mocked API, no network)
+        run: npx playwright test -c playwright.ui.config.ts
+      - name: Auth and campaign dispatch tests (mocked API, no network)
+        run: npx playwright test -c playwright.dispatch.config.ts
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: frontend/test-results
+          retention-days: 7
+
+  database:
+    name: Database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install PostgreSQL 18 client and server binaries (no default cluster)
+        working-directory: .
+        run: |
+          sudo install -d /etc/postgresql-common/createcluster.d
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/no-main.conf
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-18
+          /usr/lib/postgresql/18/bin/postgres --version
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate Prisma client and build (the backup drill uses the app's own crypto)
+        run: npx prisma generate && npm run build
+      - name: Migrations apply cleanly, no drift, no unreviewed destructive SQL
+        run: node scripts/ops/migration-check.cjs
+      - name: Read-only roles deny every write and hide secrets
+        run: node scripts/ops/readonly-role-drill.cjs
+      - name: Backup, encrypted restore into a new cluster, integrity failures detected
+        run: node scripts/ops/backup-drill.cjs
+
+  postgres-integration:
+    name: PostgreSQL integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install PostgreSQL 18 binaries (no default cluster)
+        working-directory: .
+        run: |
+          sudo install -d /etc/postgresql-common/createcluster.d
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/no-main.conf
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-18
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate Prisma client and build
+        run: npx prisma generate && npm run build
+      - name: API integration suites against a disposable cluster
+        # Profile opt-in is set here only, so unit tests elsewhere keep the default profile.
+        run: node scripts/run-webhook-recovery-isolated.cjs
+        env:
+          CI: 'true'
+          CAMPAIGNOS_QA_PROFILE: linux-ci
+          PG_BIN: /usr/lib/postgresql/18/bin
+      - name: Upload sanitized suite logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-integration-logs
+          path: /tmp/campaign-os.tmp/webhook-qa-*/*.log
+          retention-days: 7

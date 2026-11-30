@@ -34,6 +34,8 @@ async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=fals
       '/api/workspaces/qa/campaigns/qa-campaign/audience':{matched:1,eligible:1,risky:0,unknown:0,sample:[]},
       '/api/workspaces/qa/campaigns/qa-campaign/delivery':{jobs:[],job:null,items:[],total:0,page:1,counts:{},facts:{accepted:0,delivered:0,bounced:0,complained:0},recentEvents:[],observability:provider==='RESEND'?'Resend API acceptance is not delivery. Only verified signed Resend events confirm delivery, bounces and complaints.':'SMTP acceptance is not delivery. Configure a signed event bridge for delivery/bounce/complaint visibility.',externalEnabled:ready,connectionMode:ready?provider:null,blockers:ready?[]:['APPROVAL_REQUIRED','SENDER_CONNECTION_REQUIRED','SENDER_IDENTIFICATION_REQUIRED'],actions:{start:ready,pause:false,resume:false,cancel:false}},
     };
+    // Sender access (Phase 2/3) is an optional admin panel; the dashboard tolerates its absence.
+    if(/^\/api\/workspaces\/qa\/sending\/sender-grants(\/diagnostics)?$/.test(url.pathname))return route.fulfill({status:404,json:{message:'Not available in dispatch fixture'}});
     if(!(url.pathname in replies))throw Error('Unexpected campaign API fixture route: '+url.pathname);return route.fulfill({json:replies[url.pathname]});
   });
   await page.goto(infrastructure?'/#sending':'/#campaigns');if(infrastructure)return keys;await page.locator('.campaign-name').filter({hasText:'Ramin7'}).click();await page.locator('.campaign-steps button').filter({hasText:'Delivery'}).click();return keys;
