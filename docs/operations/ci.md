@@ -12,10 +12,10 @@
 
 | Job | What it proves |
 | --- | --- |
-| **Backend** | `npm ci`; `prisma validate`; `prisma generate`; TypeScript type check; NestJS build; all backend unit tests (`test/*.test.cjs`, 300 tests) |
+| **Backend** | `npm ci`; `prisma validate`; `prisma generate`; TypeScript type check; NestJS build; all backend unit tests (`test/*.test.cjs`, 308 tests) |
 | **Frontend** | `npm ci`; type check; production `next build`; Playwright UI suite (89) and auth + campaign dispatch suite (47), all against mocked APIs with external requests blocked |
 | **Database** | Every migration applies to an empty database; `migrate status` is clean; `schema.prisma` matches the migrations (no drift); no unreviewed destructive SQL; read-only role drill (48 checks); backup + encrypted restore drill with encryption key check (15 checks) |
-| **PostgreSQL integration** | The 8 API integration suites (131 tests: webhook recovery, domain onboarding, Resend campaigns, dispatch activation, scheduled dispatch, sender authorization, member admin, auth) against a disposable cluster, through the existing isolated runner |
+| **PostgreSQL integration** | The 8 API integration suites (132 tests: webhook recovery, domain onboarding, Resend campaigns, dispatch activation, scheduled dispatch, sender authorization, member admin, auth) against a disposable cluster, through the existing isolated runner |
 
 There is no ESLint configuration in the repository. Static checking is the TypeScript type check
 in both packages. Adding a linter would be a separate change.
