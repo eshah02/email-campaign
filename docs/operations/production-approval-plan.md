@@ -1,8 +1,8 @@
 # Production approval and execution plan (Phase 5)
 
-Prepared 2026-11-30 for the EmailGenZ owner. **Nothing in this plan has been executed.** Every
-production action below needs its own explicit approval: a single "yes" does not cover any
-other step.
+Prepared 2026-11-30 for the EmailGenZ owner. Every production action below needs its own
+explicit approval: a single "yes" does not cover any other step. **What has been executed, and
+what is blocked, is recorded in the [execution log](#execution-log) at the end.**
 
 - Code basis: branch `phase-5/production-foundation`. Commit `776f3de` is preserved; this plan
   adds one further local commit. Nothing is pushed.
@@ -552,4 +552,13 @@ Standing approvals that are **not** requested here:
 
 | Step | Started (UTC) | Finished (UTC) | Operator | Verification result | Notes |
 | --- | --- | --- | --- | --- | --- |
-| | | | | | |
+| S8 | 2026-11-30 18:57 | 2026-11-30 19:05 | Claude Code (owner-approved D1) | PR #1 opened; CI run 46490000454: all 4 jobs green on ubuntu-24.04 | The branch preview on Vercel failed in 7 s; Vercel production builds were unaffected |
+| S9 | 2026-11-30 19:19 | 2026-11-30 19:28 | Claude Code (owner-approved) | Merge commit `671cdab` (parents `c74b67f`, `5b96229`); CI run 46494031730 green; deploy gate DEPLOY ALLOWED | Branch protection and rulesets **blocked**: GitHub returns "Upgrade to GitHub Pro or make this repository public". No deploy-gate token created (the stored Git login was used in-process) |
+| Deploy | 2026-11-30 19:29 | 2026-11-30 19:31 | Claude Code (owner-approved) | Railway deployment `066593ac` SUCCESS; no pending migrations; health 200 directly and via Vercel; variables unchanged | Railway did not auto-deploy on merge; deployed by commit. Vercel production build of `671cdab` succeeded |
+| S2 | 2026-11-30 19:20 | 2026-11-30 19:20 | Claude Code | **Blocked**, nothing created | Railway: "Manual backups and backup schedules are only available for Pro workspaces" |
+| S3 | — | — | — | **Blocked** (same restriction as S2) | Needs Railway Pro |
+| S4 | 2026-11-30 19:23 | — | Claude Code | **Blocked**, no role created | `railway connect --ssh` port forwarding refused by Railway's SSH gateway ("run ssh -L … with a shell or command, not -N"); `railway ssh` requires a registered SSH key (the local private key is missing). A dedicated key was generated locally but registering it needs the owner |
+| S5, S6, S7 | — | — | — | **Blocked** | S5 needs S4 (database access) and BitLocker confirmation; S6 requires a verified S5; S7 requires S6 |
+| S10 | 2026-11-30 19:35 | — | Claude Code | **Partial.** Environment `staging` (empty, not duplicated), `Postgres-lJpR`, service `email-campaign-staging`, variables and fresh secrets set; staging safety check **SAFE 27/27** | Service settings (root directory `/backend`, build, start, pre-deploy, health check) could not be applied with Railway CLI 5.77.1 (`environment edit` reports "No changes"); set them in the dashboard, then deploy. No staging domain yet. Sign-in acceptance needs test addresses and a staging Resend key (or a seeded account) |
+| S11 | — | — | — | **Blocked** | No Vercel access |
+| S13 | 2026-11-30 19:40 | — | Claude Code | PR #2 opened: `/api/health/ready`; unit 308/308, integration 132/132 locally | Separate review; not merged or deployed |
