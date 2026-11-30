@@ -29,6 +29,11 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
   async function good(actor,route,method='GET',body){const r=await request(actor,route,method,body);assert.ok(r.status<300,`Expected success for ${method} ${route}: ${r.status}`);return r.data;}
   async function delivery(address,kind){const count=mail.captures.length;for(let i=0;i<20;i++){await mail.tick();const item=mail.captures.slice(count).find(item=>item.to===address&&item.text.includes('/auth/'+kind));if(item){const match=item.text.match(/#token=([A-Za-z0-9_-]{43})/);assert.ok(match);return match[1];}}throw Error('Expected a local capture, not external delivery');}
   try{
+    await t.test('readiness: migrated database is ready, liveness unchanged',async()=>{
+      const ready=await fetch(base+'/api/health/ready');assert.equal(ready.status,200);assert.deepEqual(await ready.json(),{ok:true,database:'ok',schema:'current'});
+      const head=await fetch(base+'/api/health/ready',{method:'HEAD'});assert.equal(head.status,200);
+      const live=await fetch(base+'/api/health');assert.equal(live.status,200);assert.deepEqual(await live.json(),{ok:true,service:'email-saas-api'});
+    });
     await t.test('registration default/review gates, validation and no premature session',async()=>{
       process.env.AUTH_REGISTRATION_MODE='closed';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret})).status,403);
       process.env.AUTH_REGISTRATION_MODE='open';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:'short'})).status,400);
