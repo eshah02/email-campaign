@@ -117,6 +117,8 @@ jobs:
         run: node scripts/ops/migration-check.cjs
       - name: Read-only roles deny every write and hide secrets
         run: node scripts/ops/readonly-role-drill.cjs
+      - name: Application role can use every table but change no schema; migrations use the owner
+        run: node scripts/ops/app-role-drill.cjs
       - name: Backup, encrypted restore into a new cluster, integrity failures detected
         run: node scripts/ops/backup-drill.cjs
 
