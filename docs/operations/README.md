@@ -6,6 +6,8 @@ Runbooks for operating EmailGenZ safely. They were written in Phase 5 (Productio
 | --- | --- |
 | [backup-and-restore.md](backup-and-restore.md) | Setting up backups, taking an off-platform backup, proving a backup can be restored |
 | [readonly-database-access.md](readonly-database-access.md) | Inspecting production data safely; creating or rotating the read-only roles |
+| [application-role.md](application-role.md) | The application's least-privilege database role; switching `DATABASE_URL`; migrations on a separate owner connection |
+| [sending-kill-switch.md](sending-kill-switch.md) | The database-level campaign-sending hold (`PlatformSendingControl`) |
 | [staging.md](staging.md) | Creating or checking the staging environment |
 | [ci.md](ci.md) | Understanding CI failures; deploying (deploy gate) |
 | [recovery-and-rollback.md](recovery-and-rollback.md) | Anything is broken in production; the release checklist |
@@ -28,6 +30,7 @@ None of these tools changes production:
 | `env-snapshot.cjs` | Railway variables, read | Variable snapshot for recovery (no secret values) |
 | `deploy-gate.cjs` | GitHub API, read | Allow a deploy only for a commit on `main` with green CI |
 | `migration-check.cjs` | Local disposable cluster | Migrations apply cleanly, no drift, destructive SQL scan |
+| `app-role-drill.cjs` | Local disposable cluster | Prove `sql/app-role.sql`: the app role can do everything the app does and nothing administrative; migrations use the owner |
 | `readonly-role-drill.cjs` | Local disposable cluster | 48-check proof of `sql/readonly-roles.sql` |
 | `backup-drill.cjs` | Local disposable cluster | End-to-end backup and restore drill with failure cases |
 
