@@ -177,7 +177,7 @@ If the plan does not allow backups, choose between upgrading the Railway plan an
 | **Exact action** | Through a private SSH tunnel, run `backend/scripts/ops/sql/readonly-roles.sql` as the `postgres` owner, set the two passwords interactively, then run `readonly-verify.cjs`. Procedure below. |
 | **Expected impact** | Two new login roles, `emailgenz_readonly` and `emailgenz_backup`, and SELECT grants for them. No application role, table, row or setting changes. |
 | **Risks** | (1) `GRANT` briefly locks each table. The script sets `lock_timeout = 3s`, so it fails rather than queue behind a long lock and hold up the app. On failure nothing is applied (single transaction); re-run later. (2) A weak or leaked role password: generate passwords in the password manager. (3) Typing in the owner psql session: paste only the `\i` line. |
-| **Pre-checks** | S1 done. The tunnel opens (`railway connect Postgres -e production --ssh`). No migration or deploy running. Passwords generated (32+ random characters) and saved in the vault. |
+| **Pre-checks** | S1 done. The tunnel opens (backup-and-restore.md, "Opening a private tunnel"). No migration or deploy running. Passwords generated (32+ random characters) and saved in the vault. |
 | **Verification** | Script output lists both roles with `can_login = t` and the expected settings. `readonly-verify.cjs` prints `VERIFIED: 21/21`. Every probe matches zero rows inside a rolled-back transaction, so it cannot change data. `GET /api/health` 200; sign-in works. |
 | **Rollback** | As owner: `REASSIGN OWNED BY emailgenz_readonly, emailgenz_backup TO postgres; DROP OWNED BY emailgenz_readonly, emailgenz_backup; DROP ROLE emailgenz_readonly; DROP ROLE emailgenz_backup;` The roles own nothing, so this only removes their grants. |
 | **Downtime** | None. |
@@ -185,7 +185,8 @@ If the plan does not allow backups, choose between upgrading the Railway plan an
 ### Procedure
 
 ```powershell
-railway connect Postgres -p $P -e production --ssh       # opens psql as the owner, no public endpoint
+# tunnel first (backup-and-restore.md, "Opening a private tunnel"), then:
+psql -h 127.0.0.1 -p 6543 -U postgres -d railway        # owner password at the prompt
 ```
 
 ```sql
@@ -198,7 +199,7 @@ railway connect Postgres -p $P -e production --ssh       # opens psql as the own
 Then verify from a second terminal:
 
 ```powershell
-railway connect Postgres -p $P -e production --ssh --tunnel-only --port 6543
+# tunnel on 127.0.0.1:6543 (backup-and-restore.md, "Opening a private tunnel")
 $s = Read-Host -AsSecureString 'emailgenz_readonly password'
 $pw = [Uri]::EscapeDataString([Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)))
 $env:READONLY_DATABASE_URL = "postgresql://emailgenz_readonly:$pw@127.0.0.1:6543/railway"
@@ -223,7 +224,7 @@ Remove-Item Env:READONLY_DATABASE_URL; Remove-Variable s, pw
 ### Procedure
 
 ```powershell
-railway connect Postgres -p $P -e production --ssh --tunnel-only --port 6543        # terminal 1
+# terminal 1: tunnel on 127.0.0.1:6543 (backup-and-restore.md, "Opening a private tunnel")
 # terminal 2. Each Read-Host is a hidden prompt; values come from the password manager.
 function Read-Secret($p) { $s = Read-Host -AsSecureString $p; [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
 $pw = [Uri]::EscapeDataString((Read-Secret 'emailgenz_backup password'))
@@ -304,7 +305,7 @@ location.
 | **Expected impact** | A temporary Postgres service, with its own volume and credentials, appears beside production. It is not connected to the app. The source database is never touched (per Railway). |
 | **Risks** | A temporary second copy of production data inside Railway's private network (it does not leave Railway). Accidentally repointing the app to it is avoided by never editing `email-campaign` variables in this step. Cost for the hours it exists. |
 | **Pre-checks** | S6 done and `pitr status` shows a base backup covering the chosen time. S4 roles exist (they are restored with the data). |
-| **Verification** | Through `railway connect postgres-restore-test --ssh --tunnel-only --port 6544`, run `readonly-verify.cjs` against port 6544 (expect 21/21). Compare row counts of key tables (`User`, `Workspace`, `Contact`, `Campaign`, `_prisma_migrations`) with production at the same moment, using the read-only role. Counts only; no row content is viewed. |
+| **Verification** | Through an SSH tunnel to `postgres-restore-test` on port 6544 (same method as backup-and-restore.md, "Opening a private tunnel"), run `readonly-verify.cjs` against port 6544 (expect 21/21). Compare row counts of key tables (`User`, `Workspace`, `Contact`, `Campaign`, `_prisma_migrations`) with production at the same moment, using the read-only role. Counts only; no row content is viewed. |
 | **Rollback** | Delete the `postgres-restore-test` service (Railway dashboard → service → Settings → Delete). This is also the normal end of the step. |
 | **Downtime** | None. |
 
@@ -557,8 +558,10 @@ Standing approvals that are **not** requested here:
 | Deploy | 2026-11-30 19:29 | 2026-11-30 19:31 | Claude Code (owner-approved) | Railway deployment `066593ac` SUCCESS; no pending migrations; health 200 directly and via Vercel; variables unchanged | Railway did not auto-deploy on merge; deployed by commit. Vercel production build of `671cdab` succeeded |
 | S2 | 2026-11-30 19:20 | 2026-11-30 19:20 | Claude Code | **Blocked**, nothing created | Railway: "Manual backups and backup schedules are only available for Pro workspaces" |
 | S3 | — | — | — | **Blocked** (same restriction as S2) | Needs Railway Pro |
-| S4 | 2026-11-30 19:23 | — | Claude Code | **Blocked**, no role created | `railway connect --ssh` port forwarding refused by Railway's SSH gateway ("run ssh -L … with a shell or command, not -N"); `railway ssh` requires a registered SSH key (the local private key is missing). A dedicated key was generated locally but registering it needs the owner |
-| S5, S6, S7 | — | — | — | **Blocked** | S5 needs S4 (database access) and BitLocker confirmation; S6 requires a verified S5; S7 requires S6 |
+| S4 | 2026-12-01 18:38 | 2026-12-01 18:39 | Claude Code (owner-approved) | **Verified.** `emailgenz_readonly` and `emailgenz_backup` created; `readonly-verify` 21/21; backup role read-only (write denied); health 200, no app errors | Via OpenSSH forward with a remote command (registered key). Passwords: random, SCRAM verifiers only, stored DPAPI-encrypted in `C:\Users\CP\EmailGenZ-Secrets\` pending the vault. App still connects as `postgres` (separate change) |
+| S5 | 2026-12-01 18:40 | 2026-12-01 18:43 | Claude Code (owner-approved) | **Verified.** Backup 85 tables / 518 rows / 19 migrations, AES-256-GCM; restore check passed (checksum, decryption, restore, migrations, row counts, 880 constraints); key check passed; restored copy deleted | Files in `D:\EmailGenZ-Backups\` (owner's choice); backup key on C: (DPAPI). BitLocker not confirmed (no admin rights); owner noted the database holds no important customer data. Off-site copy still to be made |
+| S4 (first attempt) | 2026-11-30 19:23 | — | Claude Code | **Blocked**, no role created | `railway connect --ssh` port forwarding refused by Railway's SSH gateway ("run ssh -L … with a shell or command, not -N"); `railway ssh` requires a registered SSH key (the local private key is missing). A dedicated key was generated locally but registering it needs the owner |
+| S6, S7 | — | — | — | Not started | S6 (PITR) needs its own approval and a maintenance window; Hobby-plan eligibility is unknown until tried. S7 requires S6 |
 | S10 | 2026-11-30 19:35 | — | Claude Code | **Partial.** Environment `staging` (empty, not duplicated), `Postgres-lJpR`, service `email-campaign-staging`, variables and fresh secrets set; staging safety check **SAFE 27/27** | Service settings (root directory `/backend`, build, start, pre-deploy, health check) could not be applied with Railway CLI 5.77.1 (`environment edit` reports "No changes"); set them in the dashboard, then deploy. No staging domain yet. Sign-in acceptance needs test addresses and a staging Resend key (or a seeded account) |
 | S11 | — | — | — | **Blocked** | No Vercel access |
 | S13 | 2026-11-30 19:40 | — | Claude Code | PR #2 opened: `/api/health/ready`; unit 308/308, integration 132/132 locally | Separate review; not merged or deployed |
