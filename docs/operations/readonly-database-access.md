@@ -26,12 +26,28 @@ with such a column is refused; list the columns you need instead (`\d "User"` in
 
 The application's own role, tables and privileges are not changed.
 
+## Status
+
+**Created and verified in production on 2026-12-01** (18:39 UTC): both roles exist, log in, are
+not superusers and default to read-only sessions; `emailgenz_readonly` hides sensitive columns in
+23 tables; `readonly-verify.cjs` printed `VERIFIED: 21/21`; `emailgenz_backup` logged in and a
+write probe was denied. Health checks stayed 200 and the application logged no errors. The role
+passwords were generated randomly (40 characters) and set as SCRAM verifiers, so the server never
+received them in clear text. They are stored DPAPI-encrypted for the operator's Windows account in
+`C:\Users\CP\EmailGenZ-Secrets\` until moved into the password manager.
+
+The application itself still connects as `postgres` (also used for migrations). Moving it to a
+least-privilege role is a separate, approved change (it changes `DATABASE_URL` and the pre-deploy
+command).
+
 ## One-time setup (needs owner approval: it creates two roles in production)
 
-Run this as the `postgres` owner through a private tunnel. No public endpoint is created.
+Run this as the `postgres` owner through a private tunnel (see
+[Opening a private tunnel](backup-and-restore.md#opening-a-private-tunnel-to-the-database)). No
+public endpoint is created.
 
 ```powershell
-railway connect Postgres -e production --ssh          # opens psql as the owner
+psql -h 127.0.0.1 -p 6543 -U postgres -d railway   # owner password from the Railway dashboard, at the prompt
 ```
 
 ```sql
@@ -47,7 +63,7 @@ railway connect Postgres -e production --ssh          # opens psql as the owner
 Then verify against the live database:
 
 ```powershell
-railway connect Postgres -e production --ssh --tunnel-only --port 6543   # terminal 1
+# terminal 1: the tunnel (backup-and-restore.md, "Opening a private tunnel")
 $env:READONLY_DATABASE_URL = "postgresql://emailgenz_readonly:<password>@127.0.0.1:6543/railway"
 node backend/scripts/ops/readonly-verify.cjs; Remove-Item Env:READONLY_DATABASE_URL
 ```
@@ -59,15 +75,15 @@ had been granted by mistake. Expected result: `VERIFIED: 21/21`.
 ## Connecting for inspection
 
 ```powershell
-railway connect Postgres -e production --ssh --tunnel-only --port 6543
+# with the tunnel open (backup-and-restore.md, "Opening a private tunnel")
 psql "postgresql://emailgenz_readonly@127.0.0.1:6543/railway"      # psql asks for the password
 ```
 
 GUI tools such as TablePlus, DBeaver or pgAdmin work the same way: point them at
 `127.0.0.1:6543`, user `emailgenz_readonly`.
 
-`railway connect --ssh` uses the operator's own Railway login, so database access additionally
-requires Railway project access.
+The tunnel needs an SSH key registered on a Railway account with access to the project, so
+database access additionally requires Railway project access.
 
 ## Credential rules
 

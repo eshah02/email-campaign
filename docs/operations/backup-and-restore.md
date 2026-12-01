@@ -3,17 +3,27 @@
 Production data lives in one PostgreSQL 18 database: the Railway `Postgres` service in the
 `campaignos-production` project. It is about 234 MB on a 5 GB volume and has no public endpoint.
 
-## Current state (inspected 2026-11-29)
+## Current state (updated 2026-12-01)
 
 | Check | Result |
 | --- | --- |
-| Automatic backup schedule | None configured |
-| Existing backups | None |
-| Point-in-time recovery (PITR) | Disabled; no storage bucket |
-| Off-platform copy | None |
+| Automatic backup schedule (Layer A) | **Not available on the Railway Hobby plan** ("only available for Pro workspaces") |
+| Point-in-time recovery (Layer B) | Disabled; no storage bucket |
+| Off-platform encrypted copy (Layer C) | **One verified backup**, 2026-12-01 18:40 UTC (see "Backup record" below) |
 
-**Production currently has no backup of any kind.** Until the steps below are approved and
-completed, losing the volume or the project means losing all customer data.
+On the Hobby plan, Layer C is the only backup. Take one before every production migration and
+on a regular schedule; nothing takes it automatically.
+
+## Backup record
+
+| Taken (UTC) | File (operator machine) | Size | Contents | Restore verification |
+| --- | --- | --- | --- | --- |
+| 2026-12-01 18:40:52 | `D:\EmailGenZ-Backups\emailgenz-production-20261201T184050Z.dump.enc` (+ `.manifest.json`, `.restore-verify-*.json`) | 540,205 bytes; SHA-256 `4457fa50…ba480a` | 85 tables, 518 rows, 19 migrations, one snapshot, via `emailgenz_backup` | **Passed** 2026-12-01 18:42: checksum, AES-256-GCM decryption, `pg_restore`, 19 migrations (none missing either way), every table's row count, 880 constraints; key check passed (2 SMTP credentials, 1 Google sign-in state, 2 managed-domain setups, 1 Campaign API payload, 11 queued account emails, 1 unsubscribe link; no missing key ids); restored copy deleted |
+
+The backup encryption key is stored separately from the files: DPAPI-encrypted for the operator's
+Windows account in `C:\Users\CP\EmailGenZ-Secrets\backup_encryption_key.xml` (a different drive),
+to be moved into the password manager. The backup files are on the operator machine only; an
+off-site copy is still to be made.
 
 ## Backup design: three independent layers
 
@@ -47,13 +57,40 @@ safely, and it disappears with the volume. Layer C is the only copy that lives o
 Hobby-plan eligibility for scheduled backups and PITR is not documented. The commands report an
 error if the plan does not include them; in that case upgrade the plan or rely on Layer C.
 
+## Opening a private tunnel to the database
+
+The database has no public endpoint. As of 2026-12-01, Railway's SSH gateway refuses the
+forward-only mode used by `railway connect --ssh --tunnel-only` ("run ssh -L … with a shell or
+command, not -N"). A plain OpenSSH forward **with a remote command** works:
+
+1. **One time:** an SSH key registered with Railway. The operator key is
+   `~\.ssh\railway_emailgenz_ops_ed25519` (registered 2026-12-01). Register another with
+   `railway ssh keys add -k <public key file>`.
+2. **Find the service's SSH user** (not a secret; it identifies the service instance):
+   `railway ssh config -s Postgres -e production --alias egz-prod-pg --dry-run` and read `User`.
+3. **Open the tunnel** and leave the window open (it closes after an hour, or with Ctrl+C):
+
+   ```powershell
+   ssh -i $HOME\.ssh\railway_emailgenz_ops_ed25519 -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes `
+       -L 127.0.0.1:6543:localhost:5432 <postgres-service-user>@ssh.railway.com "sleep 3600"
+   ```
+
+4. Connect tools to `127.0.0.1:6543`, database `railway`, with the role the task needs
+   (`emailgenz_backup` for backups, `emailgenz_readonly` for inspection, `postgres` only for
+   role administration). Passwords come from the password manager through a hidden prompt.
+
+For owner-only one-off queries, `railway ssh -s Postgres -e production -i <key> -- psql -U
+postgres -d railway -c "<query>"` runs psql inside the database container without a tunnel.
+
 ## Taking an off-platform backup (Layer C)
 
 From a machine with PostgreSQL 18 client tools (`PG_BIN` if they are not in the default location):
 
 ```powershell
 # 1. Private tunnel to the database (no public endpoint is created). Leave it running.
-railway connect Postgres -e production --ssh --tunnel-only --port 6543
+#    See "Opening a private tunnel" below; `railway connect --tunnel-only` no longer works.
+ssh -i $HOME\.ssh\railway_emailgenz_ops_ed25519 -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes `
+    -L 127.0.0.1:6543:localhost:5432 <postgres-service-user>@ssh.railway.com "sleep 3600"
 
 # 2. In a second terminal: credentials come from the password manager, never typed into chat or docs.
 $env:BACKUP_DATABASE_URL   = "postgresql://emailgenz_backup:<password>@127.0.0.1:6543/railway"

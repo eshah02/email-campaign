@@ -103,6 +103,19 @@ test('environment snapshot: secrets never recorded, config values kept, changes 
   assert.deepEqual(compare(snap, later).sort(), ['changed CAMPAIGN_SENDING_SUSPENDED: true -> false', 'changed JWT_SECRET (secret value differs)']);
 });
 
+test('environment snapshot CLI: reads files written by PowerShell (UTF-8 with byte-order mark)', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), cp = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snap-'));
+  const vars = path.join(dir, 'vars.json'), previous = path.join(dir, 'previous.json');
+  fs.writeFileSync(vars, '﻿' + JSON.stringify({ CAMPAIGN_SENDING_SUSPENDED: 'true', JWT_SECRET: 'x'.repeat(48) }));
+  fs.writeFileSync(previous, '﻿' + JSON.stringify({ variables: require('../scripts/ops/env-snapshot.cjs').snapshot({ CAMPAIGN_SENDING_SUSPENDED: 'false', JWT_SECRET: 'x'.repeat(48) }) }));
+  const r = cp.spawnSync(process.execPath, [path.join(__dirname, '../scripts/ops/env-snapshot.cjs'), '--from-file', vars, '--compare', previous], { encoding: 'utf8' });
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).changesSincePrevious, ['changed CAMPAIGN_SENDING_SUSPENDED: false -> true']);
+  assert.equal(r.stdout.includes('x'.repeat(48)), false, 'secret value never printed');
+});
+
 test('migration scan: rules catch destructive SQL, ignore comments, and current history has no blocking migration', () => {
   const hit = sql => RULES.filter(([, re]) => re.test(sql.replace(/--[^\n]*/g, ''))).map(([l]) => l);
   assert.deepEqual(hit('ALTER TABLE "User" DROP COLUMN "x";'), ['drops a table, column, schema or type']);

@@ -46,11 +46,14 @@ function railway() {
   return fs.existsSync(exe) ? exe : 'railway';
 }
 
+// Windows PowerShell 5.1 `>` writes UTF-8 with a byte-order mark; JSON.parse rejects it.
+function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); }
+
 function main(argv) {
   const o = { service: 'email-campaign' };
   for (let i = 0; i < argv.length; i++) { const a = argv[i], v = argv[++i]; if (a === '--project') o.project = v; else if (a === '--environment') o.environment = v; else if (a === '--service') o.service = v; else if (a === '--compare') o.compare = v; else if (a === '--from-file') o.file = v; else throw Error(`Unknown argument ${a}`); }
   let vars;
-  if (o.file) vars = JSON.parse(fs.readFileSync(o.file, 'utf8'));
+  if (o.file) vars = readJson(o.file);
   else {
     if (!o.project || !o.environment) throw Error('--project and --environment are required');
     const r = cp.spawnSync(railway(), ['variable', 'list', '-p', o.project, '-e', o.environment, '-s', o.service, '--json'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 ** 2 });
@@ -58,9 +61,9 @@ function main(argv) {
     vars = JSON.parse(r.stdout);
   }
   const snap = { takenAt: new Date().toISOString(), environment: o.environment || 'file', service: o.service, variables: snapshot(vars) };
-  if (o.compare) snap.changesSincePrevious = compare(JSON.parse(fs.readFileSync(o.compare, 'utf8')).variables, snap.variables);
+  if (o.compare) snap.changesSincePrevious = compare(readJson(o.compare).variables, snap.variables);
   console.log(JSON.stringify(snap, null, 2));
 }
 
 if (require.main === module) { try { main(process.argv.slice(2)); } catch (e) { console.error('ERROR ' + e.message); process.exitCode = 2; } }
-module.exports = { classify, snapshot, compare, fingerprint };
+module.exports = { classify, snapshot, compare, fingerprint, readJson };

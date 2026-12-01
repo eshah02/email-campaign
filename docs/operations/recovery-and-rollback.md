@@ -11,10 +11,11 @@ Prefer the smallest action that ends the incident.
 
 | Part | Version | Evidence |
 | --- | --- | --- |
-| Backend (Railway `email-campaign`) | commit `c74b67f3fc28d03a612089053a19e40706b3cb3a`, deployment `e9b66dff`, 2026-11-27 21:52 UTC | `GET /api/health` returns `200 {"ok":true}` on the Railway URL and through the Vercel proxy (checked 2026-11-29) |
-| Database schema | 19 migrations, up to `20261127180000_sender_mailbox_classification` | Matches the commit above |
-| Frontend (Vercel) | The production deployment serving `email-campaign-os.vercel.app` | Healthy through the proxy. The exact Vercel deployment id must be recorded from the Vercel dashboard (no Vercel access during Phase 5) |
-| Sending | `CAMPAIGN_SENDING_SUSPENDED=true` | Railway variables, 2026-11-29 |
+| Backend (Railway `email-campaign`) | commit `671cdabfd664ec4d0269d673ae4233809c848df6` (merge of Phase 5, PR #1), deployment `066593ac-4cb0-4280-8b39-db54143b76d9`, 2026-11-30 19:29 UTC | Deploy gate DEPLOY ALLOWED; pre-deploy "No pending migrations to apply"; app started with no errors; `GET /api/health` 200 directly and through Vercel; variables unchanged (snapshot compare, 0 differences) |
+| Previous backend release | commit `c74b67f3fc28d03a612089053a19e40706b3cb3a`, deployment `e9b66dff` (removed; roll back with `railway redeploy -s email-campaign -e production --commit c74b67f3fc28d03a612089053a19e40706b3cb3a`) | Same application code as `671cdab` (Phase 5 changed no runtime code) |
+| Database schema | 19 migrations, up to `20261127180000_sender_mailbox_classification` | Matches both commits above |
+| Frontend (Vercel) | The production deployment built from `671cdab` (GitHub status "Deployment has completed", 2026-11-30 19:20 UTC) | Healthy through the proxy. The Vercel deployment id must be recorded from the Vercel dashboard (no Vercel access during Phase 5) |
+| Sending | `CAMPAIGN_SENDING_SUSPENDED=true` | Railway variables, 2026-11-30 after the deploy |
 
 Update this table after every production release; the deploy gate output belongs in the
 release notes.
