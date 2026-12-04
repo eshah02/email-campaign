@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, createPublicK
 import { domainToASCII } from 'node:url';
 import { isIP } from 'node:net';
 import { HttpException } from '@nestjs/common';
+import { getDomain as getRegistrableDomain, parse as parseDomain } from 'tldts';
 export function fail(message:string,status=400):never{throw new HttpException({message},status);}
 export const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 export function equal(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
@@ -21,4 +22,31 @@ export function sendingConfigured(){return process.env.ENABLE_CAMPAIGN_SENDING==
 export function signatureValid(provider:string,key:string,raw:Buffer,timestamp:string,signature:string,now=Date.now()){
   if(!/^\d{10}$/.test(timestamp)||Math.abs(now-Number(timestamp)*1000)>300000||raw.length>262144)return false;
   try{if(provider==='signed')return equal(createHmac('sha256',key).update(timestamp+'.').update(raw).digest('hex'),signature.replace(/^sha256=/,''));if(provider==='sendgrid'){const publicKey=key.includes('BEGIN PUBLIC KEY')?createPublicKey(key):createPublicKey({key:Buffer.from(key,'base64'),format:'der',type:'spki'});if(publicKey.asymmetricKeyType!=='ec')return false;return verify('sha256',Buffer.concat([Buffer.from(timestamp),raw]),publicKey,Buffer.from(signature,'base64'));}return false;}catch{return false;}
+}
+// Phase 7B: policy for NEW sending domains only. Existing rows are never re-validated.
+// Public Suffix List data comes from the pinned tldts dependency (private suffixes included,
+// so github.io or vercel.app are refused while shop.myshopify.com is allowed).
+const freeMailDomains=new Set(['gmail.com','googlemail.com','outlook.com','live.com','msn.com','ymail.com','aol.com','icloud.com','me.com','mac.com','proton.me','protonmail.com','pm.me','mail.com','zoho.com','zohomail.com','qq.com','163.com','126.com','gmx.com','gmx.net','yandex.com','fastmail.com','tutanota.com','hey.com','mail.ru']);
+// Brand families registered under many country endings (hotmail.co.uk, yahoo.fr, gmx.de, yandex.ru).
+const freeMailFamilies=new Set(['hotmail','yahoo','gmx','yandex','outlook','live','web']);
+export function sendingDomainIssue(name:string):{code:string,message:string}|null{
+  const parsed=parseDomain(name,{allowPrivateDomains:true});
+  if(!parsed.domain||!parsed.publicSuffix||parsed.publicSuffix===parsed.hostname)return {code:'DOMAIN_PUBLIC_SUFFIX',message:'That is a shared public domain ending (like co.uk), not your own domain. Enter your domain, for example company.co.uk.'};
+  const registrable=getRegistrableDomain(name)||parsed.domain;
+  const icann=parseDomain(name);
+  // Families apply only to ICANN endings with no extra label in front (hotmail.co.uk, not hotmail.company.com).
+  const family=!!icann.domain&&icann.domain===registrable&&!!icann.domainWithoutSuffix&&freeMailFamilies.has(icann.domainWithoutSuffix)&&!(icann.domainWithoutSuffix==='web'&&icann.publicSuffix!=='de');
+  if(freeMailDomains.has(registrable)||family)return {code:'DOMAIN_FREEMAIL',message:'Free email domains like gmail.com cannot be used. Use a domain your business owns.'};
+  return null;
+}
+export function validateSendingDomain(name:string){const issue=sendingDomainIssue(name);if(issue)throw new HttpException(issue,400);return name;}
+// Onboarding entry: explain common paste mistakes before the generic hostname rule.
+export function onboardingDomainName(value:unknown){
+  if(typeof value==='string'){const v=value.trim();
+    if(v.includes('@'))throw new HttpException({code:'DOMAIN_LOOKS_LIKE_EMAIL',message:'That looks like an email address. Enter only the part after the @, for example company.com.'},400);
+    if(/^[a-z][a-z0-9+.-]*:\/\//i.test(v)||v.includes('/'))throw new HttpException({code:'DOMAIN_LOOKS_LIKE_URL',message:'That looks like a web address. Enter only the domain, for example company.com, without https:// or a path.'},400);
+  }
+  // Syntax only: the new-domain policy is applied by the caller, so resuming an
+  // existing reservation is never blocked by a policy introduced later.
+  try{return domainName(value)}catch{throw new HttpException({code:'DOMAIN_INVALID',message:'Enter a valid domain, for example company.com or news.company.com.'},400)}
 }

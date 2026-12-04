@@ -53,7 +53,7 @@ for(const theme of ['light','dark'])for(const width of widths)test(`visual ${the
  await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog.getByLabel('Business domain',{exact:true})).toBeVisible();await shot('2-modal-start');
  await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
  const region=dialog.getByRole('region',{name:'Required domain records'});await expect(region).toContainText('DKIM signing key');await region.scrollIntoViewIfNeeded();expect(await noOverflow(page)).toBe(true);await shot('3-modal-records');
- const senders=dialog.getByRole('region',{name:'Sender setup'});await senders.scrollIntoViewIfNeeded();await shot('4-modal-senders');
+ await dialog.getByRole('button',{name:/^Sender email/}).click();const senders=dialog.getByRole('region',{name:'Sender setup'});await senders.scrollIntoViewIfNeeded();expect(await noOverflow(page)).toBe(true);await shot('4-modal-senders');
  await dialog.getByRole('button',{name:'Close domain setup'}).click();
  await page.goto('/#contacts');await expect(page.locator('#contact-search')).toBeVisible();await expect(page.getByText('ada@acme.test')).toBeVisible();expect(await noOverflow(page)).toBe(true);await shot('5-contacts');
 });
@@ -98,13 +98,15 @@ for(const theme of ['light','dark'])test(`onboarding modal ${theme}: labeled, vi
  const border=await input.evaluate(e=>getComputedStyle(e).borderTopColor);expect(border).toBe(theme==='light'?'rgb(125, 138, 159)':'rgb(91, 108, 136)');
  await input.focus();expect(await input.evaluate(e=>getComputedStyle(e).boxShadow)).not.toBe('none');
  await input.fill('news.example.test');const go=dialog.getByRole('button',{name:'Continue with guided setup',exact:true});await go.dblclick();await expect(dialog.getByRole('region',{name:'Required domain records'})).toBeVisible();expect(posts).toBe(1);
- const list=dialog.getByRole('region',{name:'Required domain records'}).locator('article');await expect(list).toHaveCount(3);
- for(const term of ['Type','Name','Value','TTL'])await expect(list.nth(1).getByText(term,{exact:true})).toBeVisible();await expect(list.nth(2).getByText('Priority',{exact:true})).toBeVisible();
- await expect(list.nth(0).locator('.badge')).toHaveText('Verified');await expect(list.nth(1).locator('.badge')).toHaveText('Waiting for verification');await expect(list.nth(2).locator('.badge')).toHaveText('Needs attention');
- const dkim=list.nth(1);await dkim.getByText('Show value',{exact:true}).click();const value=dkim.locator('.dns-value-toggle code');await expect(value).toBeVisible();expect(await value.textContent()).toBe(records[1].value);
+ // Phase 7B: the ownership record is on its own step; email-authentication records are on step 3.
+ const list=dialog.getByRole('region',{name:'Required domain records'}).locator('article');await expect(list).toHaveCount(2);
+ for(const term of ['Type','Name','Value','TTL'])await expect(list.nth(0).getByText(term,{exact:true})).toBeVisible();await expect(list.nth(1).getByText('Priority',{exact:true})).toBeVisible();
+ await expect(list.nth(0).locator('.badge')).toHaveText('Waiting for verification');await expect(list.nth(1).locator('.badge')).toHaveText('Needs attention');
+ const dkim=list.nth(0);await dkim.getByText('Show value',{exact:true}).click();const value=dkim.locator('.dns-value-toggle code');await expect(value).toBeVisible();expect(await value.textContent()).toBe(records[1].value);
  expect(await value.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);expect(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(v:string)=>{(window as any).__copied=v}}}));await dialog.getByRole('button',{name:'Copy record 2 value',exact:true}).click();await expect(dialog.getByText('Copied Value 2.',{exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).__copied)).toBe(records[1].value);
- const senders=dialog.getByRole('region',{name:'Sender setup'});await senders.scrollIntoViewIfNeeded();const items=senders.locator('.sender-row');await expect(items.nth(0)).toContainText('Mailbox confirmed');await expect(items.nth(0).locator('.badge')).toHaveText('Confirmed');await expect(items.nth(1).locator('.badge')).toHaveText('Pending');
+ await dialog.getByRole('button',{name:/^Verify ownership/}).click();await expect(dialog.getByRole('region',{name:'Ownership record'}).locator('article .badge')).toHaveText('Verified');
+ await dialog.getByRole('button',{name:/^Confirm your mailbox/}).click();const senders=dialog.getByRole('region',{name:'Confirm your sender mailbox'});await senders.scrollIntoViewIfNeeded();await expect(senders).toContainText('does not test SPF, DKIM or DMARC');const items=senders.locator('.sender-row');await expect(items.nth(0)).toContainText('Mailbox confirmed');await expect(items.nth(0).locator('.badge')).toHaveText('Confirmed');await expect(items.nth(1).locator('.badge')).toHaveText('Pending');
  await expect(items.nth(1).getByRole('button',{name:'Email me a confirmation link'})).toBeDisabled();await expect(items.nth(0).getByRole('button')).toHaveCount(0);
  await dialog.locator('.onboarding-content').evaluate(e=>e.scrollTo(0,e.scrollHeight));await expect(dialog.getByRole('button',{name:'Close domain setup'})).toBeInViewport();
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
@@ -113,6 +115,6 @@ for(const theme of ['light','dark'])test(`onboarding modal ${theme}: labeled, vi
 test('onboarding modal 375px: content scrolls inside the sheet without clipping actions',async({page})=>{
  await page.setViewportSize({width:375,height:700});await fixture(page,{theme:'dark'});await page.goto('/#sending');await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');
  await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
- const save=dialog.getByRole('button',{name:'Save sender address',exact:true});await save.scrollIntoViewIfNeeded();await expect(save).toBeInViewport();await expect(dialog.getByLabel('From email',{exact:true})).toHaveValue('hello@news.example.test');
+ await dialog.getByRole('button',{name:/^Sender email/}).click();const save=dialog.getByRole('button',{name:'Save sender address',exact:true});await save.scrollIntoViewIfNeeded();await expect(save).toBeInViewport();await expect(dialog.getByLabel('From email',{exact:true})).toHaveValue('hello@news.example.test');
  const box=await dialog.boundingBox();expect(box!.y).toBeGreaterThanOrEqual(0);expect(box!.y+box!.height).toBeLessThanOrEqual(701);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
