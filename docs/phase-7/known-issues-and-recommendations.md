@@ -1,0 +1,81 @@
+# Phase 7A — Known Issues and Recommendations
+
+- **Date:** 2026-12-04
+- **Code:** `main` at `1107441`.
+- **Status:** audit only. No code, configuration, DNS, provider or production change was made. The fixes below are **proposals awaiting approval**.
+
+Related documents:
+- [custom-domain-sending-audit.md](custom-domain-sending-audit.md)
+- [campaign-sending-verification.md](campaign-sending-verification.md)
+- [sending-security-review.md](sending-security-review.md)
+
+## 1. Overall assessment
+
+**Is the existing custom-domain and campaign-sending system working end to end? Not proven.**
+- **Everything up to the provider boundary works.** Domain ownership, record retrieval, eligibility rules, tenant isolation, the dispatch queue, idempotency, retries, holds, event handling and unsubscribe all behave correctly in tests. All CI suites pass (304 unit tests and 131 isolated PostgreSQL tests), and so does `campaign-integration` (10/10).
+- **Beyond the provider boundary, nothing has been demonstrated.** No real message has been sent and received with DKIM, SPF and DMARC checked, either in this audit (BLOCKED) or in any earlier recorded test.
+
+Overall: **PARTIALLY WORKING, with live verification BLOCKED.**
+
+## 2. Status summary
+
+| Area | Status |
+|---|---|
+| Domain add, ownership proof, provider DNS records, propagation and retry | PASS (simulated provider) |
+| Domain validation (public suffix, free-mail) | PARTIALLY WORKING |
+| SPF / DKIM / DMARC DNS checks | PARTIALLY WORKING (published records only; no alignment; includes not expanded) |
+| Domain status display | PARTIALLY WORKING (`FAILED` unused; re-enable leaves SUSPENDED) |
+| Eligibility gating, sender-domain binding, tenant isolation | PASS |
+| Dispatch, queue, idempotency, retries, pause and resume, holds | PASS |
+| Failure classification when a hold switches on mid-send | FAIL (bug K-S1) |
+| Delivery and bounce events (signed, simulated) | PASS |
+| Real delivery, DKIM, SPF, DMARC on received mail | BLOCKED |
+| Live Resend domain creation and verification | NOT TESTED (needs an isolated Resend account) |
+| Gmail / Google OAuth paths | PASS (unchanged; Phase 6 suites 45/45) |
+| `sending-integration` sender-confirmation subtest | FAIL (outdated test) |
+
+## 3. Issues and proposed fixes
+
+Effort: S = under half a day, M = 1–2 days.
+
+| ID | Severity | Status | Issue | Proposed fix | Effort |
+|---|---|---|---|---|---|
+| K-S1 | **Medium** | FAIL | When the per-message check in `gate()` fails, for example because a hold switched on between claim and submit: Resend and Gmail recipients become permanent `FAILED` (`resend-campaign.ts:56`, `gmail-adapter.ts:61`), and SMTP is misreported as `DEFERRED/HOST_UNREACHABLE` with a false `PROVIDER_BACKOFF` event (`relay-adapter.ts:6`, `sending.service.ts:207`). Nothing is sent, so this is safe, but the outcome is wrong. | Raise a dedicated "gate stopped" error from `gate()`. Each adapter maps it to a requeue (recipient back to QUEUED, attempt not counted) instead of FAILED or DEFERRED. Add a test per provider. | M |
+| K-S2 | **Medium** | — | Tenants can clear complaint and unhealthy-list suspensions themselves (security review S-1). | Only platform admins clear `COMPLAINT_THRESHOLD` and `UNHEALTHY_LIST`. Add a test. | S |
+| K-S3 | **Medium** | — | No platform approval before a new workspace can send through the shared Resend account (S-2). | A platform allowlist or approval flag checked in `problems()`, or a recorded decision to accept the risk. | M |
+| K-D1 | **Medium** | PARTIALLY WORKING | Public suffixes and free-mail domains are accepted at entry; there are no tests for invalid or international domains. | Reject with `tldts` (`isIcann` public suffix, a list of free-mail domains). Add validation tests. | S |
+| K-D2 | **Medium** | FAIL | Unverified reservations block the real owner forever (squatting). | Expire unverified reservations after N days, with an approved, dry-run-first cleanup script, plus a documented support transfer path. | M |
+| K-D3 | Low | PARTIALLY WORKING | Re-enabling a disabled domain leaves it `SUSPENDED` until it is checked again. `FAILED` is never written. | Re-enabling sets PENDING and triggers a check. Either use FAILED for definite failures (for example a challenge mismatch after N checks) or remove it from the UI vocabulary. | S |
+| K-D4 | Low | PARTIALLY WORKING | SPF nested includes are not expanded, so the 10-lookup limit is only partly enforced. DMARC alignment is never evaluated. | Leave Resend domains to Resend's `/verify`. Before offering SMTP, add include expansion and record real alignment from received headers in the live test. | M |
+| K-D5 | Low | — | No automatic polling during setup; users must click Check. | An optional background re-check (for example every 10 minutes for 48 hours) for domains in DNS_REQUIRED, within the provider rate limits. | S–M |
+| K-T1 | Low | FAIL | The `sending-integration.cjs` sender-confirmation subtest is out of date since `76fdd4a`. | Authorise the workspace (`smtpEnabled`) in the fixture before confirming. | S |
+| K-T2 | Low | — | `sending-integration`, `campaign-integration`, `domain-authentication-postgres` and `failed-domain-reconciliation-postgres` are not in CI. The last two are hard-wired to port 5432. | Move them onto the isolated runner (suite list plus guard allowlist) and remove the hard-coded port. | M |
+| K-S4 | Low | — | The shared webhook secret depends on the oldest managed-domain row (S-7). | A dedicated platform secret with rotation. | S–M |
+| K-S5 | Low | — | Webhooks have no rate limit; the managed path reads the database before checking the signature (S-8). | Per-IP limit; check the signature first. | S |
+| K-S6 | Low | — | Per-sender grants are shadow-only (S-6). | Decide on enforcement; test in staging. | S |
+| K-S7 | Info | — | A hard-coded customer exception sits in runtime code (S-11). | Move it to an operator script. | S |
+| K-S8 | Info | — | `X-Campaignos-Recipient-ID` header exposes an internal ID and the old brand. | Remove it, or rename and make it opaque. | S |
+| K-S9 | Info | — | The DKIM key observed for `marketing.rootsmultimedia.com` is about 1024-bit, and its DMARC is `p=none`. | Recommend 2048-bit DKIM where Resend supports it, and move DMARC to `quarantine` after monitoring. Customer guidance only. | — |
+| K-S10 | Info | — | `CampaignStatus` contains both `CANCELLED` and `CANCELED`. | Pick one in a future, separately reviewed migration. | — |
+
+## 4. Remaining production-readiness requirements
+
+In order. Each production step needs your explicit approval.
+
+1. **Controlled live verification in an isolated environment** (campaign-sending-verification §5). Needs: the staging service deployed, or HTTPS local; a separate Resend key; a test domain whose DNS you control; a test mailbox; and approval for two messages (sender confirmation plus a single-recipient campaign). Record the raw received headers.
+2. **Fix K-S1 and K-T1, and decide on K-S2 and K-S3** before any tenant sends.
+3. **Put the sending suites in CI** (K-T2), so regressions like K-T1 are caught.
+4. **Domain policy hardening** (K-D1, K-D2), before public sign-ups.
+5. **Production preconditions already tracked elsewhere:**
+   - the S4 application database-role switch (Phase 5);
+   - a current backup and restore check before releasing either hold;
+   - a review of the existing production backlog: 1 send job, 1 recipient and 1 delivery attempt are recorded. I did not query them in this audit.
+6. **Releasing the holds:** only after items 1–5. First release the database row in a planned window for one internal recipient, then `CAMPAIGN_SENDING_SUSPENDED`. Both are owner decisions.
+
+## 5. Owner access or decisions needed
+
+- A **non-production Resend account or API key**, and a **test domain with DNS access** (I will not buy or configure domains).
+- A **test mailbox** you own.
+- A decision on the **staging deployment** (Railway dashboard settings for `email-campaign-staging`).
+- Decisions on **K-S2, K-S3 and K-S6** (who can clear suspensions, whether new tenants need approval, whether grants are enforced).
+- Approval to make the **proposed fixes** (K-S1, K-T1, K-D1 to K-D3, K-T2). None have been made.
