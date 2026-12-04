@@ -1,3 +1,4 @@
+import { gateStopped, isGateStop } from '../sending/dispatch-gate';
 import { Injectable } from '@nestjs/common';
 import nodemailer from 'nodemailer';
 import type { SendMailOptions } from 'nodemailer';
@@ -57,6 +58,9 @@ export class GmailAdapter {
         catch (e) {
             if (submitted)
                 return { state: 'UNKNOWN', errorCode: 'GOOGLE_SUBMISSION_UNCERTAIN' };
+            // Phase 7C: the dispatch gate stopped this message before submission; nothing was sent.
+            if (isGateStop(e))
+                return { ...gateStopped };
             const code = e instanceof GoogleFailure ? e.code : 'GOOGLE_REQUEST_FAILED';
             return { state: ['GOOGLE_NETWORK_FAILURE', 'GOOGLE_RATE_LIMITED'].includes(code) ? 'DEFERRED' : 'FAILED', errorCode: code, retryAfterMs: e instanceof GoogleFailure ? e.retryAfterMs : 0, policy: ['GOOGLE_RATE_LIMITED', 'GOOGLE_REAUTH_REQUIRED', 'GOOGLE_OFFLINE_REQUIRED', 'GOOGLE_SCOPE_REQUIRED', 'GOOGLE_SETUP_REQUIRED', 'GOOGLE_ORGANIZATION_RESTRICTED', 'GOOGLE_SENDER_NOT_AUTHORIZED'].includes(code) };
         }

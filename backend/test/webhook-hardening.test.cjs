@@ -12,13 +12,15 @@ const last=()=>logs.at(-1);
 function sign(raw,secret=SECRET,id='msg_'+randomUUID()){const timestamp=String(Math.floor(Date.now()/1000));return {'svix-id':id,'svix-timestamp':timestamp,'svix-signature':'v1,'+createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+timestamp+'.').update(raw).digest('base64')}}
 const event=(type,tags={campaignos_purpose:'campaign',campaignos_recipient:RECIPIENT},extra={})=>Buffer.from(JSON.stringify({type,created_at:new Date().toISOString(),data:{email_id:randomUUID(),from:'Roots <news@a.example.test>',to:['person@example.test'],tags,...extra}}));
 const source=()=>({domain:'a.example.test',workspaceId:WA,providerWebhookId:HOOK,encryptedSetup:encryptCredentials(WA,'managed-domain:a.example.test',{webhookSecret:SECRET})});
+// Phase 7C (K-S4): the shared secret lives in its dedicated platform record.
+const platform=(secrets=[SECRET],webhookId=HOOK)=>({id:'resend-managed',webhookId,encryptedSecrets:encryptCredentials('platform','platform-webhook:resend-managed',{secrets:JSON.stringify(secrets)})});
 const relayOf=(w,r,secret=SECRET)=>({id:r,workspaceId:w,mode:'RESEND',webhookProvider:'resend',credentials:encryptCredentials(w,r,{webhookSecret:secret})});
 const dbError=()=>Object.assign(new Error('connect ECONNREFUSED postgres://user:pass@db.internal'),{code:'P1001'});
 const rejected=async(promise,status,outcome)=>{await assert.rejects(promise,e=>e.getStatus?.()===status&&e.outcome===outcome);assert.equal(last().outcome,outcome);assert.equal(last().status,status)};
 function noSecrets(){const text=JSON.stringify(logs);for(const s of ['whsec_',SECRET.slice(6,20),'person@example.test','news@a.example.test','postgres://','ECONNREFUSED','v1,'])assert.ok(!text.includes(s),'Telemetry leaked: '+s)}
 
 test('managed: invalid signature is 403, logged, and never reads tenant data',async()=>{
- let tenantReads=0;const db={managedSendingDomain:{findFirst:async q=>{if(q.where.workspaceId)tenantReads++;return source()}},campaignRecipient:{findUnique:async()=>{tenantReads++}}};
+ let tenantReads=0;const db={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async q=>{if(q.where.workspaceId)tenantReads++;return source()}},campaignRecipient:{findUnique:async()=>{tenantReads++}}};
  const raw=event('email.bounced');await rejected(receiveManagedResend(db,{},raw,{...sign(raw),'svix-signature':'v1,AAAA'}),403,'SIGNATURE_INVALID');
  await rejected(receiveManagedResend(db,{},raw,sign(raw,'whsec_'+Buffer.alloc(32,1).toString('base64'))),403,'SIGNATURE_INVALID');
  const old={...sign(raw),'svix-timestamp':String(Math.floor(Date.now()/1000)-600)};await rejected(receiveManagedResend(db,{},raw,old),403,'SIGNATURE_INVALID');
@@ -26,24 +28,24 @@ test('managed: invalid signature is 403, logged, and never reads tenant data',as
 });
 test('managed: database and secret faults are retryable 503, not signature failures',async()=>{
  const raw=event('email.complained');
- await rejected(receiveManagedResend({managedSendingDomain:{findFirst:async()=>{throw dbError()}}},{},raw,sign(raw)),503,'DATABASE_UNAVAILABLE');assert.equal(last().errorClass,'P1001');
- await rejected(receiveManagedResend({managedSendingDomain:{findFirst:async()=>({...source(),encryptedSetup:'v1.qa.corrupt'})}},{},raw,sign(raw)),503,'WEBHOOK_SECRET_UNAVAILABLE');
- await rejected(receiveManagedResend({managedSendingDomain:{findFirst:async()=>null}},{},raw,sign(raw)),403,'SHARED_WEBHOOK_NOT_CONFIGURED');
- let calls=0;const recipientDown={managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>{calls++;throw dbError()}}};
+ await rejected(receiveManagedResend({platformWebhookSecret:{findUnique:async()=>{throw dbError()}}},{},raw,sign(raw)),503,'DATABASE_UNAVAILABLE');assert.equal(last().errorClass,'P1001');
+ await rejected(receiveManagedResend({platformWebhookSecret:{findUnique:async()=>({...platform(),encryptedSecrets:'v1.qa.corrupt'})}},{},raw,sign(raw)),503,'WEBHOOK_SECRET_UNAVAILABLE');
+ await rejected(receiveManagedResend({platformWebhookSecret:{findUnique:async()=>null},managedSendingDomain:{findMany:async()=>[]}},{},raw,sign(raw)),403,'SHARED_WEBHOOK_NOT_CONFIGURED');
+ let calls=0;const recipientDown={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>{calls++;throw dbError()}}};
  await rejected(receiveManagedResend(recipientDown,{},raw,sign(raw)),503,'DATABASE_UNAVAILABLE');assert.equal(calls,1);
- const bindingDown={managedSendingDomain:{findFirst:async q=>{if(q.where.workspaceId)throw dbError();return source()}},campaignRecipient:{findUnique:async()=>({workspaceId:WA,job:{relayId:RA,mode:'RESEND'}})}};
+ const bindingDown={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async q=>{if(q.where.workspaceId)throw dbError();return source()}},campaignRecipient:{findUnique:async()=>({workspaceId:WA,job:{relayId:RA,mode:'RESEND'}})}};
  await rejected(receiveManagedResend(bindingDown,{},raw,sign(raw)),503,'DATABASE_UNAVAILABLE');noSecrets();
 });
 test('managed: unmatched critical events are never acknowledged; non-critical and non-campaign are',async()=>{
- const none={managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>null}};
+ const none={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>null}};
  for(const type of ['email.bounced','email.complained','email.suppressed']){const raw=event(type);await rejected(receiveManagedResend(none,{},raw,sign(raw)),409,'RECIPIENT_NOT_FOUND');assert.equal(last().level,'error');assert.equal(last().critical,true)}
  for(const type of ['email.delivered','email.sent','email.delivery_delayed']){const raw=event(type);assert.deepEqual(await receiveManagedResend(none,{},raw,sign(raw)),{processed:0,duplicates:0,ignored:1});assert.equal(last().outcome,'RECIPIENT_NOT_FOUND');assert.equal(last().status,200)}
  const badTag=event('email.bounced',{campaignos_purpose:'campaign',campaignos_recipient:'not-a-uuid'});await rejected(receiveManagedResend(none,{},badTag,sign(badTag)),409,'RECIPIENT_TAG_INVALID');
- const smtpJob={managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>({workspaceId:WA,job:{relayId:RA,mode:'SMTP'}})}},raw=event('email.bounced');await rejected(receiveManagedResend(smtpJob,{},raw,sign(raw)),409,'RECIPIENT_NOT_FOUND');
+ const smtpJob={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>({workspaceId:WA,job:{relayId:RA,mode:'SMTP'}})}},raw=event('email.bounced');await rejected(receiveManagedResend(smtpJob,{},raw,sign(raw)),409,'RECIPIENT_NOT_FOUND');
  const confirm=event('email.bounced',{campaignos_purpose:'sender_confirmation'});assert.deepEqual(await receiveManagedResend(none,{},confirm,sign(confirm)),{processed:0,duplicates:0,ignored:1});assert.equal(last().outcome,'NON_CAMPAIGN_IGNORED');noSecrets();
 });
 test('managed: a recipient tag of another tenant without a matching binding is rejected before relay processing',async()=>{
- let relayReads=0;const db={managedSendingDomain:{findFirst:async q=>{if(!q.where.workspaceId)return source();assert.deepEqual(q.where,{workspaceId:WB,relayId:RB,providerWebhookId:HOOK});return null}},campaignRecipient:{findUnique:async()=>({workspaceId:WB,job:{relayId:RB,mode:'RESEND'}})},smtpRelayConnection:{findUnique:async()=>{relayReads++}}};
+ let relayReads=0;const db={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async q=>{if(!q.where.workspaceId)return source();assert.deepEqual(q.where,{workspaceId:WB,relayId:RB,providerWebhookId:HOOK});return null}},campaignRecipient:{findUnique:async()=>({workspaceId:WB,job:{relayId:RB,mode:'RESEND'}})},smtpRelayConnection:{findUnique:async()=>{relayReads++}}};
  const raw=event('email.complained');await rejected(receiveManagedResend(db,{},raw,sign(raw)),409,'BINDING_NOT_FOUND');assert.equal(last().workspaceId,WB);assert.equal(relayReads,0);
 });
 
@@ -73,7 +75,7 @@ test('relay receiver: unmatched critical event is retried; relay secret drift on
 });
 test('telemetry failure never changes webhook semantics',async()=>{
  const write=webhookTelemetry.write;webhookTelemetry.write=()=>{throw Error('sink down')};
- try{const raw=event('email.bounced');await assert.rejects(receiveManagedResend({managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>null}},{},raw,sign(raw)),e=>e.getStatus()===409)}finally{webhookTelemetry.write=write}
+ try{const raw=event('email.bounced');await assert.rejects(receiveManagedResend({platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async()=>source()},campaignRecipient:{findUnique:async()=>null}},{},raw,sign(raw)),e=>e.getStatus()===409)}finally{webhookTelemetry.write=write}
 });
 
 function unsubscribeHarness(rows){

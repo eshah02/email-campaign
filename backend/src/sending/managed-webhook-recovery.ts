@@ -1,3 +1,4 @@
+import { recordSharedWebhook } from './managed-webhook-secret';
 import { createHash, randomUUID } from 'node:crypto';
 import { decryptCredentials, encryptCredentials, equal, publicBase } from './security';
 import { ManagedProviderError, providerUuid } from './managed-provider';
@@ -125,6 +126,7 @@ export class ManagedWebhookRecovery {
         const c=decryptCredentials(workspaceId,r.id,r.credentials),s={...p.x.s,webhookId:hook.id,webhookSecret:hook.signing_secret};
         await tx.smtpRelayConnection.update({where:{id:r.id},data:{credentials:encryptCredentials(workspaceId,r.id,{...c,webhookId:hook.id,webhookSecret:hook.signing_secret}),status:'UNTESTED',testedVersion:null,lastFailure:null}});
         await tx.managedSendingDomain.update({where:{domain},data:{encryptedSetup:encryptCredentials(workspaceId,'managed-domain:'+domain,s),providerWebhookId:hook.id,phase:'ACTIVE',lastError:null,leaseToken:null,leaseUntil:null}});
+        await recordSharedWebhook(tx,hook.id,hook.signing_secret);
         await tx.sendRateBucket.update({where:{key:fenceKey},data:{count:2,resetAt:new Date(0)}});
         await tx.auditEvent.create({data:{workspaceId,action:'managed-webhook-recovered',metadata:{domain,plan:approvedPlan,webhookId:hook.id,relayId:r.id,created:!p.hook}}});
       },{timeout:10000});

@@ -1,3 +1,4 @@
+import { gateStopped, isGateStop } from './dispatch-gate';
 import { managedVerificationKey, managedOnboardingEnabled } from './managed-provider';
 import { resendAuthentication } from './domain-authentication';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -53,7 +54,7 @@ export class ResendCampaignAdapter {
       if(response.status===429){const seconds=Number(response.headers.get('retry-after'));return {state:'DEFERRED',httpStatus:429,errorCode:'RESEND_RATE_LIMITED',retryAfterMs:Math.min(3600000,Math.max(60000,Number.isFinite(seconds)?seconds*1000:60000))}}
       if(response.status>=500||response.status===408||response.status===409)return {state:'UNKNOWN',httpStatus:response.status,errorCode:'RESEND_SUBMISSION_UNCERTAIN'};
       return {state:'FAILED',httpStatus:response.status,errorCode:response.status===401||response.status===403?'RESEND_AUTHORIZATION_FAILED':'RESEND_REQUEST_REJECTED',policy:true};
-    }catch{return {state:submitted?'UNKNOWN':'FAILED',errorCode:submitted?'RESEND_SUBMISSION_UNCERTAIN':'RESEND_CONFIGURATION_OR_GATE_FAILED'}}
+    }catch(e){if(!submitted&&isGateStop(e))return {...gateStopped};return {state:submitted?'UNKNOWN':'FAILED',errorCode:submitted?'RESEND_SUBMISSION_UNCERTAIN':'RESEND_CONFIGURATION_OR_GATE_FAILED'}}
   }
   async deliver(relay:any,message:SendMailOptions,gate:()=>Promise<void>):Promise<RelayResult>{
     const from=message.from as {address?:string};

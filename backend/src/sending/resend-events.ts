@@ -1,3 +1,4 @@
+import { platformSuspend } from './sending-policy';
 import { HttpException } from '@nestjs/common';
 import { decryptCredentials, mailbox } from './security';
 import { resendSignature } from './resend-campaign';
@@ -56,7 +57,7 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
     await tx.campaignRecipient.update({where:{id:recipient.id},data:update});
     await tx.deliveryEvent.create({data:{workspaceId:recipient.workspaceId,campaignId:(await tx.campaignSendJob.findUniqueOrThrow({where:{id:recipient.jobId}})).campaignId,recipientId:recipient.id,contactId:recipient.contactId,contactWorkspaceId:recipient.contactId?recipient.workspaceId:null,eventType:type,occurredAt,providerEventId,details:{source:'resend',providerMessageId:data.email_id}}});
     if(['BOUNCED','COMPLAINED','SUPPRESSED'].includes(type))await delivery.suppress(tx,recipient.workspaceId,recipient.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'manual','signed-resend-event',recipient.contactId);
-    if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await tx.campaignRecipient.count({where:{workspaceId:recipient.workspaceId,complainedAt:{not:null}}})>=setting.complaintLimit)await tx.workspaceSendingSetting.update({where:{workspaceId:recipient.workspaceId},data:{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD'}})}
+    if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await tx.campaignRecipient.count({where:{workspaceId:recipient.workspaceId,complainedAt:{not:null}}})>=setting.complaintLimit)await platformSuspend(tx,recipient.workspaceId,'COMPLAINT_THRESHOLD',{source:'resend-webhook'})}
     return true;
   },{timeout:15000})}catch(e){
     if(e instanceof WebhookRejection)throw e;

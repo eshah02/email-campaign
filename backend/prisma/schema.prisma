@@ -424,6 +424,8 @@ model SendingDomain {
   dnsEvidence Json?
   lastCheckedAt DateTime?
   disabledAt DateTime?
+  // Phase 7C: an unverified reservation lapses at this time and may then be claimed by another workspace.
+  reservationExpiresAt DateTime?
   updatedAt DateTime @default(now()) @updatedAt
   createdAt    DateTime            @default(now())
   workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -750,6 +752,12 @@ model WorkspaceSendingSetting {
   bounceMinimum Int @default(20)
   complaintLimit Int @default(1)
   authorizedAt DateTime?
+  // Phase 7C: who imposed the current suspension (PLATFORM or WORKSPACE) and when.
+  suspendedAt DateTime?
+  suspendedBy String?
+  // Phase 7C: platform administrator approval to send through the shared provider account.
+  platformApprovedAt DateTime?
+  platformApprovedBy String?
   updatedAt DateTime @updatedAt
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
 }
@@ -989,6 +997,15 @@ model PlatformSendingControl {
   id String @id @default("global")
   suspended Boolean @default(false)
   reason String @default("")
+  updatedAt DateTime @updatedAt
+}
+
+// Phase 7C: the single, dedicated record for a platform-wide provider webhook secret
+// (encrypted with the credential key ring; newest secret first for rotation).
+model PlatformWebhookSecret {
+  id String @id
+  webhookId String
+  encryptedSecrets String
   updatedAt DateTime @updatedAt
 }
 

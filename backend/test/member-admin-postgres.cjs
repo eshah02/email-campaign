@@ -8,7 +8,7 @@ test('member administration, removal effects and admin-only sender data in an is
   const u=new URL(process.env.DATABASE_URL);assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?process.env.CAMPAIGNOS_QA_PORT:'5432');assert.match(u.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
   const schema='member_admin_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();u.searchParams.set('schema',schema);process.env.DATABASE_URL=u.href;
   const migrated=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migrated.status,0,'Isolated member-admin migration failed');
-  delete process.env.SENDER_GRANTS_ENFORCED;
+  process.env.SENDER_GRANTS_ENFORCED='false'; // Phase 7C: shadow is now an explicit non-production opt-out; enforced sections set 'true'.
   Object.assign(process.env,{ENABLE_CAMPAIGN_SENDING:'false',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000'});
   const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{SendingSetupService}=require('../dist/sending/sending-setup.service'),{starterDocument}=require('../dist/campaigns/email-document');
   const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database),sending=app.get(SendingService),setup=app.get(SendingSetupService);sending.stopPolling();
@@ -158,5 +158,5 @@ test('member administration, removal effects and admin-only sender data in an is
       const used=await req('manager','/sending/personal-mailbox-confirmation','POST',{token},json);assert.equal(used.status,400);assert.match(used.data.message,/already used/);
       assert.equal((await db.senderAddress.findUnique({where:{id:s.id}})).ownerConfirmedByUserId,ids.manager);
     });
-  }finally{delete process.env.SENDER_GRANTS_ENFORCED;await sending.onModuleDestroy();await app.close();}
+  }finally{process.env.SENDER_GRANTS_ENFORCED='false';await sending.onModuleDestroy();await app.close();}
 });

@@ -1,3 +1,5 @@
+import { releaseLapsedReservation } from './domain-reservation';
+import { recordSharedWebhook, sharedWebhook, WebhookSecretError, type SharedWebhook } from './managed-webhook-secret';
 import { managedWebhookEndpoint, managedWebhookInventory } from './managed-webhook-recovery';
 import { domainReadiness } from './domain-authentication';
 import { discoverManagedDomain } from './managed-domain-discovery';
@@ -27,8 +29,10 @@ export class DomainOnboardingService {
   async start(w:string,actor:string,raw:unknown){
     await this.enabled();const b=object(raw,['domain']),name=onboardingDomainName(b.domain);
     await this.setup.limit('managed-domain-start:'+w,6,3600000);
-    const existing=await this.db.sendingDomain.findUnique({where:{domain:name}});
-    if(existing&&existing.workspaceId!==w)fail('This domain is unavailable. Contact support if you own it.',409);
+    validateSendingDomain(name);
+    let existing=await this.db.sendingDomain.findUnique({where:{domain:name}});
+    // Phase 7C (K-D2): another workspace's lapsed, unverified reservation can be released.
+    if(existing&&existing.workspaceId!==w){await releaseLapsedReservation(this.db,name,w);existing=null;}
     if(existing?.disabledAt)fail('This domain is disabled. Ask your workspace administrator to review it.',409);
     let d=existing;
     if(!d)validateSendingDomain(name);
@@ -79,7 +83,9 @@ export class DomainOnboardingService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-shared-webhook'}))`;
       // Any recorded shared webhook is reusable; its phase may change during a
       // later provider-domain recheck, but the account-level hook is unchanged.
-      const known=await tx.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null}},orderBy:{createdAt:'asc'}});
+      // Phase 7C (K-S4): reuse the shared webhook from its dedicated record (or a unanimous
+      // binding consensus), never "the oldest binding". Disagreement fails closed.
+      let known:SharedWebhook|null=null;try{known=await sharedWebhook(tx)}catch(e){if(!(e instanceof WebhookSecretError&&e.code==='NOT_CONFIGURED'))throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH')}
       if(known)return known;
       const bucket=await tx.sendRateBucket.findUnique({where:{key:bucketKey}});
       if(bucket?.count===1&&bucket.resetAt>new Date())throw new ManagedProviderError('PROVIDER_SETUP_BUSY');
@@ -88,9 +94,9 @@ export class DomainOnboardingService {
       return null;
     });
     if(source){
-      const original=decryptCredentials(source.workspaceId,'managed-domain:'+source.domain,source.encryptedSetup||'');
-      if(!providerUuid(source.providerWebhookId)||source.providerWebhookId!==original.webhookId||!original.webhookSecret)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');
-      secret={...secret,webhookId:original.webhookId,webhookSecret:original.webhookSecret};
+      if(!providerUuid(source.webhookId)||!source.secrets[0])throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');
+      secret={...secret,webhookId:source.webhookId,webhookSecret:source.secrets[0]};
+      if(source.source==='consensus')await recordSharedWebhook(this.db,source.webhookId,source.secrets[0]);
       await update({providerWebhookId:secret.webhookId,encryptedSetup:this.saveSecret(binding,secret),phase:'WEBHOOK_READY'});return secret;
     }
     try{
@@ -104,6 +110,7 @@ export class DomainOnboardingService {
       await this.db.$transaction(async(tx:any)=>{
         const changed=await tx.managedSendingDomain.updateMany({where:{domain:binding.domain,workspaceId:binding.workspaceId,leaseToken:token},data});if(!changed.count)throw new ManagedProviderError('PROVISIONING_RECONCILIATION_REQUIRED',true);
         await tx.sendRateBucket.update({where:{key:bucketKey},data:{count:2,resetAt:new Date(0)}});
+        await recordSharedWebhook(tx,hook.id,hook.signing_secret);
       });
       Object.assign(binding,data);return secret;
     }catch(e){

@@ -27,7 +27,7 @@ export class DomainHealthService {
   const snap=await this.db.domainHealthSnapshot.create({data:{workspaceId:w,domainId:id,status,evidence,expiresAt:new Date(Date.now()+3600000)}});
   // An observed challenge loss revokes existing queue readiness. A failed lookup
   // must never be reported as a successful ownership recheck.
-  if(owned==='MISSING'||owned==='UNKNOWN'){await this.db.sendingDomain.update({where:{id},data:{status:'PENDING',dnsVerifiedAt:null,lastCheckedAt:new Date()}});await this.setup.pause(w,owned==='UNKNOWN'?'DOMAIN_DNS_UNAVAILABLE':'DOMAIN_OWNERSHIP_LOST',{sender:{sendingDomainId:id}});}
+  if(owned==='MISSING'||owned==='UNKNOWN'){await this.db.sendingDomain.update({where:{id},data:{status:owned==='MISSING'&&basic.ownershipState==='MISMATCH'?'FAILED':'PENDING',dnsVerifiedAt:null,lastCheckedAt:new Date()}});await this.setup.pause(w,owned==='UNKNOWN'?'DOMAIN_DNS_UNAVAILABLE':'DOMAIN_OWNERSHIP_LOST',{sender:{sendingDomainId:id}});}
   if(actor)await this.setup.audit(w,actor,'diagnostic-dns-check',{domainId:id,snapshotId:snap.id,status});return snap;
  }
  async periodic(){const domains=await this.db.sendingDomain.findMany({where:{disabledAt:null,dnsVerifiedAt:{not:null},healthSnapshots:{none:{expiresAt:{gt:new Date()}}}},take:5,orderBy:{lastCheckedAt:'asc'}});for(const d of domains){const latest=await this.db.domainHealthSnapshot.findFirst({where:{workspaceId:d.workspaceId,domainId:d.id},orderBy:{checkedAt:'desc'}});if(latest&&latest.expiresAt>new Date())continue;try{await this.recheck(d.workspaceId,d.id,{},undefined,true);}catch{}}}

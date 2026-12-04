@@ -7,11 +7,14 @@ import { clean, fail, object } from './security';
 // every background job applies the same rule. Existing ACTIVE-membership and role checks
 // stay as they are; this adds a separate, per-sender permission.
 //
-// Shadow mode (default): evaluation is observational. It runs on the root client, outside
-// the dispatch transaction and without being awaited by it, so a failed lookup can neither
-// abort (poison) the PostgreSQL transaction nor delay or fail the dispatch step; failures
-// are reported as SHADOW_EVALUATION_FAILED. SENDER_GRANTS_ENFORCED=true evaluates inside
-// the dispatch transaction and fails closed: a lookup error fails the dispatch step.
+// Enforced (default since Phase 7C, owner decision): evaluated inside the dispatch
+// transaction and fails closed; a lookup error fails the dispatch step. Production
+// (NODE_ENV=production) always enforces, whatever SENDER_GRANTS_ENFORCED says.
+// Shadow mode exists only for non-production test fixtures that exercise other features:
+// it needs SENDER_GRANTS_ENFORCED=false explicitly. It is observational: it runs on the root
+// client, outside the dispatch transaction and without being awaited by it, so a failed lookup
+// can neither abort the PostgreSQL transaction nor delay or fail the dispatch step; failures
+// are reported as SHADOW_EVALUATION_FAILED.
 
 /** Roles that may dispatch campaigns (mirrors SendingService operators). */
 export const SENDER_GRANT_ROLES = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'];
@@ -44,7 +47,7 @@ const CONFIRMED_SENDER_STATES = ['MAILBOX_CONFIRMED', 'GOOGLE_AUTHORIZED'];
 const NON_SENDING_MODES = ['CAPTURE'];
 const safeMode = (value: unknown) => (typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,23}$/.test(value) ? value : undefined);
 
-export const senderGrantsEnforced = (env: NodeJS.ProcessEnv = process.env) => env.SENDER_GRANTS_ENFORCED === 'true';
+export const senderGrantsEnforced = (env: NodeJS.ProcessEnv = process.env) => env.NODE_ENV === 'production' || env.SENDER_GRANTS_ENFORCED !== 'false';
 export const normalizeSenderEmail = (value: string) => value.trim().toLowerCase();
 
 type Tx = any;

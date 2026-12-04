@@ -8,7 +8,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
   const u=new URL(process.env.DATABASE_URL);assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?process.env.CAMPAIGNOS_QA_PORT:'5432');assert.match(u.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
   const schema='sender_grants_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();u.searchParams.set('schema',schema);process.env.DATABASE_URL=u.href;
   const migrated=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migrated.status,0,'Isolated sender-grant migration failed');
-  delete process.env.SENDER_GRANTS_ENFORCED;
+  process.env.SENDER_GRANTS_ENFORCED='false'; // Phase 7C: shadow is now an explicit non-production opt-out; enforced sections set 'true'.
   Object.assign(process.env,{ENABLE_CAMPAIGN_SENDING:'false',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000'});
   const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{SendingSetupService}=require('../dist/sending/sending-setup.service'),{starterDocument}=require('../dist/campaigns/email-document'),{senderAuthorizationTelemetry,senderAuthorizationIssues,shadowEvaluation,settleShadowEvaluations,SenderGrants}=require('../dist/sending/sender-authorization');
   const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database),sending=app.get(SendingService),setup=app.get(SendingSetupService);sending.stopPolling();
@@ -111,7 +111,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
         await grantShared(shared.id,ids.manager);await good('manager',prefix+`/campaigns/${b.c.id}/resume`,'POST',{});assert.equal((await drain(rb.data)).state,'COMPLETED');assert.equal(submissions,sent+1);
         const p=await approvedCampaign('Enforced personal',personal),rp=await dispatch('manager',p.c);assert.ok(rp.status<300);assert.equal((await drain(rp.data)).state,'COMPLETED');
         const po=await dispatch('owner',(await approvedCampaign('Owner cannot use personal',personal)).c);assert.equal(po.status,400);assert.ok(po.data.errors.some(e=>e.code==='SENDER_NOT_AUTHORIZED_FOR_ACTOR'));
-      }finally{delete process.env.SENDER_GRANTS_ENFORCED;}
+      }finally{process.env.SENDER_GRANTS_ENFORCED='false';}
     });
 
     await t.test('enforced and authorized: suppression, consent and suspension gates still apply',async()=>{
@@ -124,7 +124,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
         const x=await approvedCampaign('Platform suspended',shared);process.env.CAMPAIGN_SENDING_SUSPENDED='true';
         try{const rx=await dispatch('manager',x.c);assert.equal(rx.status,400);assert.ok(rx.data.errors.some(e=>e.code==='PLATFORM_SUSPENDED'));}finally{delete process.env.CAMPAIGN_SENDING_SUSPENDED;}
         assert.equal(submissions,before);
-      }finally{delete process.env.SENDER_GRANTS_ENFORCED;}
+      }finally{process.env.SENDER_GRANTS_ENFORCED='false';}
     });
 
     const activeGrant=async(senderId,userId)=>(await good('owner',sp+'/sender-grants?senderId='+senderId)).items.find(g=>g.userId===userId);
@@ -147,7 +147,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
           const blocked=await dispatch('manager',(await approvedCampaign('Missing table enforced',shared)).c);assert.ok(blocked.status>=400,'enforced dispatch fails closed');
           const sent=submissions;let failures=0;for(let i=0;i<3;i++){await sending.tick().catch(()=>failures++);await Promise.all([...sending.active.values()]);}assert.ok(failures>=1,'the enforced lookup error fails the worker step closed');
           assert.equal((await db.campaignSendJob.findUnique({where:{id:pending.data.id}})).state,'PREPARING','enforced background work does not proceed');assert.equal(submissions,sent);
-        }finally{delete process.env.SENDER_GRANTS_ENFORCED;}
+        }finally{process.env.SENDER_GRANTS_ENFORCED='false';}
         await db.$executeRawUnsafe('ALTER TABLE "SenderGrant_hidden" RENAME TO "SenderGrant"');
         assert.equal((await drain(pending.data)).state,'COMPLETED','shadow backlog resumes once the table is back');
       }finally{await db.$executeRawUnsafe('ALTER TABLE IF EXISTS "SenderGrant_hidden" RENAME TO "SenderGrant"');}
@@ -197,7 +197,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
         try{const r=await req('owner',prefix+`/campaigns/${c.id}/resume`,'POST',{});assert.equal(r.status,400);assert.ok(r.data.errors.some(e=>e.code==='DISPATCH_AUTHORIZATION_REVOKED'),JSON.stringify(r.data));assert.equal((await db.campaignSendJob.findUnique({where:{id:job.id}})).state,'PAUSED');}
         finally{await db.membership.update({where:{workspaceId_userId:{workspaceId:ws,userId:ids.manager}},data:{status:'ACTIVE'}});}
         await good('owner',prefix+`/campaigns/${c.id}/cancel`,'POST',{});
-      }finally{delete process.env.SENDER_GRANTS_ENFORCED;}
+      }finally{process.env.SENDER_GRANTS_ENFORCED='false';}
     });
 
     await t.test('M2 shadow: a colleague resume still works but is reported; behaviour is unchanged',async()=>{
@@ -224,7 +224,7 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
       assert.ok((await senderAuthorizationIssues(db,{...job(ids.outsider),relayId:other.id})).includes('GOOGLE_CONNECTION_NOT_OWNED'),'a connection in another workspace never authorizes');
     });
     // ======================= Phase 3A: personal & shared mailbox authorization =======================
-    const enforced=async fn=>{process.env.SENDER_GRANTS_ENFORCED='true';try{return await fn();}finally{delete process.env.SENDER_GRANTS_ENFORCED;}};
+    const enforced=async fn=>{process.env.SENDER_GRANTS_ENFORCED='true';try{return await fn();}finally{process.env.SENDER_GRANTS_ENFORCED='false';}};
     const authCodes=['SENDER_CLASSIFICATION_REQUIRED','SENDER_NOT_AUTHORIZED_FOR_ACTOR','GOOGLE_CONNECTION_NOT_OWNED','RESUME_NOT_AUTHORIZED'];
 
     await t.test('P3A legacy: unclassified senders keep sending in shadow mode, are reported, and are refused under enforcement',async()=>{
@@ -414,5 +414,5 @@ test('sender authorization grants, shadow mode and enforcement in an isolated da
         for(let i=0;i<before.length;i++){for(const [k,v] of Object.entries(before[i]))assert.deepEqual(after[i][k],v,'unchanged '+k);for(const k of NEW)assert.equal(after[i][k],null,'new column '+k+' is NULL');}
       }finally{await db.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${legacySchema}" CASCADE`);fs.rmSync(tmp,{recursive:true,force:true});}
     });
-  }finally{senderAuthorizationTelemetry.write=originalWrite;delete process.env.SENDER_GRANTS_ENFORCED;await sending.onModuleDestroy();await app.close();}
+  }finally{senderAuthorizationTelemetry.write=originalWrite;process.env.SENDER_GRANTS_ENFORCED='false';await sending.onModuleDestroy();await app.close();}
 });
