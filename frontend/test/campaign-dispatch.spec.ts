@@ -71,25 +71,145 @@ test('Resend job and acceptance labels never imply SMTP or confirmed delivery',a
  await expect(page.locator('.sending-metrics strong')).toHaveText(['0','1','0','0','0','0']);
 });
 
-for(const width of [1440,820,390])test(width+'px guided domain onboarding never asks customers for provider secrets or bypasses a sending hold',async({page},info)=>{
- await page.setViewportSize({width,height:1000});await page.addInitScript(theme=>localStorage.setItem('campaignos-theme',theme),width===820?'light':'dark');await page.clock.install();await fixture(page,false,'RESEND',true);let checks=0,emails=0;
- let current:any={id:'qa-domain',domain:'news.example.test',state:'SETUP_REQUIRED',phase:'OWNERSHIP_REQUIRED',lastError:null,provider:{id:'other',name:'Your DNS provider',url:null,automaticAvailable:false},records:[{type:'TXT',name:'_campaignos.news.example.test',value:'campaignos-domain-verification=public-fixture',priority:null,status:'pending',purpose:'Domain ownership'}],relayId:null,connectionStatus:null,senders:[],suggestedFrom:'hello@news.example.test',blocked:['Sending is safely suspended. Setup checks do not send email.'],confirmationAvailable:false,setupComplete:false,campaignApprovalRequired:true,message:'Each campaign still requires approval and consenting recipients.'};
- await page.route('**/api/workspaces/qa/sending/onboarding**',async route=>{const r=route.request(),u=new URL(r.url());if(u.pathname.endsWith('/check')){expect(r.method()).toBe('POST');expect(r.postDataJSON()).toEqual({});checks++;current={...current,ownershipVerified:checks!==1,phase:checks===1?'DNS_REQUIRED':'ACTIVE',state:checks===1?'DNS_CHECKING':'SENDER_SETUP_REQUIRED',relayId:checks===1?null:'qa-relay',connectionStatus:checks===1?null:'CONNECTED',records:[current.records[0],{type:'TXT',name:'resend._domainkey',value:'published-provider-public-key',priority:null,status:checks===1?'pending':'verified',purpose:'DKIM'}]};return route.fulfill({json:current})}if(r.method()==='POST'){expect(r.postDataJSON()).toEqual({domain:'news.example.test'});return route.fulfill({json:current})}return route.fulfill({json:u.pathname.endsWith('/onboarding')?{available:true,automaticAvailable:false,method:'GUIDED'}:current})});
- await page.route('**/api/workspaces/qa/sending/identities',async route=>{if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});const b=route.request().postDataJSON();expect(b).toEqual({email:'hello@news.example.test',displayName:'QA business',postalAddress:'Test street, Test city, Test country',sendingDomainId:'qa-domain',relayId:'qa-relay'});current={...current,senders:[{id:'qa-sender',email:b.email,verificationStatus:'PENDING'}]};return route.fulfill({json:current.senders[0]})});
+// ---- Phase 7B guided domain setup (mocked API; no provider, DNS or email) ----
+const own={key:'ownership',type:'TXT',name:'_campaignos.news.example.test',host:'_campaignos.news.example.test',relativeHost:'_campaignos.news',value:'campaignos-domain-verification=public-fixture',priority:null,status:'pending',purpose:'Domain ownership'};
+const dmarc={key:'dmarc',type:'TXT',name:'_dmarc.news.example.test',host:'_dmarc.news.example.test',relativeHost:'_dmarc.news',value:'v=DMARC1; p=none',priority:null,status:'pending',purpose:'DMARC policy — add only if no policy exists'};
+const dkimRec=(status:string)=>({key:'provider-0',type:'TXT',name:'resend._domainkey.news',host:'resend._domainkey.news.example.test',relativeHost:'resend._domainkey.news',value:'p=published-provider-public-key',priority:null,status,purpose:'DKIM'});
+const spfRec=(status:string)=>({key:'provider-1',type:'TXT',name:'send.news',host:'send.news.example.test',relativeHost:'send.news',value:'v=spf1 include:amazonses.com ~all',priority:null,status,purpose:'SPF'});
+const B=(code:string,group:string,message:string)=>({code,group,message});
+const pausedBlockers=[B('SENDING_PAUSED_PLATFORM','platform','Sending is paused by the platform. Your domain setup is kept and nothing is sent.')];
+function setupStatus(phase:number,over:any={}):any{
+ const common={id:'qa-domain',domain:'news.example.test',lastError:null,provider:{id:'cloudflare',name:'Cloudflare',url:'https://dash.cloudflare.com/',automaticAvailable:false},connectionStatus:null,senders:[],otherSenders:[],suggestedFrom:'hello@news.example.test',blocked:['Sending is safely suspended. Setup checks do not send email.'],confirmationAvailable:false,setupComplete:false,readyToSend:false,campaignApprovalRequired:true,message:'Complete the steps below.',spf:[],dmarcPolicy:null,managed:true,checkFresh:true};
+ const t=new Date('2026-12-04T12:00:00Z').toISOString();
+ if(phase===0)return {...common,status:'PENDING',stage:'NEEDS_ACTION',state:'SETUP_REQUIRED',phase:'OWNERSHIP_REQUIRED',managed:false,ownershipVerified:false,domainAuthenticated:false,lastCheckedAt:null,checkFresh:false,relayId:null,records:[own,dmarc],checks:{ownership:{group:'waiting',code:'NOT_CHECKED_YET'},dmarc:{group:'waiting',code:'NOT_CHECKED_YET'}},blockers:[B('OWNERSHIP_NOT_VERIFIED','domain','Domain ownership has not been confirmed yet. Add the ownership record and check again.'),B('MAILBOX_NOT_CONFIRMED','sender','Confirm a sender mailbox and add your business postal address. This only checks the mailbox, not domain authentication.'),...pausedBlockers],...over};
+ if(phase===1)return {...common,status:'VERIFIED',stage:'NEEDS_ACTION',state:'DNS_CHECKING',phase:'DNS_REQUIRED',ownershipVerified:true,domainAuthenticated:false,lastCheckedAt:t,relayId:null,records:[{...own,status:'verified'},dkimRec('pending'),spfRec('pending'),dmarc],checks:{ownership:{group:'ok',code:'OWNERSHIP_FOUND'},'provider-0':{group:'waiting',code:'PROVIDER_PENDING'},'provider-1':{group:'needs_fixing',code:'SPF_MERGE_REQUIRED'},dmarc:{group:'waiting',code:'DMARC_NOT_FOUND'}},spf:[{host:'send.news.example.test',classification:'SPF_MERGE_REQUIRED',existing:['v=spf1 include:_spf.google.com ~all'],required:'v=spf1 include:amazonses.com ~all',suggestion:{ok:true,value:'v=spf1 include:_spf.google.com include:amazonses.com ~all',added:['include:amazonses.com']}}],blockers:[B('PROVIDER_RECORDS_PENDING','domain','The email provider has not confirmed your SPF and DKIM records yet.'),...pausedBlockers],...over};
+ if(phase===2)return {...setupStatus(1),stage:'WAITING_FOR_DNS',records:[{...own,status:'verified'},dkimRec('pending'),spfRec('pending'),dmarc],checks:{ownership:{group:'ok',code:'OWNERSHIP_FOUND'},'provider-0':{group:'waiting',code:'PROVIDER_PENDING'},'provider-1':{group:'waiting',code:'PROVIDER_PENDING'},dmarc:{group:'couldnt_check',code:'DNS_LOOKUP_INCONCLUSIVE'}},spf:[],...over};
+ return {...common,status:'VERIFIED',stage:'AUTHENTICATED_NEEDS_SENDER',state:'SENDER_SETUP_REQUIRED',phase:'ACTIVE',ownershipVerified:true,domainAuthenticated:true,lastCheckedAt:t,relayId:'qa-relay',connectionStatus:'CONNECTED',dmarcPolicy:{domain:'example.test',policy:'none',inherited:true},records:[{...own,status:'verified'},dkimRec('verified'),spfRec('verified')],checks:{ownership:{group:'ok',code:'OWNERSHIP_FOUND'},'provider-0':{group:'ok',code:'PROVIDER_VERIFIED'},'provider-1':{group:'ok',code:'PROVIDER_VERIFIED'},dmarc:{group:'ok',code:'DMARC_FOUND'}},blockers:[B('MAILBOX_NOT_CONFIRMED','sender','Confirm a sender mailbox and add your business postal address. This only checks the mailbox, not domain authentication.'),...pausedBlockers],...over};
+}
+async function routeSetup(page:Page,next:(kind:'start'|'check'|'get')=>any,onCheck?:()=>Promise<void>){
+ await page.route('**/api/workspaces/qa/sending/onboarding**',async route=>{const r=route.request(),u=new URL(r.url());
+  if(u.pathname.endsWith('/check')){expect(r.method()).toBe('POST');expect(r.postDataJSON()).toEqual({});if(onCheck)await onCheck();return route.fulfill({json:next('check')})}
+  if(u.pathname.endsWith('/onboarding')&&r.method()==='GET')return route.fulfill({json:{available:true,automaticAvailable:false,method:'GUIDED'}});
+  if(r.method()==='POST'){expect(r.postDataJSON()).toEqual({domain:'news.example.test'});return route.fulfill({json:next('start')})}
+  return route.fulfill({json:next('get')});
+ });
+}
+const stepButton=(dialog:any,name:string)=>dialog.getByRole('navigation',{name:'Setup steps'}).getByRole('button',{name:new RegExp('^'+name)});
+
+for(const width of [1440,820,390])test(width+'px guided domain setup: 8 steps, server-driven readiness, mailbox wording, no secrets, holds respected',async({page},info)=>{
+ await page.setViewportSize({width,height:1000});await page.addInitScript(theme=>localStorage.setItem('campaignos-theme',theme),width===820?'light':'dark');await page.clock.install({time:new Date('2026-12-04T12:00:30Z')});await fixture(page,false,'RESEND',true);
+ let checks=0,emails=0,current:any=setupStatus(0);
+ await routeSetup(page,kind=>{if(kind==='check'){checks++;current=setupStatus(Math.min(checks,3),checks>=3?{senders:current.senders}:{})}return current});
+ await page.route('**/api/workspaces/qa/sending/identities',async route=>{if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});const b=route.request().postDataJSON();expect(b).toEqual({email:'hello@news.example.test',displayName:'QA business',postalAddress:'Test street, Test city, Test country',sendingDomainId:'qa-domain',relayId:'qa-relay'});current={...current,senders:[{id:'qa-sender',email:b.email,displayName:b.displayName,verificationStatus:'PENDING'}]};return route.fulfill({json:current.senders[0]})});
  await page.route('**/api/workspaces/qa/sending/identities/*/verify',async()=>{emails++;throw Error('A sending hold must prevent this action')});
- await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();await expect(dialog.getByRole('heading',{name:'Set up with guided instructions'})).toBeVisible();await expect(dialog.locator('input[type="password"]')).toHaveCount(0);await expect(dialog.getByRole('button',{name:'Connect automatically'})).toHaveCount(0);await expect(dialog).toContainText('could not identify your DNS provider');await expect(dialog.getByRole('region',{name:'Required domain records'})).toContainText('Domain ownership');await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{(window as any).__copiedDns=value}}}));await dialog.getByRole('button',{name:'Copy record 1 value',exact:true}).click();await expect(dialog.getByText('Copied Value 1.',{exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).__copiedDns)).toBe('campaignos-domain-verification=public-fixture');await dialog.getByRole('button',{name:'Check status',exact:true}).click();await expect(dialog).toContainText('DKIM');await page.clock.fastForward(16000);await dialog.getByRole('button',{name:'Check status',exact:true}).click();await dialog.getByLabel('Sender name',{exact:true}).fill('QA business');await dialog.getByLabel('Business postal address',{exact:true}).fill('Test street, Test city, Test country');await dialog.getByRole('button',{name:'Save sender address',exact:true}).click();await expect(dialog.getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();expect(emails).toBe(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);expect(await page.evaluate(()=>document.documentElement.dataset.theme)).toBe(width===820?'light':'dark');await page.screenshot({path:info.outputPath('domain-onboarding.png'),fullPage:true});await dialog.getByRole('heading',{name:'Set up your sending domain',exact:true}).scrollIntoViewIfNeeded();await page.screenshot({path:info.outputPath('domain-onboarding-top.png')});
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ // Step 1: one input; light client hints, the server decides.
+ const input=dialog.getByLabel('Business domain',{exact:true});await input.fill('hello@news.example.test');await expect(dialog.locator('#onboarding-domain-hint')).toContainText('part after the @');await input.fill('news.example.test');await expect(dialog.locator('#onboarding-domain-hint')).toHaveCount(0);
+ await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ // Step 2: ownership record, provider guide (detected Cloudflare, switchable), copy.
+ const ownership=dialog.getByRole('region',{name:'Verify ownership'});await expect(ownership).toBeVisible();await expect(dialog.getByText('Step 2 of 8: Verify ownership')).toBeVisible();
+ await expect(dialog.locator('input[type="password"]')).toHaveCount(0);await expect(dialog.getByRole('button',{name:'Connect automatically'})).toHaveCount(0);
+ const guide=dialog.getByRole('region',{name:'Where do I add this?'});await expect(guide).toContainText('DNS only');await expect(guide.getByRole('link',{name:'Open Cloudflare'})).toHaveAttribute('href','https://dash.cloudflare.com/');
+ await guide.getByLabel('DNS provider').selectOption('godaddy');await expect(guide).toContainText('Manage DNS');await guide.getByLabel('DNS provider').selectOption('other');await expect(guide).toContainText('Never enter your domain twice');
+ await expect(ownership.getByRole('region',{name:'Ownership record'})).toContainText('_campaignos.news');await expect(ownership).toContainText('Full name: _campaignos.news.example.test');
+ await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{(window as any).__copiedDns=value}}}));
+ await dialog.getByRole('button',{name:'Copy record 1 value',exact:true}).click();await expect(dialog.getByText('Copied Value 1.',{exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).__copiedDns)).toBe('campaignos-domain-verification=public-fixture');
+ await dialog.getByRole('button',{name:'Copy record 1 name',exact:true}).click();expect(await page.evaluate(()=>(window as any).__copiedDns)).toBe('_campaignos.news');
+ // Later steps are not reachable before the server says so.
+ await expect(stepButton(dialog,'Sender email')).toBeDisabled();await expect(stepButton(dialog,'Complete')).toBeDisabled();
+ await dialog.getByRole('button',{name:'I’ve added it, check now',exact:true}).click();
+ // Step 4: manual check; results grouped by the server (needs fixing vs waiting).
+ const checkStep=dialog.getByRole('region',{name:'Check your records'});await expect(checkStep).toContainText('Not checked yet');
+ await checkStep.getByRole('button',{name:'Check my records',exact:true}).click();await expect(checkStep.getByRole('region',{name:'Needs fixing'})).toContainText('already has an SPF record');await expect(checkStep.getByRole('region',{name:'Waiting for DNS'})).toContainText('Not visible yet');expect(checks).toBe(1);
+ await expect(checkStep).toContainText('every minute while this page is open');
+ // Step 3: SPF merge panel (never a second record) and the three explanations.
+ await stepButton(dialog,'Email authentication').click();const auth=dialog.getByRole('region',{name:'Email authentication'});
+ for(const text of ['SPF tells receiving mail servers','DKIM adds a digital signature','DMARC tells receiving mail servers'])await expect(auth).toContainText(text);
+ const merge=auth.getByRole('region',{name:'Existing SPF record found'});await expect(merge).toContainText('do not add a second one');await expect(merge).toContainText('v=spf1 include:_spf.google.com ~all');await expect(merge).toContainText('Check this with whoever manages your domain before saving');
+ await merge.getByRole('button',{name:'Copy suggested SPF record 1'}).click();expect(await page.evaluate(()=>(window as any).__copiedDns)).toBe('v=spf1 include:_spf.google.com include:amazonses.com ~all');
+ const recs=auth.getByRole('region',{name:'Required domain records'}).locator('article');await expect(recs).toHaveCount(3);await expect(recs.nth(1).locator('.badge')).toHaveText('Needs fixing');await expect(recs.nth(0).locator('.badge')).toHaveText('Waiting for DNS');
+ await expect(page.locator('.dns-record-status-needs_fixing').first()).toBeVisible();
+ // Back to step 4: automatic check after 60 s (fake clock); a third reaches authenticated.
+ await stepButton(dialog,'Check your records').click();await page.clock.runFor(61000);await expect.poll(()=>checks).toBe(2);await expect(checkStep.getByRole('region',{name:"Couldn't check"})).toContainText('not a problem with your records');
+ await page.clock.runFor(16000);await checkStep.getByRole('button',{name:'Check my records',exact:true}).click();await expect.poll(()=>checks).toBe(3);
+ await expect(checkStep).toContainText('All required records are confirmed.');
+ // Step 5: summary panels from server flags. Authenticated, but not ready to send.
+ await checkStep.getByRole('button',{name:'Continue to summary',exact:true}).click();const summary=dialog.getByRole('region',{name:'Domain summary'});
+ await expect(summary.getByRole('region',{name:'Email authentication'})).toContainText('Domain authenticated');await expect(summary.getByRole('region',{name:'Sending readiness'})).toContainText('Not ready to send yet');await expect(summary.getByRole('region',{name:'Sending readiness'})).toContainText('Sending is paused by the platform');
+ // Step 6–7: sender saved, mailbox wording never claims authentication; confirmation held.
+ await summary.getByRole('button',{name:'Set up your sender',exact:true}).click();const sender=dialog.getByRole('region',{name:'Sender setup'});
+ await expect(sender).toContainText('Must end with @news.example.test');await sender.getByLabel('Sender name',{exact:true}).fill('QA business');await sender.getByLabel('Business postal address',{exact:true}).fill('Test street, Test city, Test country');await sender.getByRole('button',{name:'Save sender address',exact:true}).click();
+ const mailbox=dialog.getByRole('region',{name:'Confirm your sender mailbox'});await expect(mailbox).toContainText('only proves you can open this mailbox');await expect(mailbox).toContainText('does not test SPF, DKIM or DMARC');await expect(mailbox).not.toContainText('Domain authenticated');await expect(mailbox).not.toContainText('Ready to send');
+ await expect(mailbox.getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();expect(emails).toBe(0);
+ // Step 8: domain authenticated, sending paused: no "ready" claim and no enabled campaign action.
+ await mailbox.getByRole('button',{name:'Continue',exact:true}).click();const complete=dialog.getByRole('region',{name:'Setup complete'});
+ await expect(complete).toContainText('Your domain is set up');await expect(complete).toContainText('Sending is currently paused by your administrator or platform');await expect(complete).not.toContainText('Your sending domain is ready!');
+ await expect(complete.getByRole('button',{name:'Create a campaign'})).toBeDisabled();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);expect(await page.evaluate(()=>document.documentElement.dataset.theme)).toBe(width===820?'light':'dark');await page.screenshot({path:info.outputPath('domain-setup-complete.png'),fullPage:true});
 });
 
-async function openSenderStep(page:Page,status:any){
+test('automatic checks: 60 s timer, paused while hidden, one request in flight, stop after 15 minutes',async({page})=>{
+ await page.clock.install({time:new Date('2026-12-04T12:00:00Z')});await fixture(page,false,'RESEND',true);let checks=0,inFlight=0,maxInFlight=0;let release:()=>void=()=>{};
+ await routeSetup(page,kind=>kind==='check'?setupStatus(2):setupStatus(1),async()=>{checks++;inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);await new Promise<void>(r=>{release=()=>{inFlight--;r()}})});
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ await stepButton(dialog,'Check your records').click();const step=dialog.getByRole('region',{name:'Check your records'});
+ await page.clock.runFor(59000);expect(checks).toBe(0);await page.clock.runFor(2000);await expect.poll(()=>checks).toBe(1);
+ // While the automatic check is in flight, the manual button is disabled: never two at once.
+ await expect(step.getByRole('button',{name:'Checking...'})).toBeDisabled();await page.clock.runFor(120000);expect(checks).toBe(1);release();await expect.poll(()=>inFlight).toBe(0);
+ // Hidden tab: no checks.
+ await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});document.dispatchEvent(new Event('visibilitychange'))});
+ await page.clock.runFor(180000);expect(checks).toBe(1);
+ await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'visible'});document.dispatchEvent(new Event('visibilitychange'))});
+ await page.clock.runFor(61000);await expect.poll(()=>checks).toBe(2);release();await expect.poll(()=>inFlight).toBe(0);
+ // 15 minutes after the step opened, automatic checking stops with a clear message.
+ for(let i=0;i<16;i++){await page.clock.runFor(61000);release()}
+ await expect(step).toContainText('We’ve stopped checking automatically');const settled=checks;await page.clock.runFor(300000);release();expect(checks).toBe(settled);expect(maxInFlight).toBe(1);
+});
+
+test('busy server checks show "already running", and Ready to Send appears only from readyToSend',async({page})=>{
+ await fixture(page,false,'RESEND',true);let calls=0;
+ await page.route('**/api/workspaces/qa/sending/onboarding**',async route=>{const r=route.request(),u=new URL(r.url());if(u.pathname.endsWith('/onboarding')&&r.method()==='GET')return route.fulfill({json:{available:true}});
+  if(u.pathname.endsWith('/check')){calls++;return calls===1?route.fulfill({status:409,json:{statusCode:409,message:'A check is already running. Please wait and check again.'}}):route.fulfill({json:setupStatus(3,{readyToSend:false,domainAuthenticated:true})})}
+  return route.fulfill({json:setupStatus(1)})});
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ await stepButton(dialog,'Check your records').click();const step=dialog.getByRole('region',{name:'Check your records'});await step.getByRole('button',{name:'Check my records'}).click();
+ await expect(step.getByRole('status').filter({hasText:'A check is already running'})).toBeVisible();await expect(dialog.getByRole('alert')).toHaveCount(0);
+ await expect(dialog).not.toContainText('Ready to send');
+});
+
+test('resume from the dashboard: Continue setup opens the wizard on that domain; ready state shows the completion screen',async({page})=>{
+ const domain={id:'qa-domain',domain:'news.example.test',status:'VERIFIED',dkimSelector:'resend',lastCheckedAt:'2026-12-04T11:00:00Z',setup:{managed:true,stage:'READY_TO_SEND',domainAuthenticated:true,readyToSend:true,blockers:[],lastCheckedAt:'2026-12-04T11:00:00Z',checkFresh:true}};
+ await fixture(page,false,'RESEND',true,domain);const gets:string[]=[];
+ const ready=setupStatus(3,{readyToSend:true,setupComplete:true,stage:'READY_TO_SEND',state:'SETUP_COMPLETE',blockers:[],senders:[{id:'qa-sender',email:'hello@news.example.test',verificationStatus:'MAILBOX_CONFIRMED'}]});
+ await routeSetup(page,kind=>{if(kind==='get')gets.push(kind);return ready});
+ const card=page.locator('.sending-domain-card').filter({hasText:'news.example.test'});await expect(card.locator('.badge').first()).toHaveText('Ready to send');await expect(page.getByLabel('Domain summary')).toContainText('Ready to send');
+ await expect(card.locator('details.sending-evidence summary')).toHaveText('Technical details');
+ await card.getByRole('button',{name:'Manage news.example.test'}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ await expect(dialog.getByRole('region',{name:'Setup complete'})).toContainText('Your sending domain is ready!');await expect(dialog.getByRole('link',{name:'Create a campaign'})).toBeVisible();expect(gets.length).toBe(1);
+ await expect(dialog.getByLabel('Business domain')).toHaveCount(0);
+ for(const name of ['Verify ownership','Email authentication','Check your records','Domain summary','Sender email','Confirm your mailbox'])await expect(stepButton(dialog,name)).toBeEnabled();
+});
+
+test('dashboard: stale and paused domains never display an authenticated or ready status',async({page})=>{
+ const stale={id:'qa-domain',domain:'news.example.test',status:'VERIFIED',dkimSelector:'resend',lastCheckedAt:'2026-12-01T11:00:00Z',setup:{managed:true,stage:'NEEDS_FRESH_CHECK',domainAuthenticated:false,readyToSend:false,blockers:[{code:'CHECK_STALE',group:'domain',message:'These results are more than an hour old. Run a fresh check to confirm the domain is still set up.'}],lastCheckedAt:'2026-12-01T11:00:00Z',checkFresh:false}};
+ await fixture(page,false,'RESEND',true,stale);const card=page.locator('.sending-domain-card').filter({hasText:'news.example.test'});
+ await expect(card.locator('.badge').first()).toHaveText('Needs a fresh check');await expect(card).toContainText('more than an hour old');await expect(card).not.toContainText('Authenticated');await expect(card).not.toContainText('Ready to send');
+ await expect(card.getByRole('button',{name:'Continue setup for news.example.test'})).toBeVisible();
+});
+
+async function openSenderStep(page:Page,status:any,open=true){
  await page.route('**/api/workspaces/qa/sending/onboarding**',async route=>{const r=route.request(),u=new URL(r.url());if(u.pathname.endsWith('/onboarding')&&r.method()==='GET')return route.fulfill({json:{available:true,automaticAvailable:false,method:'GUIDED'}});return route.fulfill({json:status()})});
- await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();return dialog;
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ // Phase 7B: the sender form is step 6; open it when the server makes it reachable.
+ await expect(dialog.getByText(/^Step [2-8] of 8/)).toBeVisible();const s=stepButton(dialog,'Sender email');if(open&&await s.isEnabled())await s.click();return dialog;
 }
 const activeStatus=(over:any={})=>({id:'qa-domain',domain:'news.example.test',ownershipVerified:true,state:'SENDER_SETUP_REQUIRED',phase:'ACTIVE',lastError:null,provider:{id:'other',name:'Your DNS provider',url:null,automaticAvailable:false},records:[],relayId:'qa-relay',connectionStatus:'CONNECTED',senders:[],otherSenders:[],suggestedFrom:'hello@news.example.test',blocked:['Sending is safely suspended. Setup checks do not send email.'],confirmationAvailable:false,setupComplete:false,campaignApprovalRequired:true,message:'Complete the steps below.',...over});
 
 test('sender step is not actionable while domain ownership is not currently verified',async({page})=>{
  await fixture(page,false,'RESEND',true);let posts=0;await page.route('**/api/workspaces/qa/sending/identities',route=>{if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});posts++;return route.fulfill({status:500,json:{message:'must not be called'}})});
- const dialog=await openSenderStep(page,()=>activeStatus({ownershipVerified:false}));const step=dialog.getByRole('region',{name:'Sender setup'});
- await expect(step).toContainText('Domain ownership needs a fresh successful check');await expect(step.getByRole('button',{name:'Save sender address'})).toHaveCount(0);await expect(step.getByLabel('From email')).toHaveCount(0);expect(posts).toBe(0);
+ const dialog=await openSenderStep(page,()=>activeStatus({ownershipVerified:false}));
+ // Phase 7B: the sender step cannot be opened until the server reports current ownership.
+ await expect(stepButton(dialog,'Sender email')).toBeDisabled();await expect(dialog.getByRole('region',{name:'Sender setup'})).toHaveCount(0);await expect(dialog.getByRole('button',{name:'Save sender address'})).toHaveCount(0);await expect(dialog.getByLabel('From email')).toHaveCount(0);expect(posts).toBe(0);
 });
 test('sender save errors and success are shown beside the sender form',async({page})=>{
  await fixture(page,false,'RESEND',true);let current=activeStatus(),attempt=0;
@@ -100,12 +220,13 @@ test('sender save errors and success are shown beside the sender form',async({pa
  await step.getByLabel('Sender name',{exact:true}).fill('QA business');await step.getByLabel('Business postal address',{exact:true}).fill('Test street, Test city, Test country');await step.getByRole('button',{name:'Save sender address',exact:true}).click();
  const alert=step.getByRole('alert');await expect(alert).toContainText('already exists in this workspace');await expect(alert).toBeInViewport();await expect(dialog.getByRole('alert')).toHaveCount(1);
  await step.getByLabel('From email',{exact:true}).fill('team@news.example.test');await step.getByRole('button',{name:'Save sender address',exact:true}).click();
- await expect(step.getByRole('status')).toContainText('Sender saved');await expect(dialog.getByRole('alert')).toHaveCount(0);await expect(step.getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();
+ const mailbox=dialog.getByRole('region',{name:'Confirm your sender mailbox'});await expect(mailbox.getByRole('status').filter({hasText:'Sender saved'})).toBeVisible();await expect(dialog.getByRole('alert')).toHaveCount(0);await expect(mailbox.getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();
 });
 test('onboarding recognizes an existing sender identity instead of inviting a duplicate',async({page})=>{
  await fixture(page,false,'RESEND',true);
  const linked=await openSenderStep(page,()=>activeStatus({senders:[{id:'qa-sender',email:'eshah@news.example.test',verificationStatus:'PENDING'}]}));const step=linked.getByRole('region',{name:'Sender setup'});
- await expect(step).toContainText('eshah@news.example.test');await expect(step.getByRole('button',{name:'Save sender address'})).toHaveCount(0);await expect(step.getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();
+ await expect(step).toContainText('eshah@news.example.test');await expect(step.getByRole('button',{name:'Save sender address'})).toHaveCount(0);
+ await step.getByRole('button',{name:'Confirm your mailbox',exact:true}).click();await expect(linked.getByRole('region',{name:'Confirm your sender mailbox'}).getByRole('button',{name:'Email me a confirmation link',exact:true})).toBeDisabled();
 });
 test('onboarding explains a same-domain identity linked elsewhere or disabled',async({page})=>{
  await fixture(page,false,'RESEND',true);
@@ -184,4 +305,56 @@ test('campaign list shows the real delivery state instead of a static label',asy
  const item={id:'qa-campaign',name:'Ramin7',subject:'Isolated campaign',status:'SCHEDULED',version:8,createdAt:'2026-11-19T12:00:00Z',updatedAt:'2026-11-19T12:00:00Z',scheduledAt:'2026-11-22T16:48:00Z',senderName:'QA sender',delivery:{state:'SCHEDULE_OVERDUE_NOT_ARMED',label:'Schedule passed · not armed · nothing sent'}};
  await page.route(/\/api\/workspaces\/qa\/campaigns(?:\?.*)?$/,route=>route.fulfill({json:{items:[item],total:1,counts:{SCHEDULED:1}}}));await page.reload();
  await expect(page.locator('[data-delivery-state="SCHEDULE_OVERDUE_NOT_ARMED"]')).toHaveText('Schedule passed · not armed · nothing sent');await expect(page.getByText('Not sending',{exact:true})).toHaveCount(0);
+});
+
+// ---- Phase 7B keyboard-only operation of the guided setup (mocked API) ----
+async function activeInfo(page:Page){return page.evaluate(()=>{const a=document.activeElement as HTMLElement|null,d=document.querySelector('[role="dialog"]');return {inDialog:!!(a&&d&&d.contains(a)),tag:a?.tagName||'',name:(a?.getAttribute('aria-label')||a?.textContent||'').trim().slice(0,80),id:a?.id||'',cls:a?.className?.toString()||''}})}
+async function tabTo(page:Page,match:(a:{name:string;id:string;tag:string})=>boolean,shift=false,max=80){for(let i=0;i<max;i++){await page.keyboard.press(shift?'Shift+Tab':'Tab');const a=await activeInfo(page);expect(a.inDialog,'focus left the dialog at '+JSON.stringify(a)).toBe(true);if(match(a))return a}throw Error('control not reachable by keyboard')}
+test('keyboard only: open, enter domain, move through steps, copy, select provider, check, focus stays trapped, Escape restores focus',async({page})=>{
+ await fixture(page,false,'RESEND',true);let checks=0;
+ await routeSetup(page,kind=>kind==='check'?setupStatus(1):setupStatus(0),async()=>{checks++;await new Promise(r=>setTimeout(r,300))});
+ await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(v:string)=>{(window as any).__copied=v}}}));
+ const cta=page.getByRole('button',{name:'Set up sending domain',exact:true});await cta.focus();await page.keyboard.press('Enter');
+ const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});await expect(dialog).toBeVisible();expect((await activeInfo(page)).inDialog).toBe(true);
+ await tabTo(page,a=>a.id==='onboarding-domain');await page.keyboard.type('news.example.test');await page.keyboard.press('Enter');
+ await expect(dialog.getByText('Step 2 of 8: Verify ownership')).toBeVisible();await expect.poll(async()=>(await activeInfo(page)).cls).toContain('onboarding-body');
+ await tabTo(page,a=>a.name==='Copy record 1 value');await page.keyboard.press('Enter');await expect(dialog.getByText('Copied Value 1.')).toBeVisible();expect(await page.evaluate(()=>(window as any).__copied)).toBe('campaignos-domain-verification=public-fixture');
+ await tabTo(page,a=>a.tag==='SELECT');await page.keyboard.press('ArrowDown');await expect(dialog.getByRole('region',{name:'Where do I add this?'})).toContainText('Manage DNS');
+ await tabTo(page,a=>a.name.startsWith('I’ve added it'));await page.keyboard.press('Enter');
+ await expect(dialog.getByText('Step 4 of 8: Check your records')).toBeVisible();await expect.poll(async()=>(await activeInfo(page)).cls).toContain('onboarding-body');
+ await tabTo(page,a=>a.name==='Check my records');await page.keyboard.press('Enter');await expect.poll(()=>checks).toBe(1);
+ await expect(dialog.getByRole('region',{name:'Needs fixing'})).toBeVisible();
+ // After the check (button now in its cooldown), focus must still be inside the dialog and Tab must stay trapped.
+ await expect.poll(async()=>(await activeInfo(page)).inDialog).toBe(true);
+ for(let i=0;i<40;i++){await page.keyboard.press('Tab');expect((await activeInfo(page)).inDialog).toBe(true)}
+ for(let i=0;i<10;i++){await page.keyboard.press('Shift+Tab');expect((await activeInfo(page)).inDialog).toBe(true)}
+ // Step navigation by keyboard; the current step is announced via aria-current.
+ await tabTo(page,a=>a.tag==='BUTTON'&&/^[0-9✓]?Email authentication/.test(a.name));await page.keyboard.press('Enter');await expect(dialog.getByText('Step 3 of 8: Email authentication')).toBeVisible();
+ await expect(dialog.getByRole('navigation',{name:'Setup steps'}).locator('[aria-current="step"]')).toContainText('Email authentication');
+ await tabTo(page,a=>a.name==='Copy suggested SPF record 1');await page.keyboard.press('Space');expect(await page.evaluate(()=>(window as any).__copied)).toContain('include:amazonses.com');
+ await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(cta).toBeFocused();
+});
+
+// ---- Phase 7B manual DNS provider fallback when automatic detection fails ----
+test('provider detection failure: general steps preselected, manual choice works, kept across steps, no provider link',async({page})=>{
+ await fixture(page,false,'RESEND',true);const failed={id:'other',name:'Your DNS provider',url:null,automaticAvailable:false};let checked=false;
+ await routeSetup(page,kind=>{if(kind==='check')checked=true;return checked?setupStatus(1,{provider:failed}):setupStatus(0,{provider:failed})});
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ const guide=dialog.getByRole('region',{name:'Where do I add this?'}),select=guide.getByLabel('DNS provider');
+ await expect(select).toHaveValue('other');await expect(guide).toContainText('We could not identify your DNS provider. Pick it from the list, or follow the general steps.');
+ await expect(guide).toContainText('Never enter your domain twice');await expect(guide.getByRole('link')).toHaveCount(0);await expect(select.locator('option',{hasText:'(detected)'})).toHaveCount(0);
+ await expect(select.locator('option')).toHaveText(['Cloudflare','GoDaddy','Namecheap','Hostinger','Amazon Route 53','Vercel','Squarespace Domains (formerly Google Domains)','Other provider']);
+ await select.selectOption('namecheap');await expect(guide).toContainText('Advanced DNS');await expect(guide).toContainText('Namecheap adds your domain for you');await expect(guide.getByRole('link')).toHaveCount(0);
+ // After ownership is confirmed the guide is shown again on the authentication step, keeping the manual choice.
+ await dialog.getByRole('button',{name:'I’ve added it, check now',exact:true}).click();await expect(dialog.getByText('Step 4 of 8: Check your records')).toBeVisible();
+ await dialog.getByRole('button',{name:'Check my records',exact:true}).click();await expect(dialog.getByRole('region',{name:'Needs fixing'})).toBeVisible();expect(checked).toBe(true);
+ await stepButton(dialog,'Email authentication').click();await expect(dialog.getByText('Step 3 of 8: Email authentication')).toBeVisible();
+ await expect(dialog.getByRole('region',{name:'Where do I add this?'}).getByLabel('DNS provider')).toHaveValue('namecheap');await expect(dialog.getByRole('region',{name:'Where do I add this?'})).toContainText('Advanced DNS');
+});
+test('provider id unknown to this build falls back to the general steps without a provider link',async({page})=>{
+ await fixture(page,false,'RESEND',true);await routeSetup(page,()=>setupStatus(0,{provider:{id:'futuredns',name:'Future DNS',url:'https://futuredns.example.test/',automaticAvailable:false}}));
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ const guide=dialog.getByRole('region',{name:'Where do I add this?'});await expect(guide.getByLabel('DNS provider')).toHaveValue('other');await expect(guide).toContainText('Never enter your domain twice');await expect(guide.getByRole('link')).toHaveCount(0);
 });

@@ -7,10 +7,13 @@ const providers=[
   {id:'route53',name:'Amazon Route 53',suffix:'.awsdns-',url:'https://console.aws.amazon.com/route53/'},
   {id:'namecheap',name:'Namecheap',suffix:'.registrar-servers.com',url:'https://ap.www.namecheap.com/'},
   {id:'vercel',name:'Vercel',suffix:'.vercel-dns.com',url:'https://vercel.com/dashboard/domains'},
+  // Phase 7B additions (guidance only; still never an automatic connection).
+  {id:'hostinger',name:'Hostinger',suffix:'.dns-parking.com',suffixes:['.dns-parking.com','.hostinger.com'],url:'https://hpanel.hostinger.com/'},
+  {id:'squarespace',name:'Squarespace Domains (formerly Google Domains)',suffix:'.googledomains.com',url:'https://account.squarespace.com/domains'},
 ];
 export function dnsProvider(names:string[]){
   const safe=names.map(n=>n.toLowerCase().replace(/\.$/,''));
-  const known=providers.find(p=>safe.some(n=>p.id==='route53'?/\.awsdns-[0-9]+\.(?:com|net|org|co\.uk)$/.test(n):n.endsWith(p.suffix)));
+  const known=providers.find(p=>safe.some(n=>p.id==='route53'?/\.awsdns-[0-9]+\.(?:com|net|org|co\.uk)$/.test(n):((p as any).suffixes||[p.suffix]).some((x:string)=>n.endsWith(x))));
   return {id:known?.id||'other',name:known?.name||'Your DNS provider',url:known?.url||null,automaticAvailable:false,method:'GUIDED',nameservers:safe};
 }
 export async function discoverDnsProvider(domain:string){

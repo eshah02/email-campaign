@@ -3,8 +3,10 @@ import { domainReadiness } from './domain-authentication';
 import { discoverManagedDomain } from './managed-domain-discovery';
 import { randomUUID } from 'node:crypto';
 import type { SendingSetupService } from './sending-setup.service';
-import { clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, equal, fail, object, publicBase } from './security';
+import { clean, decryptCredentials, onboardingDomainName, validateSendingDomain, encryptCredentials, encryptionConfigured, equal, fail, object, publicBase } from './security';
 import { discoverDnsProvider, publicDnsRecords } from './domain-onboarding-guidance';
+import { recordChecks, setupReadiness, setupRecords, spfGuidance } from './domain-setup-readiness';
+import { absoluteRecordName, classifySpf, dnsTxt } from './domain-dns';
 import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
 import { resendEvents } from './resend-campaign';
 import { confirmationSuspension } from './sender-confirmation';
@@ -23,12 +25,13 @@ export class DomainOnboardingService {
   private async enabled(){managementKey();if(!encryptionConfigured())fail('Your administrator must configure secure sending storage.',503);try{await this.db.managedSendingDomain.count({take:1})}catch(e){if((e as any)?.code!=='P2021')throw e;fail('Your administrator must complete the managed sending database setup before onboarding domains.',503)}}
   private async domain(w:string,id:string){const d=await this.db.sendingDomain.findFirst({where:{workspaceId:w,id:clean(id,'domain ID',100,true),disabledAt:null}});if(!d)fail('Domain setup not found',404);return d}
   async start(w:string,actor:string,raw:unknown){
-    await this.enabled();const b=object(raw,['domain']),name=domainName(b.domain);
+    await this.enabled();const b=object(raw,['domain']),name=onboardingDomainName(b.domain);
     await this.setup.limit('managed-domain-start:'+w,6,3600000);
     const existing=await this.db.sendingDomain.findUnique({where:{domain:name}});
     if(existing&&existing.workspaceId!==w)fail('This domain is unavailable. Contact support if you own it.',409);
     if(existing?.disabledAt)fail('This domain is disabled. Ask your workspace administrator to review it.',409);
     let d=existing;
+    if(!d)validateSendingDomain(name);
     if(!d){try{d=await this.setup.createDomain(w,actor,{domain:name,dkimSelector:'resend'})}catch(e){if((e as any).code==='P2002')fail('This domain is already being set up. Refresh or contact support.',409);throw e}}
     return this.status(w,d.id);
   }
@@ -36,7 +39,8 @@ export class DomainOnboardingService {
     await this.enabled();const d=await this.domain(w,id),binding=await this.db.managedSendingDomain.findUnique({where:{domain:d.domain}});
     if(binding&&binding.workspaceId!==w)fail('Domain setup not found',404);
     const relay=binding?.relayId?await this.db.smtpRelayConnection.findFirst({where:{id:binding.relayId,workspaceId:w}}):null;
-    const senders=relay?await this.db.senderAddress.findMany({where:{workspaceId:w,sendingDomainId:d.id,relayId:relay.id,disabledAt:null},select:{id:true,email:true,displayName:true,verificationStatus:true,confirmedRelayVersion:true,postalAddress:true,verifiedAt:true}}):[];
+    const senderFields={id:true,email:true,displayName:true,verificationStatus:true,confirmedRelayVersion:true,postalAddress:true,verifiedAt:true,workspaceId:true,sendingDomainId:true,relayId:true,disabledAt:true};
+    const senders=relay?await this.db.senderAddress.findMany({where:{workspaceId:w,sendingDomainId:d.id,relayId:relay.id,disabledAt:null},select:senderFields}):[];
     const sender=senders.find((s:any)=>s.verificationStatus==='MAILBOX_CONFIRMED'&&s.verifiedAt&&s.confirmedRelayVersion===relay.version&&s.postalAddress);
     // Identities for this domain that are disabled or linked to a different
     // connection (e.g. created in Sender identities): shown so onboarding does
@@ -51,10 +55,16 @@ export class DomainOnboardingService {
     if(d.dmarcStatus==='INVALID')blocked.push('The existing email policy at _dmarc.'+d.domain+' is invalid. Ask your domain administrator to correct it; do not add a second policy or replace it with a weaker one.');
     if(d.dmarcStatus==='INCONCLUSIVE')blocked.push('Your domain records could not be checked reliably. Wait and check again; an unavailable lookup is not proof of verification.');
     if(!sender)blocked.push('Confirm a sender mailbox and enter your business postal address.');
-    const records=[{type:'TXT',name:'_campaignos.'+d.domain,value:d.ownershipToken||'',priority:null,status:d.status==='VERIFIED'?'verified':'pending',purpose:'Domain ownership'},...publicDnsRecords(binding?.records||[])];
-    if(!d.dmarcStatus||d.dmarcStatus==='MISSING')records.push({type:'TXT',name:'_dmarc.'+d.domain,value:'v=DMARC1; p=none',priority:null,status:'pending',purpose:'DMARC policy — add only if no policy exists; ask your DNS administrator before changing one'});
-    const state=binding?.phase==='SUPPORT_REQUIRED'?'SUPPORT_REQUIRED':!binding?.providerDomainId?'SETUP_REQUIRED':binding.phase!=='ACTIVE'?'DNS_CHECKING':!sender?'SENDER_SETUP_REQUIRED':blocked.length?'VERIFIED':'SETUP_COMPLETE';
-    return {ownershipVerified:d.status==='VERIFIED'&&!d.disabledAt,authentication:relay?domainReadiness(d,relay):null,dmarcPolicy:(d.dnsEvidence as any)?.dmarcPolicy||null,id:d.id,domain:d.domain,state,phase:binding?.phase||'OWNERSHIP_REQUIRED',lastError:binding?.lastError||null,provider:await this.discover(d.domain),records,relayId:relay?.id||null,connectionStatus:relay?.status||null,senders:senders.map(({confirmedRelayVersion,...s}:any)=>s),otherSenders:otherSenders.map((s:any)=>({id:s.id,email:s.email,verificationStatus:s.verificationStatus,disabled:!!s.disabledAt})),suggestedFrom:'hello@'+d.domain,blocked,confirmationAvailable:!!relay&&relay.enabled&&relay.status==='CONNECTED'&&settings.configured&&settings.smtpEnabled&&!confirmationSuspension({mode:relay.mode,platformControlSuspended:settings.platformControlSuspended,workspaceSuspended:settings.suspended})&&process.env.ENABLE_RESEND_CAMPAIGNS==='true',setupComplete:!blocked.length,campaignApprovalRequired:true,message:!blocked.length?'Sender setup is complete. Each campaign still requires its own approval and consenting recipients.':'Complete the steps below. No campaign is authorized by domain setup alone.'};
+    const records=setupRecords(d,binding);
+    // Phase 7B: separate, server-computed display flags. Plain (SMTP) domains are
+    // assessed against this workspace's own connections for exactly this domain.
+    const readinessRelays=binding?(relay?[relay]:[]):await this.db.smtpRelayConnection.findMany({where:{workspaceId:w,mode:{in:['SMTP','RESEND']},allowedDomains:{has:d.domain}},take:20});
+    const readinessSenders=binding?senders:await this.db.senderAddress.findMany({where:{workspaceId:w,sendingDomainId:d.id,disabledAt:null},select:senderFields,take:50});
+    const checks=recordChecks(d,binding,records);
+    const readiness=setupReadiness({workspaceId:w,domain:d,binding,relays:readinessRelays,senders:readinessSenders,settings,managedMethodEnabled:managedOnboardingEnabled()&&process.env.ENABLE_RESEND_CAMPAIGNS==='true',checks});
+    const complete=!blocked.length&&readiness.readyToSend;
+    const state=binding?.phase==='SUPPORT_REQUIRED'?'SUPPORT_REQUIRED':!binding?.providerDomainId?'SETUP_REQUIRED':binding.phase!=='ACTIVE'?'DNS_CHECKING':!sender?'SENDER_SETUP_REQUIRED':complete?'SETUP_COMPLETE':'VERIFIED';
+    return {status:d.status,lastCheckedAt:readiness.lastCheckedAt,checkFresh:readiness.checkFresh,domainAuthenticated:readiness.domainAuthenticated,readyToSend:complete,blockers:readiness.blockers,stage:complete||readiness.stage!=='READY_TO_SEND'?readiness.stage:'AUTHENTICATED_SENDING_PAUSED',checks,spf:spfGuidance(d,records),managed:!!binding,ownershipVerified:d.status==='VERIFIED'&&!d.disabledAt,authentication:relay?domainReadiness(d,relay):null,dmarcPolicy:(d.dnsEvidence as any)?.dmarcPolicy||null,id:d.id,domain:d.domain,state,phase:binding?.phase||'OWNERSHIP_REQUIRED',lastError:binding?.lastError||null,provider:await this.discover(d.domain),records,relayId:relay?.id||null,connectionStatus:relay?.status||null,senders:senders.map(({confirmedRelayVersion,workspaceId,sendingDomainId,relayId,disabledAt,...s}:any)=>s),otherSenders:otherSenders.map((s:any)=>({id:s.id,email:s.email,verificationStatus:s.verificationStatus,disabled:!!s.disabledAt})),suggestedFrom:'hello@'+d.domain,blocked,confirmationAvailable:!!relay&&relay.enabled&&relay.status==='CONNECTED'&&settings.configured&&settings.smtpEnabled&&!confirmationSuspension({mode:relay.mode,platformControlSuspended:settings.platformControlSuspended,workspaceSuspended:settings.suspended})&&process.env.ENABLE_RESEND_CAMPAIGNS==='true',setupComplete:complete,campaignApprovalRequired:true,message:complete?'Sender setup is complete. Each campaign still requires its own approval and consenting recipients.':'Complete the steps below. No campaign is authorized by domain setup alone.'};
   }
   private saveSecret(binding:any,secret:Record<string,string>){return encryptCredentials(binding.workspaceId,'managed-domain:'+binding.domain,secret)}
   private async existingProviderDomain(binding:any){
@@ -145,10 +155,12 @@ export class DomainOnboardingService {
         if(!providerUuid(created.id)||created.name!==d.domain)throw new ManagedProviderError('PROVIDER_RESPONSE_INVALID',true);
         await ownershipCurrent();
         await update({providerDomainId:created.id,records:publicDnsRecords(created.records),phase:'DNS_REQUIRED'});
+        await this.recordSpfHosts(w,id,verified.challengeHash,d.domain,binding.records);
       }else{
         const domain=await this.provider.request('/domains/'+binding.providerDomainId);
         if(domain.id!==binding.providerDomainId||domain.name!==d.domain)throw new ManagedProviderError('PROVIDER_BINDING_MISMATCH');
         await update({records:publicDnsRecords(domain.records),lastError:null});
+        await this.recordSpfHosts(w,id,verified.challengeHash,d.domain,binding.records);
         if(domain.status!=='verified'||domain.capabilities?.sending!=='enabled'){
           // A single bounded verification trigger; propagation is not failure.
           await this.pauseProvider();await this.provider.request('/domains/'+binding.providerDomainId+'/verify','POST');
@@ -214,6 +226,24 @@ export class DomainOnboardingService {
     if(binding.phase!=='SUPPORT_REQUIRED'||binding.lastError!=='SHARED_WEBHOOK_RECONCILIATION_REQUIRED'||binding.providerWebhookId||!providerUuid(binding.providerDomainId)||!binding.relayId)return false;
     try{const s=decryptCredentials(binding.workspaceId,'managed-domain:'+binding.domain,binding.encryptedSetup||'');if(!s.apiKey||!providerUuid(s.apiKeyId)||s.webhookId||s.webhookSecret)return false}catch{return false}
     return !!await this.db.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null},domain:{not:binding.domain}},select:{domain:true}});
+  }
+  // Phase 7B: read-only TXT lookup at each host where the provider's SPF record
+  // belongs, so existing SPF records can be explained (merge, never duplicate).
+  // Nothing is written to DNS. Failures never block the check; they are recorded
+  // as SPF_INCONCLUSIVE. Stored in the existing dnsEvidence JSON (no migration).
+  txt=dnsTxt;
+  private async recordSpfHosts(w:string,id:string,challengeHash:string|null,domain:string,records:unknown){
+    try{
+      const spf=/^v=spf1(?:\s|$)/i;
+      const required=publicDnsRecords(records).filter(r=>r.type==='TXT'&&spf.test(r.value)).slice(0,3);
+      const spfHosts=await Promise.all(required.map(async r=>{const host=absoluteRecordName(r.name,domain);try{const existing=(await this.txt(host)).filter(v=>spf.test(v.trim())).slice(0,5).map(v=>v.slice(0,1024));return {host,required:r.value,existing,classification:classifySpf(existing,r.value)}}catch{return {host,required:r.value,existing:[],classification:'SPF_INCONCLUSIVE'}}}));
+      await this.db.$transaction(async(tx:any)=>{
+        await tx.$queryRaw`SELECT id FROM "SendingDomain" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;
+        const current=await tx.sendingDomain.findFirst({where:{id,workspaceId:w}});
+        if(!current||current.challengeHash!==challengeHash||!current.dnsEvidence||typeof current.dnsEvidence!=='object'||Array.isArray(current.dnsEvidence))return;
+        await tx.sendingDomain.update({where:{id},data:{dnsEvidence:{...current.dnsEvidence,spfHosts,spfCheckedAt:new Date().toISOString()}}});
+      });
+    }catch(e){if(databaseUnavailable(e))throw e}
   }
   // Provider requests share a low budget. No transaction is held while waiting.
   pauseProvider=()=>new Promise<void>(resolve=>setTimeout(resolve,1150));

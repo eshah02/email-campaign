@@ -38,3 +38,48 @@ export async function inspectDomain(domain:string,challengeHash:string,selector:
   }
   return {...report,dmarcPolicy,probeNames:{spf:domain,dkim:selector+'._domainkey.'+domain,dmarc:'_dmarc.'+policyDomain},checkedAt:new Date().toISOString(),selector};
 }
+// Phase 7B: read-only SPF detection and merge guidance. EmailGenZ never writes DNS;
+// these helpers only describe what the customer should change themselves.
+export type SpfClassification='SPF_NOT_FOUND'|'SPF_OK'|'SPF_MERGE_REQUIRED'|'SPF_MULTIPLE'|'SPF_INCONCLUSIVE';
+const isSpf=(r:string)=>/^v=spf1(?:\s|$)/i.test(r.trim());
+const spfTerms=(r:string)=>r.trim().split(/\s+/).slice(1).filter(Boolean);
+const bare=(t:string)=>t.replace(/^\+/,'').toLowerCase();
+const isAll=(t:string)=>/^[+?~-]?all$/i.test(t);
+const isModifier=(t:string)=>/^(?:redirect|exp)=/i.test(t);
+const lookupTerm=(t:string)=>/^[+?~-]?(?:include:|a(?::|\/|$)|mx(?::|\/|$)|ptr(?::|$)|exists:)|^redirect=/i.test(t);
+export const spfLookupCount=(record:string)=>spfTerms(record).filter(lookupTerm).length;
+function requiredMechanisms(required:string){return spfTerms(required).filter(t=>!isAll(t)&&!isModifier(t));}
+export function classifySpf(existing:string[],required:string|null):SpfClassification{
+  const spf=existing.filter(isSpf);
+  if(!spf.length)return 'SPF_NOT_FOUND';
+  if(spf.length>1)return 'SPF_MULTIPLE';
+  if(!required)return 'SPF_OK';
+  const have=new Set(spfTerms(spf[0]).map(bare));
+  return requiredMechanisms(required).every(m=>have.has(bare(m)))?'SPF_OK':'SPF_MERGE_REQUIRED';
+}
+export type SpfMergeSuggestion={ok:true,value:string,added:string[]}|{ok:false,reason:'NOT_SINGLE_RECORD'|'REDIRECT_PRESENT'|'TOO_MANY_LOOKUPS'|'TOO_LONG'|'NOTHING_TO_ADD'};
+// Pure suggestion: keeps the existing qualifier and order, appends only missing
+// mechanisms before the final all, removes duplicates and refuses unsafe results.
+export function suggestSpfMerge(existing:string,required:string):SpfMergeSuggestion{
+  if(!isSpf(existing)||!isSpf(required))return {ok:false,reason:'NOT_SINGLE_RECORD'};
+  const terms=spfTerms(existing);
+  if(terms.some(t=>/^redirect=/i.test(t)))return {ok:false,reason:'REDIRECT_PRESENT'};
+  const seen=new Set<string>(),kept:string[]=[];
+  for(const t of terms.filter(t=>!isAll(t)&&!isModifier(t))){if(!seen.has(bare(t))){seen.add(bare(t));kept.push(t)}}
+  const added=requiredMechanisms(required).filter(m=>{if(seen.has(bare(m)))return false;seen.add(bare(m));return true});
+  if(!added.length)return {ok:false,reason:'NOTHING_TO_ADD'};
+  const all=terms.find(isAll);
+  const value=['v=spf1',...kept,...added,...terms.filter(isModifier),...(all?[all]:[])].join(' ');
+  if(spfLookupCount(value)>10)return {ok:false,reason:'TOO_MANY_LOOKUPS'};
+  if(value.length>255)return {ok:false,reason:'TOO_LONG'};
+  return {ok:true,value,added};
+}
+// Provider record names may be relative to the sending domain ("send"), relative to
+// the registrable domain ("send.news" for news.company.com) or already absolute.
+export function absoluteRecordName(name:string,domain:string){
+  const n=name.toLowerCase().replace(/\.$/,''),d=domain.toLowerCase();
+  if(n===d||n.endsWith('.'+d))return n;
+  const root=getDomain(d,{allowPrivateDomains:true});
+  if(root&&root!==d){const prefix=d.slice(0,-root.length-1);if(n===prefix||n.endsWith('.'+prefix))return n+'.'+root;if(n.endsWith('.'+root))return n;}
+  return n+'.'+d;
+}
