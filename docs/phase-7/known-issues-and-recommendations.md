@@ -6,6 +6,22 @@
 
 > **Phase 7C update (2026-12-05).** K-S1 to K-S7, K-D1 to K-D4, K-T1 and K-T2 have been fixed on branch `phase-7c/security-sending-fixes`. That work was done and tested locally and in isolated environments only, and none of it has been deployed. See [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md) for details, test results and the follow-up items still open. K-D5 and K-S8 to K-S10 are still open. Live delivery and authentication remain **BLOCKED** until the Phase 7D live test. The tables below are the original Phase 7A audit and are kept unchanged as the record.
 
+> **Phase 7C review findings (updated 2026-12-06).** An independent review of the Phase 7C branch raised findings outside the Phase 7A audit. Their status (details in [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md) §13 and §14):
+>
+> | ID | Finding | Status |
+> |---|---|---|
+> | H1, H2 | Domain reservation pinning; a tenant settings save could undo a platform suspension | Fixed and tested (§13) |
+> | M1 | Slow tenant DNS (the recursive SPF walk) could hold up dispatch for every tenant | Fixed and tested (§14): the SPF walk has a 5 s budget, and the evidence refresh runs in the background, one at a time, with a 30 s budget per cycle |
+> | M2 | Webhook rate-limiter memory could grow without bound, with O(n) cost per request | Fixed and tested (§14): at most 10,000 clients tracked, oldest-first clean-up, over-global requests create no entries |
+> | M3 | One client can use up the global webhook limit for every provider; the proxy setting client IPs depend on is unconfirmed | **Open** |
+> | M4 | Approval policy for customers using their own Resend API keys | **Open: owner policy decision** |
+> | M5 | Older suspensions recorded with no reason | **Open: owner decision on handling** |
+> | M6, L2–L12 | Remaining review findings | **Open, not yet triaged** |
+>
+> **Test environment:** the Windows test machine intermittently freezes (a 231 s machine-wide freeze was recorded on 2026-12-05) and has produced one `P1001` connection failure whose exact trigger is unproven. A comparison of the code with and without M1/M2 showed no change in database connection use (§14.4). CI on Linux is the authoritative result.
+>
+> **Phase 7C verdict: NOT READY.** It isn't closed and nothing has been deployed.
+
 Related documents:
 - [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md)
 - [custom-domain-sending-audit.md](custom-domain-sending-audit.md)

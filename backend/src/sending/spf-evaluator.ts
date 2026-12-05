@@ -24,8 +24,13 @@ function validTerm(term:string){const t=term.replace(qualifier,'');
   if(/^(?:redirect|exp)=/i.test(term))return target(term.slice(term.indexOf('=')+1));
   return /^[a-z][a-z0-9_.-]*=/i.test(term); // unknown modifiers are ignored (RFC 7208 6)
 }
-export async function evaluateSpf(domain:string,lookup:Lookup):Promise<SpfEvaluation>{
+// M1: one overall time budget for the whole walk (each nested lookup is sequential, and a slow
+// resolver could otherwise hold a caller for ~10 x the per-lookup timeout). When it runs out the
+// result is TEMPERROR; ownership verification and domain status do not depend on SPF.
+export const SPF_BUDGET_MS=5000;
+export async function evaluateSpf(domain:string,lookup:Lookup,options:{budgetMs?:number}={}):Promise<SpfEvaluation>{
   const state={lookups:0,voidLookups:0,domains:[] as string[]};let topAll:string|null=null;
+  const deadline=Date.now()+(options.budgetMs??SPF_BUDGET_MS);
   const out=(result:SpfResult,reason:string|null):SpfEvaluation=>({result,lookups:state.lookups,voidLookups:state.voidLookups,domains:state.domains,reason,all:topAll});
   class Stop extends Error{constructor(readonly result:SpfResult,readonly why:string){super(why)}}
   // role: 'top' (the domain itself), 'include' or 'redirect'. The effective "all" of the policy is
@@ -35,7 +40,9 @@ export async function evaluateSpf(domain:string,lookup:Lookup):Promise<SpfEvalua
     if(chain.includes(key))throw new Stop('PERMERROR','SPF include loop: '+[...chain,key].join(' → '));
     if(depth>MAX_DEPTH)throw new Stop('PERMERROR','SPF includes are nested too deeply.');
     state.domains.push(key);
-    let rows:string[];try{rows=await lookup(key)}catch{throw new Stop('TEMPERROR','A DNS lookup for '+key+' failed; SPF could not be evaluated.')}
+    const remaining=deadline-Date.now();if(remaining<=0)throw new Stop('TEMPERROR','SPF evaluation took too long (DNS was slow); it will be retried.');
+    let timer:NodeJS.Timeout|undefined;const timedOut=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Stop('TEMPERROR','SPF evaluation took too long (DNS was slow); it will be retried.')),remaining);});
+    let rows:string[];try{rows=await Promise.race([lookup(key),timedOut])}catch(e){if(e instanceof Stop)throw e;throw new Stop('TEMPERROR','A DNS lookup for '+key+' failed; SPF could not be evaluated.')}finally{clearTimeout(timer)}
     if(role!=='top'&&!rows.length){state.voidLookups++;if(state.voidLookups>MAX_VOID)throw new Stop('PERMERROR','Too many SPF lookups return nothing (void lookups).');}
     const found=rows.filter(isSpf);
     if(!found.length){if(role==='top')throw new Stop('NONE','No SPF record found.');throw new Stop('PERMERROR','The SPF record '+(role==='include'?'includes ':'redirects to ')+key+', which has no SPF record.');}

@@ -1,7 +1,7 @@
 # Phase 7C: Security, sending-reliability and domain-policy fixes
 
-- **Date:** 2026-12-05
-- **Branch:** `phase-7c/security-sending-fixes`, based on `main` at `43f0e47`. Local commits only: nothing has been pushed, merged or deployed.
+- **Date:** 2026-12-05, updated 2026-12-06 (M1/M2 fixes, §14)
+- **Branch:** `phase-7c/security-sending-fixes`, based on `main` at `43f0e47`. Pushed to GitHub for review in [PR #7](https://github.com/eshah02/email-campaign/pull/7). Nothing has been merged or deployed.
 - **Scope:** local development and disposable, isolated test databases only. No production database, Railway, Vercel, Resend, DNS, Google OAuth or Gmail configuration was read or changed. Both sending holds (`CAMPAIGN_SENDING_SUSPENDED=true` and the database global kill switch) were left as they were.
 - **Not verified here:** real email authentication and delivery. Every provider call in this phase went to an in-process mock. Checking real DKIM, SPF and DMARC results on received mail needs the separate **Phase 7D live test**.
 
@@ -23,8 +23,9 @@ Related documents:
   - 146 Playwright browser tests.
 
   The final runner pass came after two reproducible `sending-integration` failures (a connection timeout on this Windows test machine) and one run cut short by machine sleep. All are recorded below with their causes.
+- **Review findings M1 and M2 fixed afterwards (§14):** slow tenant DNS can no longer hold up dispatch, and the webhook rate limiter's memory and per-request work are bounded. Unit tests are now 351, and the full runner passed again with the fixes (204 tests, nothing skipped). A `sending-integration` failure during that work was investigated by comparing the code with and without M1/M2. It was traced to instability on this Windows test machine, not to M1/M2 (§14.4).
 - **Not verified:** real email authentication or delivery (Phase 7D).
-- **Not ready:** Phase 7C is **not production-ready**, and nothing has been pushed or deployed.
+- **Verdict: NOT READY** (§11). Review findings M3, M4 (an owner policy decision), M5, M6 and L2–L12 are open, and real delivery is unverified. Nothing has been merged or deployed.
 
 ## 1. Owner decisions implemented
 
@@ -186,7 +187,7 @@ Measuring those needs instrumentation and a staging environment.
 
 - The new and newly added suites run inside the existing `postgres-integration` job through the isolated runner. The Playwright configs that CI already runs include the new frontend tests.
 - The one workflow change raises the `postgres-integration` timeout from 30 to 45 minutes in `.github/workflows/ci.yml`. That makes room for the 10k load test, since the full runner took 1,043 s (17.4 min) locally.
-- CI hasn't run on this branch, because nothing has been pushed, so its timing on GitHub's Linux runners is still unmeasured.
+- CI passed on `010bd3c` in two runs: [47525397677](https://github.com/eshah02/email-campaign/actions/runs/47525397677) (manual) and 47527509096 (pull request). In the pull-request run, the PostgreSQL integration job took 681 s, well inside the 45-minute limit (Backend 73 s, Database 81 s, Frontend 259 s). The CI result for the M1/M2 commit is recorded on PR #7.
 
 ## 8. Security and reliability findings
 
@@ -213,7 +214,7 @@ Measuring those needs instrumentation and a staging environment.
 | `managed-webhook-recovery-scope.ts` still lists one customer's recovery scope | It is a CLI-only allowlist that *restricts* what the recovery script may touch, and nothing at runtime uses it. It should move to an approval file like K-S7's in a follow-up. |
 | Relay credential secrets don't rotate | The new record rotates only the shared webhook secret. Per-relay Resend API keys and webhook secrets still need manual rotation. |
 | Per-relay webhook path reads the database before the signature check | The rate limit now comes first, but finding the relay's secret still needs a database read. |
-| Rate limiter is in memory | Its limits apply per instance. That's acceptable on one Railway instance; with more instances it needs a shared store. |
+| Rate limiter is in memory | Its limits apply per instance. That's acceptable on one Railway instance; with more instances it needs a shared store. Its memory is now bounded at 10,000 tracked clients (M2, §14). M3 is still open: one client can use up the global limit for every provider, and the proxy setting that client IPs depend on hasn't been confirmed. |
 | DMARC alignment is only a configuration assessment | Real alignment is checked only from received headers in Phase 7D. |
 | Load test has no latency or resource metrics | See §6. |
 | Google, analytics, automation and experiments integration suites are not in CI | They need Google credentials or mocks. This is unchanged. |
@@ -224,18 +225,38 @@ Measuring those needs instrumentation and a staging environment.
 1. **Real delivery and authentication are unverified.** All provider traffic was mocked. DKIM, SPF and DMARC on received mail need the Phase 7D live test.
 2. **Deployment changes behaviour for existing tenants** (approval, grants, reservation expiry; see §8). A missed approval step would stop legitimate Resend sending, which fails safe but disrupts tenants.
 3. **The webhook secret backfill must run before deployment**, or a consistent set of environment variables must be in place. Otherwise managed webhooks fall back to binding consensus, and fail with 503 if the bindings disagree.
-4. **CI timing is unmeasured.** The 45-minute limit is based on a local 17.4-minute run.
-5. **The `connect_timeout` mitigation rests on a diagnosis that is strongly supported but not proven beyond doubt.** If `P1001` reappears in CI, it needs a deeper look at connection handling under load.
+4. **CI timing has been measured once.** The PostgreSQL integration job took 681 s on GitHub (§7). One run isn't a trend.
+5. **The exact Windows trigger of the intermittent local `P1001` is unproven.** The comparison in §14.4 rules out M1/M2 as its cause and documents machine-wide freezes on the test machine. If `P1001` appears in CI on Linux, it needs a deeper look at connection handling under load.
 
 ## 11. Production-readiness assessment
 
-**Not production-ready, and nothing was deployed.** The automated results above show the Phase 7C code behaves as specified in local and isolated environments. They are not evidence of production readiness. Before any deployment, each step needing separate owner approval:
-1. Push the branch, open a PR and get CI green.
-2. Back up production, then apply the migration in a planned window.
-3. Run `managed-webhook-secret-backfill.cjs` read-only, review the plan, then apply it with `--approved-plan`. Or set the environment variables.
-4. Set `PLATFORM_ADMIN_USER_IDS`. Review and approve the existing Resend workspaces, and classify and grant their senders.
-5. Run the **Phase 7D live test**: a real domain, DKIM, SPF and DMARC on received mail, with both holds on except for the single approved test window.
-6. Release the holds only as a separate owner decision.
+**Verdict: NOT READY. Nothing was merged or deployed.** The automated results show the Phase 7C code behaves as specified in local and isolated environments, and CI passes. Under the owner's production-readiness rule (2026-12-05), that isn't enough to close the phase.
+
+Open blockers:
+
+| # | Blocker | Area |
+|---|---|---|
+| 1 | M3: one client can use up the global webhook limit for every provider, and the proxy setting (`trust proxy`) that client IPs depend on is unconfirmed | Security, rate limiting |
+| 2 | M4: approval policy for customers using their own Resend API keys | Owner policy decision |
+| 3 | M5: older suspensions recorded with no reason, and how they should be handled | Data integrity, owner decision |
+| 4 | M6 and L2–L12 from the independent review haven't been triaged | Security, reliability |
+| 5 | Real delivery, DKIM, SPF and DMARC are unverified; all provider traffic was mocked | Functional, security (Phase 7D) |
+
+Limitations that could be accepted later as non-blocking, each needing an owner and a mitigation:
+- no latency or resource metrics in the load test;
+- the Google, analytics, automation and experiments suites aren't in CI;
+- rate limits apply per instance;
+- per-relay credentials need manual rotation;
+- one CI timing sample.
+
+Deployment prerequisites, each needing separate owner approval:
+1. Back up production, then apply the migration in a planned window.
+2. Run `managed-webhook-secret-backfill.cjs` read-only, review the plan, then apply it with `--approved-plan`. Or set the environment variables.
+3. Set `PLATFORM_ADMIN_USER_IDS`. Review and approve the existing Resend workspaces, and classify and grant their senders.
+4. Run the **Phase 7D live test**: a real domain, DKIM, SPF and DMARC on received mail, with both holds on except for the single approved test window.
+5. Release the holds, only as a separate owner decision.
+
+**Owner approval status:** Phase 7C closure is not approved. PR #7 is waiting for review and must not be merged without explicit approval.
 
 ## 12. Commands and evidence
 
@@ -270,7 +291,7 @@ Evidence is retained locally and is not committed, because it is machine-specifi
 
 ## 13. Post-review fixes (H1, H2, line endings, L1)
 
-An independent read-only review of `94ee070` and `b396005` found no Critical issues and two High issues. It also found whole-file line-ending churn and one overstatement in this report. These were fixed on the same branch; the other review findings (M1–M6, L2–L12) are deliberately out of scope here and stay open.
+An independent read-only review of `94ee070` and `b396005` found no Critical issues and two High issues. It also found whole-file line-ending churn and one overstatement in this report. These were fixed on the same branch; the other review findings (M1–M6, L2–L12) were out of scope for this round. M1 and M2 were fixed later (§14); the rest stay open.
 
 ### H1: domain reservation expiry bypass
 - **Problem:** a lapsed reservation was kept whenever a relay listed the domain or a DNS health snapshot existed. A holder can create both without verifying the domain (`saveRelay` only checks the domain belongs to the workspace; a manual health recheck writes a snapshot for any enabled domain). So a squatter could pin a domain forever.
@@ -319,3 +340,90 @@ An independent read-only review of `94ee070` and `b396005` found no Critical iss
 | Frontend | Not re-run: the two frontend files changed only in line endings (content identical to the previously tested version) |
 
 Still not verified: real email authentication and delivery (Phase 7D). Still not production-ready (§11).
+
+## 14. Post-review fixes M1 and M2 (2026-12-06)
+
+The owner approved fixing review findings M1 and M2. M3 to M6 and L2 to L12 stay open (§11).
+
+### 14.1 M1: slow tenant DNS could hold up all dispatch
+- **Problem:** the sending worker's `tick()` waited for `refreshDispatchEvidence()`. That calls `verifyDomain` for due domains, and through it the recursive SPF evaluator: up to 10 sequential DNS lookups at about 4.7 s each, so roughly 47 s for one domain. During that time no tenant's recipients were prepared or claimed.
+- **Fix:**
+  - `backend/src/sending/spf-evaluator.ts`: one overall time budget for the whole SPF walk (`SPF_BUDGET_MS`, 5 s). A walk that runs out of time returns `TEMPERROR` ("SPF evaluation took too long (DNS was slow); it will be retried"). Ownership verification and domain status don't depend on SPF, so nothing is relaxed. A lookup that loses the race against the budget can't cause an unhandled rejection.
+  - `backend/src/sending/sending.service.ts`:
+    - `tick()` now starts the evidence refresh in the background (`startEvidenceRefresh()`) instead of waiting for it.
+    - Only one refresh runs at a time; a second tick doesn't start another.
+    - Each refresh cycle stops starting new domain checks after `REFRESH_BUDGET_MS` (30 s), and the next cycle continues from there.
+    - `onModuleDestroy` waits for a running refresh, so shutdown releases everything.
+- **Preserved:** dispatch decisions still use the stored domain status and the same freshness gates, and still refuse to send on stale evidence. Only the waiting changed. Direct callers of `refreshDispatchEvidence()` (existing tests) still get its result.
+
+### 14.2 M2: webhook rate limiter memory could grow without bound
+- **Problem:** `WebhookRateLimiter.take()` inserted a client entry before checking the limits, and only removed expired entries. Above 10,000 entries it scanned the whole map on every request. So a flood from many addresses could grow memory without limit and cost O(n) per request.
+- **Fix** (`backend/src/sending/webhook-rate-limit.ts`):
+  - Entries are kept in the order their windows started, and every window lasts one minute. So expired entries are always at the front, and are removed oldest-first at small cost per request.
+  - The map holds at most `MAX_CLIENTS` (10,000) entries; when full, the oldest live entry is evicted. That only resets that client's count; the global limit still bounds total traffic.
+  - A request over the global limit is refused before any entry is created.
+  - The per-client and global 429 responses and `retryAfterSeconds` work as before.
+
+### 14.3 Regression tests
+`backend/test/phase7c-m1-m2.test.cjs`, 8 tests:
+- a hung SPF lookup returns `TEMPERROR` within the budget;
+- a chain of slow lookups stops at the budget, and the same record evaluates `VALID` when DNS is fast;
+- `tick()` prepares and claims while a refresh is hung, runs only one refresh at a time, and starts a new one in the next cycle;
+- one refresh cycle stops starting domain checks after its budget;
+- the limiter never tracks more than 10,000 clients under a flood of new addresses;
+- requests over the global limit create no entries;
+- expired entries are removed, and an evicted client starts a new window (the per-client limit still applies);
+- 50,000 requests against a full map stay fast.
+
+**Shown to catch the bugs:** against the pre-fix code, 7 of the 8 fail.
+- The `tick()` test hangs until a 15 s timeout.
+- The full-map test takes 28.5 s.
+- Some of the quicker failures happen because the constants the fixes add don't exist in the old code.
+- The test that passes against the old code (requests over the global limit create no entries) proves nothing there, because the old limiter has no `size` property. It is a valid check only for the new code.
+
+### 14.4 Investigation of a `sending-integration` failure during verification
+The first full runner pass with M1/M2 failed: `sending-integration` failed 4 of 17 tests. A `P1001` (database unreachable) error made `GET /campaigns/:id/delivery` return 500 at the start of sub-test 4, and two later sub-tests failed because they depend on its job. An earlier pass had been interrupted by machine sleep. Before calling this an environment problem, the code with and without M1/M2 was compared.
+
+**Method:**
+- Two disposable worktrees: A = `010bd3c` (before M1/M2), B = `010bd3c` plus the M1/M2 patch (SHA-256 `834159…d368`).
+- The same diagnostic additions in both copies only, never committed:
+  - PostgreSQL connection and disconnection logging with setup times, and statements over 500 ms;
+  - timing wrappers on `tick`, `refreshDispatchEvidence`, `prepare`, `claim` and `verifyDomain`;
+  - a TCP-connection sampler running every 500 ms.
+- Six `sending-integration` runs alternating A and B, each on its own fresh PostgreSQL 18.6 instance (`max_connections=40`, test pool `connection_limit=24`, `connect_timeout=30`).
+
+| Run | Variant | Result | Total time | 10k load test | Peak connections | Connection setup p95 / max | `P1001` |
+|---|---|---|---|---|---|---|---|
+| 1 | A | 17/17 | 853 s | 672.9 s | 10 | 307 / 384 ms | 0 |
+| 2 | B | 17/17 | 579 s | 467.3 s | 10 | 188 / 231 ms | 0 |
+| 3 | A | 17/17 | 582 s | 491.1 s | 10 | 230 / 297 ms | 0 |
+| 4 | B | 17/17 | 550 s | 463.1 s | 10 | 219 / 237 ms | 0 |
+| 5 | A | **15/17** | 337 s | failed | 10 | 222 / 230 ms | 0 |
+| 6 | B | 17/17 | 541 s | 460.6 s | 10 | 187 / 207 ms | 0 |
+
+**Proven:**
+- **M1 adds no database connection pressure.** B overlaps the refresh with recipient claims as designed (264 to 288 claims started during a refresh, against 0 in A). Even so, peak connections were 10 in every run, against a limit of 24. No connection took over 1 s to set up, and there were no connection errors or "too many clients" events.
+- **M1/M2 code had not run when the original failure happened.** The failing request comes before the test's first `sending.tick()` call, and polling is stopped during setup. In all six instrumented runs, the first tick and the first refresh happened only after that request.
+- **The only failure in the comparison was on the original code (run 5), and it was caused by the whole machine freezing.** The 10k load test failed because a transaction had been open for 230,685 ms, over its 15,000 ms limit. Over the same period, the separate TCP sampler recorded nothing for 231,062 ms, and PostgreSQL's log is silent from 23:22:23 to 23:26:22. Every process stopped at once, so it wasn't the application.
+
+**Classification:** an existing test-environment limitation (instability of the Windows test machine), not an M1/M2 regression.
+
+**Remaining uncertainty:**
+- The exact Windows-level trigger of the original `P1001` is unproven. It failed in 330 ms, so it wasn't a connect timeout. PostgreSQL logged a connection reset by the client shortly after a checkpoint that synced 8,265 files in 6.5 s.
+- `P1001` didn't recur in six runs of either variant.
+
+No fix was made for it, and no timeout or assertion was relaxed.
+
+### 14.5 Verification (2026-12-06)
+| Check | Result |
+|---|---|
+| Backend build, type check, `prisma validate` | Pass |
+| Backend unit tests | 351 passed, 0 failed, 0 skipped (44 s) |
+| Full isolated runner, final pass | **14 / 14 suites, 204 passed, 0 failed, 0 skipped**, 1,064 s; `sending-integration` 17/17 (544 s), including the 10k load test (481,383 ms) |
+| Migration check | Pass: no drift, 86 tables (no schema change in M1/M2) |
+| Frontend | Not re-run: no frontend file changed |
+
+Evidence is kept locally and not committed:
+- final runner pass: `D:/campaign-os.tmp/webhook-qa-1796499037109-05302ea7a24f/`;
+- failed pass: `D:/campaign-os.tmp/webhook-qa-1796488421353-d6c25ac8b3af/`;
+- the six comparison runs: `D:/campaign-os.tmp/webhook-qa-17964922860…` through `…1796495189369…`, plus the diagnostic summaries.
