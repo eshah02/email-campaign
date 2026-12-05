@@ -81,8 +81,8 @@ The isolated runner's expected counts change from 19 migrations and 85 tables to
 | File | Change |
 |---|---|
 | `src/sending/domain-reservation.ts` (new) | `reservationDays()` (env `DOMAIN_RESERVATION_DAYS`, 1–30, default 7). `releaseExpiredReservation(tx, domain, claimant)` deletes another workspace's expired, unverified reservation only when it has no sender addresses, relay references, provider binding or jobs. Otherwise it refuses with "contact support". It writes audit events in both workspaces |
-| `sending-setup.service.ts` `createDomain`, `domain-onboarding.service.ts` `start` | Validate the name first with the tldts-based `validateSendingDomain` (public suffix, private PSL entries, free-mail, invalid). Release an expired reservation inside the create transaction. Set `reservationExpiresAt` on create, and clear it when the domain becomes VERIFIED |
-| `security.ts` | Reject domains under private PSL suffixes (for example `github.io` subdomains) |
+| `sending-setup.service.ts` `createDomain`, `domain-onboarding.service.ts` `start` | Validate the name first with the tldts-based `validateSendingDomain` (public suffix including private PSL entries such as `github.io` themselves, free-mail, invalid). Release an expired reservation inside the create transaction. Set `reservationExpiresAt` on create, and clear it when the domain becomes VERIFIED |
+| `security.ts` | ~~Reject domains under private PSL suffixes~~ **Changed during implementation:** names *under* a private suffix (for example `shop.myshopify.com`, `user.github.io`) stay allowed, as the Phase 7B UX plan specifies, because the ownership TXT record must still be published. Only the private suffix itself (for example `github.io`, `vercel.app`) is rejected |
 
 **Tests:**
 - Unit: PSL, free-mail and invalid inputs.

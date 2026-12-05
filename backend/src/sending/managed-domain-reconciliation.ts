@@ -6,13 +6,13 @@ import { publicDnsRecords } from './domain-onboarding-guidance';
 // Phase 7C (K-S7): a failed provider duplicate is accepted only with an explicit operator
 // approval that names this exact domain, workspace and both provider identities, plus who
 // approved it and the ticket. No domain, customer or provider ID is hard-coded here.
-export type FailedDuplicateApproval={domain:string;workspaceId:string;originalProviderId:string;incorrectProviderId:string;approvedBy:string;ticket:string;approvedAt:string};
+export type FailedDuplicateApproval={domain:string;workspaceId:string;originalProviderId:string;incorrectProviderId:string;approvedBy:string;ticket:string;approvedAt:string;providerRegions?:{original:string;incorrect:string}};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function failedDuplicateApproved(approval:FailedDuplicateApproval|null|undefined,proof:any,name:string,now=Date.now()){
   if(!approval)return false;
   const at=Date.parse(approval.approvedAt);
   const wellFormed=typeof approval.approvedBy==='string'&&/^[^\s].{1,119}$/.test(approval.approvedBy)&&typeof approval.ticket==='string'&&/^[A-Za-z0-9#._:/-]{2,120}$/.test(approval.ticket)&&Number.isFinite(at)&&at<=now&&now-at<=7*86400000;
-  const matches=domainName(approval.domain)===name&&approval.workspaceId===proof.workspaceId&&uuid.test(approval.originalProviderId)&&uuid.test(approval.incorrectProviderId)&&approval.originalProviderId===proof.original.id&&approval.incorrectProviderId===proof.incorrect.id;
+  const matches=domainName(approval.domain)===name&&approval.workspaceId===proof.workspaceId&&uuid.test(approval.originalProviderId)&&uuid.test(approval.incorrectProviderId)&&approval.originalProviderId===proof.original.id&&approval.incorrectProviderId===proof.incorrect.id&&(!approval.providerRegions||approval.providerRegions.original===proof.original.region&&approval.providerRegions.incorrect===proof.incorrect.region);
   if(!wellFormed||!matches)fail('Failed-duplicate approval does not match this reconciliation',409);
   return true;
 }

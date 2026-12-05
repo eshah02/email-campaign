@@ -1,7 +1,7 @@
 // Default: read-only preflight. --apply requires separate explicit authorization.
 // Phase 7C (K-S7): no customer, domain or provider ID is hard-coded. Everything comes from an
 // operator approval file (--failed-duplicate-approval <file>): {domain, workspaceId,
-// originalProviderId, incorrectProviderId, approvedBy, ticket, approvedAt, expectedRegions?}.
+// originalProviderId, incorrectProviderId, approvedBy, ticket, approvedAt, providerRegions?}.
 // The same approval is passed to reconcileManagedBinding and copied into the audit event.
 const {PrismaClient}=require('@prisma/client'),{createHash}=require('node:crypto'),{Resolver}=require('node:dns/promises'),path=require('node:path');
 const dist=path.join(process.cwd(),'dist');
@@ -19,7 +19,7 @@ const p=new PrismaClient({log:[]});let approval,domain,incorrectId,originalId;
  const key=process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY||'';if(!/^re_[A-Za-z0-9_-]{10,200}$/.test(key))throw {code:'MANAGEMENT_KEY_UNAVAILABLE'};
  async function get(id){const r=await fetch('https://api.resend.com/domains/'+id,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+key}});if(!r.ok)throw {code:'PROVIDER_READ_FAILED'};const d=await r.json();if(d.id!==id||d.name!==domain)throw {code:'PROVIDER_IDENTITY_CHANGED'};return d;}
  const evidenceStartedAt=Date.now();const original=await get(originalId);await new Promise(r=>setTimeout(r,1100));const incorrect=await get(incorrectId);
- if(approval.expectedRegions&&(original.region!==approval.expectedRegions.original||incorrect.region!==approval.expectedRegions.incorrect))throw {code:'PROVIDER_REGION_CHANGED'};
+ if(approval.providerRegions&&(original.region!==approval.providerRegions.original||incorrect.region!==approval.providerRegions.incorrect))throw {code:'PROVIDER_REGION_CHANGED'};
  const records=publicDnsRecords(original.records);if(!records.length||records.some(r=>r.status!=='verified'))throw {code:'PROVIDER_AUTHENTICATION_NOT_VERIFIED'};
  const dns=new Resolver({timeout:2000,tries:1}),normal=s=>s.toLowerCase().replace(/\.$/,'');
  for(const r of records){const name=absoluteRecordName(normal(r.name),domain);let values,expected;if(r.type==='TXT'){values=(await dns.resolveTxt(name)).map(x=>x.join(''));expected=r.value;}else if(r.type==='CNAME'){values=(await dns.resolveCname(name)).map(normal);expected=normal(r.value);}else{values=(await dns.resolveMx(name)).map(x=>x.priority+' '+normal(x.exchange));expected=r.priority+' '+normal(r.value);}if(!values.includes(expected))throw {code:'PROVIDER_DNS_CHANGED'};}

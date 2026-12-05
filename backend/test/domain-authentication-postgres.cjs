@@ -2,7 +2,7 @@ require('./local-qa-only.cjs');require('reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto'),{spawnSync}=require('node:child_process'),path=require('node:path'),{PrismaClient}=require('@prisma/client');
 const {SendingSetupService}=require('../dist/sending/sending-setup.service'),{resendAuthentication}=require('../dist/sending/domain-authentication'),{hash}=require('../dist/sending/security');
 test('provider-aware evidence persists only in an isolated PostgreSQL schema',{timeout:120000},async t=>{
- const target=new URL(process.env.DATABASE_URL);assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'5432');assert.match(target.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
+ const target=new URL(process.env.DATABASE_URL);assert.equal(target.hostname,'127.0.0.1');assert.equal(process.env.CAMPAIGNOS_DISPOSABLE_QA,'true','disposable runner only');assert.equal(target.port,process.env.CAMPAIGNOS_QA_PORT);assert.notEqual(target.port,'5432');assert.match(target.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
  const schema='authdns_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();target.searchParams.set('schema',schema);process.env.DATABASE_URL=target.href;
  const migration=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migration.status,0,'Isolated fixture migration failed');
  const db=new PrismaClient(),setup=new SendingSetupService(db);setup.limit=async()=>{};

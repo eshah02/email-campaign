@@ -4,7 +4,10 @@
 - **Code:** `main` at `1107441`.
 - **Status:** audit only. No code, configuration, DNS, provider or production change was made. The fixes below are **proposals awaiting approval**.
 
+> **Phase 7C update (2026-12-05).** K-S1 to K-S7, K-D1 to K-D4, K-T1 and K-T2 have been fixed on branch `phase-7c/security-sending-fixes`. That work was done and tested locally and in isolated environments only, and none of it has been deployed. See [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md) for details, test results and the follow-up items still open. K-D5 and K-S8 to K-S10 are still open. Live delivery and authentication remain **BLOCKED** until the Phase 7D live test. The tables below are the original Phase 7A audit and are kept unchanged as the record.
+
 Related documents:
+- [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md)
 - [custom-domain-sending-audit.md](custom-domain-sending-audit.md)
 - [campaign-sending-verification.md](campaign-sending-verification.md)
 - [sending-security-review.md](sending-security-review.md)

@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 
-async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=false,domainEvidence?:unknown){
+async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=false,domainEvidence?:unknown,settingsOverride:Record<string,unknown>={}){
   const keys:string[]=[];
   const campaign={id:'qa-campaign',name:'Ramin7',subject:'Isolated campaign',preheader:'',senderName:ready?'QA sender':'',replyTo:'',senderAddressId:ready?'qa-sender':null,segmentId:'qa-segment',templateId:null,systemTemplateKey:null,verificationFilter:'',status:ready?'APPROVED':'DRAFT',version:8,updatedAt:'2026-11-19T12:00:00Z',scheduledAt:null};
   await page.route('**/*',async route=>{
@@ -23,7 +23,7 @@ async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=fals
       '/api/workspaces/qa/analytics/overview':{metrics:[],counts:{},states:{},trend:[],providers:[{id:'RESEND',submitted:1,accepted:1,delivered:0,bounced:0,complaints:0,unsubscribed:0,deliveryAvailable:true,complaintAvailable:true,bounceAvailable:true}],campaigns:[],pendingChanges:0},
       '/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
       '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
-      '/api/workspaces/qa/sending/settings':{configured:true,smtpEnabled:true,perDay:500,perMinute:20,publicOrigin:'https://campaignos.example.test'},
+      '/api/workspaces/qa/sending/settings':{configured:true,smtpEnabled:true,perDay:500,perMinute:20,publicOrigin:'https://campaignos.example.test',...settingsOverride},
       '/api/workspaces/qa/sending/domains':{items:[domainEvidence||{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
       '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
       '/api/workspaces/qa/campaigns':{items:[campaign],total:1,counts:{[campaign.status]:1}},
@@ -357,4 +357,22 @@ test('provider id unknown to this build falls back to the general steps without 
  await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
  await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
  const guide=dialog.getByRole('region',{name:'Where do I add this?'});await expect(guide.getByLabel('DNS provider')).toHaveValue('other');await expect(guide).toContainText('Never enter your domain twice');await expect(guide.getByRole('link')).toHaveCount(0);
+});
+
+// Phase 7C (K-S2, K-S3, K-D3): platform-imposed suspension, platform approval and actionable DNS failures.
+test('a platform-imposed suspension explains support review and offers the tenant no way to clear it',async({page})=>{
+ let patched:any=null;await fixture(page,false,'RESEND',true,undefined,{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD',suspendedBy:'PLATFORM',platformImposedSuspension:true,platformApproved:true,maxRecipients:5000,bouncePercent:5,bounceMinimum:50,complaintLimit:3});
+ await page.route('**/api/workspaces/qa/sending/settings',async route=>{if(route.request().method()==='PATCH'){patched=route.request().postDataJSON();return route.fulfill({json:{}})}return route.fallback()});
+ const banner=page.locator('.sending-banner');await expect(banner).toContainText('Sending suspended by EmailGenZ');await expect(banner).toContainText('complaint threshold');await expect(banner).toContainText('Contact EmailGenZ support');
+ await page.getByRole('tab',{name:'Health & limits'}).click();await page.getByRole('button',{name:'Manage limits'}).click();const dialog=page.getByRole('dialog');
+ await expect(dialog).toContainText('Only EmailGenZ support can review and lift this suspension');await expect(dialog.getByLabel('Suspend workspace sending immediately')).toHaveCount(0);await expect(dialog.getByText('I have reviewed health events')).toHaveCount(0);
+ await dialog.getByRole('button',{name:/save/i}).click();await expect.poll(()=>patched).not.toBeNull();expect(patched.suspended).toBe(true);
+});
+test('a workspace awaiting platform approval sees the approval notice',async({page})=>{
+ await fixture(page,false,'RESEND',true,undefined,{platformApproved:false});await expect(page.locator('.platform-approval-note')).toContainText('awaiting EmailGenZ approval');
+});
+test('a domain with a wrong ownership record shows Failed and the fix, never a verified state',async({page})=>{
+ const failed={id:'qa-domain',domain:'plain.example.test',status:'FAILED',dkimSelector:'default',spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'MISSING',dnsEvidence:{owned:false,ownershipState:'MISMATCH',failures:[{code:'OWNERSHIP_RECORD_MISMATCH',record:'OWNERSHIP',message:'The ownership TXT record has the wrong value. Replace it with the current value shown in setup, then check again.'}]}};
+ await fixture(page,false,'SMTP',true,failed);const card=page.locator('.sending-domain-card').filter({hasText:'plain.example.test'});
+ await expect(card.locator('.badge').first()).toHaveText('Failed');await expect(card.locator('.domain-card-failures')).toContainText('wrong value');await expect(card).not.toContainText('Verified');
 });

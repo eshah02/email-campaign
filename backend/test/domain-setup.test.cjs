@@ -101,6 +101,8 @@ test('both holds keep readyToSend false while domainAuthenticated stays true (se
   const both=run(ready({settings:{platformSuspended:true,suspended:true,smtpEnabled:false}}));assert.equal(both.domainAuthenticated,true);assert.equal(both.readyToSend,false);
   assert.deepEqual(codes(run(ready({managedMethodEnabled:false}))),['METHOD_NOT_ENABLED']);
   assert.deepEqual(codes(run(ready({settings:{smtpEnabled:false}}))),['WORKSPACE_NOT_AUTHORIZED']);
+  // Phase 7C (K-D3): a wrong ownership value is a fixable failure, not 'waiting for DNS'.
+  {const o=run(ready({domain:{status:'FAILED',dnsVerifiedAt:null,dnsEvidence:{owned:false}}}));assert.ok(codes(o).includes('OWNERSHIP_RECORD_MISMATCH'),JSON.stringify(codes(o)));assert.ok(!codes(o).includes('OWNERSHIP_NOT_VERIFIED'));assert.equal(o.stage,'NEEDS_ACTION');assert.equal(o.domainAuthenticated,false);}
   // Phase 7C (K-S3): managed sending needs platform approval; it never affects domainAuthenticated.
   {const o=run(ready({settings:{platformApproved:false}}));assert.deepEqual(codes(o),['PLATFORM_APPROVAL_REQUIRED']);assert.equal(o.domainAuthenticated,true);assert.equal(o.readyToSend,false);}
   assert.deepEqual(codes(run(ready({settings:{configured:false}}))),['WORKSPACE_NOT_AUTHORIZED']);
