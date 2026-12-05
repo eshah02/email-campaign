@@ -122,6 +122,29 @@ test('Phase 7C sending controls use an isolated database and mock providers only
    assert.equal((await request('admin',`/platform/sending/workspaces/${randomUUID()}`)).status,404);
   });
 
+  await t.test('H2: a tenant settings save can never undo a platform suspension; a conflicting save gets 409',async()=>{
+   const {platformSuspend}=require('../dist/sending/sending-policy'),row=()=>db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:ws}});
+   // 1. While platform-suspended, saving unrelated settings keeps the suspension untouched.
+   await resetLimits();await good('admin',`/platform/sending/workspaces/${ws}/suspend`,'POST',{reason:'Concurrency regression (QA)'});
+   await resetLimits();assert.equal((await good('owner',sp+'/settings','PATCH',{perMinute:60})).perMinute,60);
+   let s=await row();assert.equal(s.suspended,true);assert.equal(s.suspendedBy,'PLATFORM');assert.equal(s.suspensionReason,'PLATFORM_REVIEW');
+   await good('admin',`/platform/sending/workspaces/${ws}/reactivate`,'POST',{reason:'Concurrency regression reset (QA)',acknowledgeRisk:true});
+   // 2. Race: a complaint suspension commits after the tenant's save has read the settings and before it writes.
+   const read=setup.settings;let raced=false;
+   setup.settings=async function(w){const snapshot=await read.call(this,w);if(!raced){raced=true;assert.equal(snapshot.suspended,false);await platformSuspend(db,ws,'COMPLAINT_THRESHOLD',{source:'h2-race-test'});}return snapshot};
+   try{await resetLimits();const conflict=await request('owner',sp+'/settings','PATCH',{perMinute:30});assert.equal(conflict.status,409);assert.match(conflict.data.message,/changed while you were saving/);}finally{setup.settings=read;}
+   assert.ok(raced,'the race was exercised');
+   s=await row();assert.equal(s.suspended,true);assert.equal(s.suspendedBy,'PLATFORM');assert.equal(s.suspensionReason,'COMPLAINT_THRESHOLD');assert.equal(s.perMinute,60,'the conflicting save wrote nothing');
+   // 3. Reads do not move the concurrency token, so dashboard polling cannot cause false conflicts.
+   const token=s.updatedAt.getTime();await good('owner',sp+'/settings');await good('owner',sp+'/settings');assert.equal((await row()).updatedAt.getTime(),token);
+   // 4. After a reload, legitimate tenant settings still save; the suspension stays platform-only.
+   await resetLimits();assert.equal((await good('owner',sp+'/settings','PATCH',{perMinute:30})).perMinute,30);
+   s=await row();assert.equal(s.suspended,true);assert.equal(s.suspendedBy,'PLATFORM');
+   await resetLimits();assert.equal((await request('owner',sp+'/settings','PATCH',{suspended:false,acknowledgeRisk:true})).status,403);
+   await good('admin',`/platform/sending/workspaces/${ws}/reactivate`,'POST',{reason:'Concurrency regression complete (QA)',acknowledgeRisk:true});
+   await resetLimits();await good('owner',sp+'/settings','PATCH',{perMinute:120});assert.equal((await row()).suspended,false);
+  });
+
   await t.test('K-S4/K-S5: the managed webhook verifies against the dedicated secret record, supports rotation, and is rate limited',async()=>{
    const raw=JSON.stringify({type:'email.sent',created_at:new Date().toISOString(),data:{tags:{campaignos_purpose:'sender_confirmation'}}});
    const sign=(secret,id='msg_'+randomUUID())=>{const ts=String(Math.floor(Date.now()/1000));return {'svix-id':id,'svix-timestamp':ts,'svix-signature':'v1,'+createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+ts+'.'+raw).digest('base64')}};
@@ -154,8 +177,22 @@ test('Phase 7C sending controls use an isolated database and mock providers only
    assert.equal((await request('owner',sp+`/domains/${claimed.id}/verify`,'POST')).status,404);
    // Lapsed but verified, or lapsed with setup started: not claimable.
    await db.sendingDomain.update({where:{id:domain.id},data:{reservationExpiresAt:new Date(0)}});await resetLimits();assert.equal((await request('other',spB+'/domains','POST',{domain:'news.example.test'})).status,409);
-   const busy=await good('owner',sp+'/domains','POST',{domain:'busy.example.test'});await db.domainHealthSnapshot.create({data:{workspaceId:ws,domainId:busy.id,status:'UNKNOWN',evidence:{},expiresAt:new Date(Date.now()+3600000)}});await db.sendingDomain.update({where:{id:busy.id},data:{reservationExpiresAt:new Date(0)}});
-   await resetLimits();const inProgress=await request('other',spB+'/domains','POST',{domain:'busy.example.test'});assert.equal(inProgress.status,409);assert.match(inProgress.data.message,/setup has started/);assert.equal(await db.sendingDomain.count({where:{id:busy.id}}),1);
+   // H1 squatter scenario: setup a holder can create without verifying the domain (a relay allow-list
+   // entry, made through the API, and a DNS health snapshot) no longer pins a lapsed reservation.
+   await resetLimits();const squat=await good('owner',sp+'/domains','POST',{domain:'squat.example.test'});await resetLimits();
+   const squatRelay=await good('owner',sp+'/relays','POST',{label:'Squatter relay',mode:'CAPTURE',host:'capture.example.test',webhookSecret:'isolated-webhook-secret-'.repeat(3),allowedDomains:['squat.example.test','news.example.test']});
+   await db.domainHealthSnapshot.create({data:{workspaceId:ws,domainId:squat.id,status:'UNKNOWN',evidence:{},expiresAt:new Date(Date.now()+3600000)}});
+   const relayBefore=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:squatRelay.id}});assert.ok(relayBefore.allowedDomains.includes('squat.example.test'));
+   await db.sendingDomain.update({where:{id:squat.id},data:{reservationExpiresAt:new Date(0)}});
+   await resetLimits();const reclaimed=await good('other',spB+'/domains','POST',{domain:'squat.example.test'});assert.equal(reclaimed.workspaceId,wsB);
+   assert.equal(await db.sendingDomain.count({where:{id:squat.id}}),0);assert.equal(await db.domainHealthSnapshot.count({where:{domainId:squat.id}}),0);
+   const relayAfter=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:squatRelay.id}});assert.deepEqual(relayAfter.allowedDomains,['news.example.test'],'only the released domain leaves the allow-list');assert.equal(relayAfter.version,relayBefore.version,'relay version unchanged');assert.equal(relayAfter.workspaceId,ws);
+   const squatAudit=(await audits('sending.domain-reservation-released')).find(a=>a.metadata.domain==='squat.example.test');assert.equal(squatAudit.metadata.relayEntriesRemoved,1);assert.equal(squatAudit.metadata.healthSnapshotsDeleted,1);assert.ok(!JSON.stringify(squatAudit.metadata).includes(wsB),'claimant is not disclosed');
+   // Dependencies that require a verified domain still hold a lapsed reservation (support case).
+   for(const [name,depend] of [['sender.example.test',d=>db.senderAddress.create({data:{workspaceId:ws,email:'hello@sender.example.test',sendingDomainId:d.id}})],['postmaster.example.test',d=>db.postmasterConnection.create({data:{workspaceId:ws,domainId:d.id,googleSubject:'isolated-subject',email:'postmaster@example.test',scopes:[],status:'CONNECTED'}})]]){
+    await resetLimits();const kept=await good('owner',sp+'/domains','POST',{domain:name});await depend(kept);await db.sendingDomain.update({where:{id:kept.id},data:{reservationExpiresAt:new Date(0)}});
+    await resetLimits();const inProgress=await request('other',spB+'/domains','POST',{domain:name});assert.equal(inProgress.status,409,name);assert.match(inProgress.data.message,/setup has started/);assert.equal(await db.sendingDomain.count({where:{id:kept.id}}),1,name);
+   }
    // Public suffixes and free-mail domains are refused at entry.
    for(const name of ['co.uk','gmail.com','hotmail.co.uk']){await resetLimits();assert.equal((await request('other',spB+'/domains','POST',{domain:name})).status,400,name);}
   });

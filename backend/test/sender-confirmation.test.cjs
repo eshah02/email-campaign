@@ -19,7 +19,7 @@ function harness(o={}){
   const tx={$executeRaw:async()=>0,sendRateBucket:{findUnique:async({where})=>state.buckets.get(where.key)||null,upsert:async({where,create,update})=>{const b=state.buckets.get(where.key);if(!b)state.buckets.set(where.key,{...create});else state.buckets.set(where.key,update.count?.increment?{...b,count:b.count+1}:{...b,...update});}}};
   const db={...tx,$transaction:async fn=>fn(tx),
     senderAddress:{findFirst:async({where})=>where.id===sender.id&&where.workspaceId===sender.workspaceId&&(where.disabledAt!==null||!sender.disabledAt)?sender:null,update:async a=>{state.updates.push(a);return sender;}},
-    workspaceSendingSetting:{upsert:async()=>({...state.setting})},
+    workspaceSendingSetting:{findUnique:async()=>({...state.setting}),upsert:async()=>({...state.setting})},
     platformSendingControl:{findUnique:async()=>{state.platformCalls++;return typeof state.platform==='function'?state.platform(state.platformCalls):state.platform;}},
     auditEvent:{create:async a=>{state.audits.push(a);}}};
   const svc=new SendingSetupService(db);

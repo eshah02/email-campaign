@@ -18,7 +18,7 @@ Related documents:
 - **Database:** one additive migration (+1 table, nullable columns, a reviewed 7-day reservation backfill).
 - **Tests:** every check passes locally and in isolation:
   - 343 unit tests;
-  - the 14-suite isolated PostgreSQL runner (203 tests, including the 10,000-recipient load test, with nothing skipped);
+  - the 14-suite isolated PostgreSQL runner (204 tests after the post-review fixes, including the 10,000-recipient load test, with nothing skipped);
   - the migration check and database drills;
   - 146 Playwright browser tests.
 
@@ -39,11 +39,11 @@ Related documents:
 
 | ID | Fix | Main files |
 |---|---|---|
-| **K-S1** mid-send hold misclassified | `gate()` now throws a dedicated `DispatchGateStopped` error. The SMTP, Resend and Gmail adapters map it to `NOT_SUBMITTED` when it happens before submission. `SendingService.release()` puts the recipient back in the queue, or marks it cancelled if the job was cancelled, and records the attempt as `ABANDONED_BEFORE_SUBMISSION`. Abandoned attempts don't count towards the 3-submission retry limit. A hard cap of 10 claims prevents endless loops. | `dispatch-gate.ts`, `sending.service.ts`, `relay-adapter.ts`, `resend-campaign.ts`, `gmail-adapter.ts` (catch path only) |
-| **K-S2** tenants could lift complaint suspensions | Platform-only lifting (see §1). Every suspension and lift records who did it (`suspendedBy` PLATFORM or WORKSPACE, plus `suspendedAt`) and writes an audit event (`sending.platform.suspended`, `sending.platform.suspension_lifted`, and the workspace's own suspend and lift). The automatic complaint and list-health safeguards share one idempotent `platformSuspend()`. | `sending-policy.ts`, `platform-admin.ts`, `sending-setup.service.ts`, `resend-events.ts`, `sending-events.service.ts`, `sending.controller.ts` |
+| **K-S1** mid-send hold misclassified | `gate()` now throws a dedicated `DispatchGateStopped` error. The SMTP, Resend and Gmail adapters map it to `NOT_SUBMITTED` when it happens before submission. `SendingService.release()` puts the recipient back in the queue, or marks it cancelled if the job was cancelled, and records the attempt as `ABANDONED_BEFORE_SUBMISSION`. Abandoned attempts don't count towards the 3-submission retry limit. They still count towards the hard cap of 10 claims that prevents endless loops, and the quota reserved for the claim is not refunded (see §8). | `dispatch-gate.ts`, `sending.service.ts`, `relay-adapter.ts`, `resend-campaign.ts`, `gmail-adapter.ts` (catch path only) |
+| **K-S2** tenants could lift complaint suspensions | Platform-only lifting (see §1). Every suspension and lift records who did it (`suspendedBy` PLATFORM or WORKSPACE, plus `suspendedAt`) and writes an audit event (`sending.platform.suspended`, `sending.platform.suspension_lifted`, and the workspace's own suspend and lift). The automatic complaint and list-health safeguards share one idempotent `platformSuspend()`. A tenant settings save writes the suspension fields only when the request changes them, and only if the row is unchanged since it was read; otherwise it returns 409. This means a platform suspension that lands mid-save can't be overwritten. This was fixed after the independent review (H2, §13). | `sending-policy.ts`, `platform-admin.ts`, `sending-setup.service.ts`, `resend-events.ts`, `sending-events.service.ts`, `sending.controller.ts` |
 | **K-S3** no approval for the shared Resend account | Approval flag, platform admin API, audit events, and checks at confirmation, arming and per-message gate (see §1). | `sending-policy.ts`, `platform-admin.ts`, `sending.service.ts`, `sender-confirmation.ts`, `domain-setup-readiness.ts` |
 | **K-D1** public suffix and free-mail domains accepted | Every domain entry point (`createDomain` and guided onboarding `start`) now validates with the pinned `tldts` rules first. It rejects public suffixes (ICANN suffixes, and private suffixes such as `github.io` or `vercel.app` themselves), free-mail providers, and names without a registrable domain (such as IP addresses or malformed input). Names *under* a private suffix (for example `shop.myshopify.com`) stay allowed, because the user must still publish the ownership TXT record. This follows the Phase 7B UX plan; see the correction in the implementation plan. | `security.ts` (existing validator), `sending-setup.service.ts`, `domain-onboarding.service.ts` |
-| **K-D2** reservations never expired | New `SendingDomain.reservationExpiresAt`, `DOMAIN_RESERVATION_DAYS` long (default 7, allowed 1–30). Verification clears it. Another workspace can claim a lapsed reservation only if the previous holder never started setup: no senders, provider binding, relays, health or reputation data, or Postmaster connection. The claim runs in a serializable transaction with a row lock and writes an audit event in the previous workspace that doesn't name the new claimant. A clash returns a neutral "not available" message, so it doesn't reveal which workspace holds the domain. The migration gives existing unverified reservations 7 days from deployment. | `domain-reservation.ts`, migration, `sending-setup.service.ts`, `domain-onboarding.service.ts` |
+| **K-D2** reservations never expired | New `SendingDomain.reservationExpiresAt`, `DOMAIN_RESERVATION_DAYS` long (default 7, allowed 1–30). Verification clears it. Another workspace can claim a lapsed reservation unless it has a dependency that requires a verified domain: sender identities, a managed provider binding (created only after ownership is verified), or a Google Postmaster connection and its reputation data. Those cases need support. Relay allow-list entries and DNS health snapshots can be created without verifying the domain, so they don't block a claim: the release removes the domain from the previous holder's relay allow-lists, leaving the relay version and its other domains untouched, and deletes the health snapshots. This was fixed after the independent review (H1, §13). The claim runs in a serializable transaction with a row lock and writes an audit event in the previous workspace that doesn't name the new claimant. A clash returns a neutral "not available" message, so it doesn't reveal which workspace holds the domain. The migration gives existing unverified reservations 7 days from deployment. | `domain-reservation.ts`, migration, `sending-setup.service.ts`, `domain-onboarding.service.ts` |
 | **K-D3** status not synchronised | A definite ownership-record mismatch now sets `FAILED`, with the failure reason stored and shown. A missing record stays `PENDING`. Re-enabling a disabled domain sets it to `PENDING` and runs a check straight away. Setup readiness reports `OWNERSHIP_RECORD_MISMATCH`, and domain health treats a mismatch as failed. | `domain-status.ts`, `sending-setup.service.ts`, `domain-setup-readiness.ts`, `analytics/domain-health.ts`, dashboard |
 | **K-D4** SPF and DMARC checks too shallow | New recursive SPF evaluator, which applies RFC 7208 limits: 10 DNS-querying terms, 2 void lookups, depth and loop limits, multiple-record and syntax errors, and `redirect` only when there is no `all`. DMARC parsing now validates `pct`, `rua`, `ruf`, `ri`, `fo`, `rf` and `sp`. A new alignment assessment reports whether the configured return-path and DKIM domains *could* align (relaxed or strict). The report never claims a pass: `messageAlignment` stays `NOT_EVALUATED` until received headers are checked in Phase 7D, and the SPF note says that valid syntax is "not proof" of delivery. | `spf-evaluator.ts`, `domain-dns.ts` |
 | **K-S4** webhook secret came from the oldest domain row | New `PlatformWebhookSecret` table that holds the encrypted shared webhook ID and up to 3 secrets, so the old secret keeps working during rotation. The environment variables `RESEND_MANAGED_WEBHOOK_ID` and `RESEND_MANAGED_WEBHOOK_SECRETS` override it. Without the record, binding rows are used only if *all* of them agree. Disagreement fails closed with 503. Recovery and onboarding keep the record up to date. A read-only-by-default backfill script, `scripts/managed-webhook-secret-backfill.cjs`, migrates existing bindings. | `managed-webhook-secret.ts`, `managed-events.ts`, `domain-onboarding.service.ts`, `managed-webhook-recovery.ts` |
@@ -68,14 +68,15 @@ One additive migration: `20261205120000_phase7c_sending_controls`. Tables go fro
 
 ### Added
 - `test/phase7c-controls.test.cjs`: 19 unit tests covering the gate-stop error, approval policy, platform admin ID parsing, the webhook secret source and rotation, the rate limiter, reservation expiry, domain status mapping, the SPF evaluator (limits, loops, void lookups, redirect, macros), and DMARC tags and alignment.
-- `test/sending-controls-postgres.cjs`: 12 isolated database tests, using the real Resend adapter against a mock HTTP endpoint:
+- `test/sending-controls-postgres.cjs`: 13 isolated database tests, using the real Resend adapter against a mock HTTP endpoint:
+  - H2 (post-review): a settings save during a platform suspension keeps it, and a complaint suspension that commits between the tenant's read and write gets 409 and leaves the row untouched. Reads don't move the concurrency token.
   - K-S3: approval through the platform API; a tenant can't approve itself.
   - K-S6: enforced grants.
   - K-S1: four interference cases (environment hold, database kill switch, approval revoked, grant revoked mid-send). The recipient goes back to `QUEUED`, nothing is submitted, and it sends exactly once after the hold clears.
   - K-S1: repeated gate stops don't use up the retry limit.
   - K-S2: a complaint suspension is platform-imposed and audited; a tenant can't lift it, a platform admin can.
   - K-S4/K-S5: the dedicated secret record, rotation and the 429 limit.
-  - K-D2: reservation expiry and claim rules.
+  - K-D2: reservation expiry and claim rules, including the H1 (post-review) squatter case. A relay entry made through the API plus a health snapshot no longer pins a lapsed domain, while a sender identity or a Postmaster connection still does.
   - K-D3: status synchronisation.
 - New negative or extended cases in existing suites: sender confirmation, domain setup readiness, domain authentication (DMARC tags and alignment), SMTP (a gate stop sends no `MAIL` or `DATA` command), sender authorization (new default), failed-domain reconciliation (rewritten to be generic, with approval checks), webhook hardening and domain onboarding (platform record).
 - Frontend Playwright: platform-imposed suspension, approval notice and a failed domain showing its fix.
@@ -93,14 +94,14 @@ Final results, from the last run of each check on 2026-12-05:
 | Prisma schema | `npx prisma validate` (dummy, unreachable `DATABASE_URL`, as in CI) | Pass |
 | Backend type check | `npm run typecheck` | Pass (exit 0) |
 | Backend unit tests | `node --test test/*.test.cjs` | **343 passed, 0 failed, 0 skipped** (54.5 s) |
-| Isolated PostgreSQL runner | `node scripts/run-webhook-recovery-isolated.cjs` | **14 / 14 suites passed: 203 tests passed, 0 failed, 0 skipped.** Exit 0, wall clock 1,043 s (run 8, below) |
+| Isolated PostgreSQL runner | `node scripts/run-webhook-recovery-isolated.cjs` | **14 / 14 suites passed: 204 tests passed, 0 failed, 0 skipped.** Exit 0, wall clock 1,205 s (run 9, after the post-review fixes; §13). Run 8, before those fixes: 203 / 203 in 1,043 s |
 | Migration check | `node scripts/ops/migration-check.cjs` | Pass. 86 tables; destructive-SQL scan passes (4 historical findings reported, none blocking) |
 | Database role and backup drills | `node scripts/ops/readonly-role-drill.cjs`, `app-role-drill.cjs`, `backup-drill.cjs` | All pass; disposable clusters removed |
 | Frontend type check and build | `npx tsc --noEmit`, `npx next build` (in `frontend/`) | Pass |
 | Playwright, dispatch and auth | `npx playwright test -c playwright.dispatch.config.ts` | **57 passed**, 0 failed |
 | Playwright, UI | `npx playwright test -c playwright.ui.config.ts` | **89 passed**, 0 failed |
 
-Isolated runner, run 8 (the passing run), per suite:
+Isolated runner, run 8 (the first full passing run, before the post-review fixes), per suite. Run 9's results are in §13:
 
 | Suite | Tests | Time (s) |
 |---|---|---|
@@ -134,7 +135,8 @@ Each run used a new disposable PostgreSQL 18 cluster on `127.0.0.1:55432`.
 | 5 | Failed: `sending-integration`, 3 subtests failed (13 of 17 counted as passed, including the parent) | Prisma `P1001` (could not open a database connection) in test 4; tests 5–6 failed as a knock-on | Investigated (see §5) |
 | 6 | No result for `sending-integration` | Windows event log: the machine entered S3 sleep 02:23:34 to 05:23:36 during the 10k test. The runner's 20-minute timer fired on resume (`ETIMEDOUT`). The other 13 suites passed. | Later runs asked Windows not to sleep for the process (`SetThreadExecutionState`; no power settings changed) |
 | 7 | Failed: `sending-integration`, same pattern as run 5 | Same `P1001` in test 4, reproduced | Diagnosed as connection-start timeout; raised the suite's connect timeout (see §5) |
-| **8** | **Passed: 14/14, 203/203** | — | Final result |
+| **8** | **Passed: 14/14, 203/203** | — | First full pass |
+| **9** | **Passed: 14/14, 204/204** | After the H1 and H2 fixes (§13) | Final result |
 
 ## 5. Sending integration findings
 
@@ -160,7 +162,7 @@ The test sends a 10,000-recipient campaign through the real queue, worker and MI
 | Measurement | Value |
 |---|---|
 | Result | Pass (all assertions) in runs 5, 7 and 8, and in the run of the suite on its own. Run 6 was cut off by machine sleep |
-| Duration, run 8 | 452,288 ms (7 min 32 s), from contact insert to completion |
+| Duration, run 8 | 452,288 ms (7 min 32 s), from contact insert to completion. Run 9: 538,227 ms (about 18.6 recipients/s) |
 | Throughput, run 8 | about 22.1 recipients/s (about 1,327 per minute) |
 | Other passing runs | 463,112 ms (run 5), 532,765 ms (on its own), so about 18.8 to 22.1 recipients/s |
 | Errors | 0 failed or deferred recipients (every recipient captured) |
@@ -188,7 +190,12 @@ Measuring those needs instrumentation and a staging environment.
 
 ## 8. Security and reliability findings
 
-- **Stricter by default.** Suspensions, approval and grants all fail closed. A missing or ambiguous webhook secret is refused (403 or 503). A gate stop never submits a message, and it doesn't use up delivery attempts.
+- **Stricter by default.** Suspensions, approval and grants all fail closed. A missing or ambiguous webhook secret is refused (403 or 503). A gate stop never submits a message.
+- **Stopped recipients still use up attempts and quota (corrected).** A gate stop doesn't count towards the 3-*submission* retry limit, but the claim before it does:
+  - it increments the recipient's attempt count, which counts towards the hard cap of 10;
+  - it reserves the per-minute, daily and Gmail quota, which `release()` doesn't refund.
+
+  So a recipient stopped 10 times is marked `FAILED` (`ATTEMPT_LIMIT`) without ever being sent, and each stop uses quota. This is bounded and rare, and the behaviour is unchanged in this phase. An earlier version of this report said stops "don't use up delivery attempts"; that was wrong.
 - **Platform admin power is concentrated.** The `PLATFORM_ADMIN_USER_IDS` list now controls suspension lifting and approval, so it must be kept short and reviewed. Every platform action needs a reason and is audited.
 - **Effect on existing tenants when deployed:**
   - every existing Resend workspace stops being able to send until it is approved;
@@ -240,7 +247,7 @@ npm run build
 npm run typecheck
 DATABASE_URL=postgresql://validate:validate@127.0.0.1:55499/validate npx prisma validate
 node --test test/*.test.cjs
-node scripts/run-webhook-recovery-isolated.cjs            # full run (run 8)
+node scripts/run-webhook-recovery-isolated.cjs            # full runs (runs 8 and 9)
 node scripts/run-webhook-recovery-isolated.cjs --suite sending-controls-postgres   # single-suite diagnosis
 node scripts/ops/migration-check.cjs
 node scripts/ops/readonly-role-drill.cjs
@@ -255,6 +262,60 @@ npx playwright test -c playwright.ui.config.ts
 ```
 
 Evidence is retained locally and is not committed, because it is machine-specific and large:
-- Run 8 runner artifacts (sanitized per-suite logs, `result.json`, Postgres log): `D:/campaign-os.tmp/webhook-qa-1796462993102-d87001945da1/`.
+- Run 9 runner artifacts (final; sanitized per-suite logs, `result.json`, Postgres log): `D:/campaign-os.tmp/webhook-qa-1796467307754-45fe8f457449/`.
+- Run 8 runner artifacts: `D:/campaign-os.tmp/webhook-qa-1796462993102-d87001945da1/`.
+- H1/H2 tests against the pre-fix code (expected failures): `D:/campaign-os.tmp/webhook-qa-1796467156558-13609d670323/`.
 - Failed-run artifacts: run 5 `…/webhook-qa-1796417544930-a01dc23a9d06/`, run 6 `…/webhook-qa-1796418582560-b128d95a5d97/`, run 7 `…/webhook-qa-1796461935901-8003a250c12a/`.
 - The sleep interruption is recorded in the Windows System event log: Kernel-Power events 42 and 107, 2026-12-05 02:23 to 05:23.
+
+## 13. Post-review fixes (H1, H2, line endings, L1)
+
+An independent read-only review of `94ee070` and `b396005` found no Critical issues and two High issues. It also found whole-file line-ending churn and one overstatement in this report. These were fixed on the same branch; the other review findings (M1–M6, L2–L12) are deliberately out of scope here and stay open.
+
+### H1: domain reservation expiry bypass
+- **Problem:** a lapsed reservation was kept whenever a relay listed the domain or a DNS health snapshot existed. A holder can create both without verifying the domain (`saveRelay` only checks the domain belongs to the workspace; a manual health recheck writes a snapshot for any enabled domain). So a squatter could pin a domain forever.
+- **Fix** (`backend/src/sending/domain-reservation.ts`):
+  - Only dependencies that need a verified domain now block a release. Sender identities need a VERIFIED domain; a managed binding is created only after ownership verification; a Postmaster connection, and its reputation snapshots, need a verified, enabled domain. Those cases still return 409 "setup has started, contact support".
+  - On release, inside the same serializable, row-locked transaction:
+    - the domain is removed from the previous holder's relay allow-lists (the relay's `version` is unchanged, so its other domains and in-flight submissions are unaffected);
+    - its DNS health snapshots are deleted (that relation doesn't cascade).
+  - The previous holder's audit event records `relayEntriesRemoved` and `healthSnapshotsDeleted`, still without naming the claimant.
+- **Preserved:** verified domains never lapse; unexpired reservations return the neutral "unavailable" 409; tenant isolation and the audit trail are unchanged.
+
+### H2: tenant settings save overriding a platform suspension
+- **Problem:** `updateSettings` checked a snapshot and then always wrote `suspended` from it with no precondition. A platform suspension that committed between the read and the write was silently undone.
+- **Fix** (`backend/src/sending/sending-setup.service.ts`):
+  - The suspension fields (`suspended`, `suspensionReason`, `suspendedBy`, `suspendedAt`) are written only when the request itself suspends or lifts.
+  - The write is `updateMany` conditional on `updatedAt` and `suspended` both matching the values read. If no row matches, it returns 409: "Sending settings changed while you were saving … Reload them and try again."
+  - `settings()` now reads with `findUnique` and only creates the row if it is missing. The old upsert's update branch would bump `updatedAt`, so every read would have moved the concurrency token and caused false conflicts.
+- **Preserved:** every tenant-controlled setting still saves; a workspace still suspends and lifts its own suspension; a platform-imposed suspension still returns 403 to the tenant.
+
+### Regression tests (in `test/sending-controls-postgres.cjs`)
+- **H2 (new test):**
+  - a save during a platform suspension keeps it;
+  - a deterministic race, where `platformSuspend` commits inside the tenant's save after its read and before its write, gets 409 and leaves the row unchanged (still `PLATFORM`/`COMPLAINT_THRESHOLD`, earlier `perMinute` kept);
+  - two reads don't move `updatedAt`;
+  - after a reload the save succeeds and the tenant still can't lift the suspension.
+- **H1 (in K-D2):**
+  - a relay created through the API listing the lapsed domain and a verified domain, plus a health snapshot, no longer pin it: another workspace claims it, the snapshot is gone, the relay keeps only the verified domain with an unchanged version, and the audit counts both;
+  - a sender identity or a Postmaster connection still blocks the claim.
+  - The earlier assertion that a health snapshot *blocks* a claim encoded the vulnerability, so it was replaced.
+- **Shown to catch the bugs:** run against the pre-fix code (restored temporarily, then put back byte-identical, checked with SHA-256), the suite failed exactly these two tests. H2 got 200 instead of 409; H1's claim got "setup has started". With the fixes, the suite passes 13/13.
+- **Unit test mock:** the `sender-confirmation.test.cjs` database mock gained `findUnique` to match the new read path. No assertion changed.
+
+### Line endings and L1
+- **Line endings:** the five files with whole-file line-ending churn (`schema.prisma`, `sending-setup.service.ts`, `sending-integration.cjs`, `sending.css`, `campaign-dispatch.spec.ts`) now keep `main`'s original endings line by line. Their diffs against `main` show only real changes; for example `sending-setup.service.ts` went from 100+/93− raw to 13+/6− before the H2 edit. The two new files committed with CRLF (`sending-controls-postgres.cjs`, `phase-7c-implementation-plan.md`) were left as they are.
+- **L1:** §2 (K-S1) and §8 now state correctly that stopped recipients still count towards the 10-claim cap and use quota. The behaviour itself is unchanged.
+
+### Verification
+| Check | Result |
+|---|---|
+| Backend build, type check, `prisma validate` | Pass |
+| Backend unit tests | 343 passed, 0 failed, 0 skipped |
+| `sending-controls-postgres` on its own | 13 / 13 pass with the fixes; 2 expected failures (H1, H2) without them |
+| Full isolated runner, run 9 | **14 / 14 suites, 204 passed, 0 failed, 0 skipped**, 1,205 s, including the 10k load test (538,227 ms) |
+| Migration check | Pass: no drift (`schema.prisma` matches migrations), 86 tables |
+| Migration file | Unchanged: identical SHA-256 to the committed file, no diff |
+| Frontend | Not re-run: the two frontend files changed only in line endings (content identical to the previously tested version) |
+
+Still not verified: real email authentication and delivery (Phase 7D). Still not production-ready (§11).
