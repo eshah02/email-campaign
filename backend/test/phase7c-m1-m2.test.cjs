@@ -55,34 +55,34 @@ test('M1: one refresh cycle stops starting new domain checks after its budget',a
 
 test('M2: the limiter never tracks more than MAX_CLIENTS clients, even under a flood of new addresses',()=>{
   let now=1_000_000;const limiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'100000',WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE:'1000000'},()=>now);
-  for(let i=0;i<MAX_CLIENTS*2.5;i++)limiter.take('2001:db8::'+i.toString(16));
+  for(let i=0;i<MAX_CLIENTS*2.5;i++)limiter.take('resend','2001:db8::'+i.toString(16));
   assert.equal(MAX_CLIENTS,10000);assert.ok(limiter.size<=MAX_CLIENTS,'bounded: '+limiter.size);
 });
 
 test('M2: requests over the global limit are rejected without creating client entries',()=>{
   let now=1_000_000;const limiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'10',WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE:'15'},()=>now);
-  for(let i=0;i<15;i++)limiter.take('client-'+i);
+  for(let i=0;i<15;i++)limiter.take('resend','client-'+i);
   const before=limiter.size;
-  for(let i=0;i<1000;i++)assert.throws(()=>limiter.take('flood-'+i),e=>e.getStatus()===429);
+  for(let i=0;i<1000;i++)assert.throws(()=>limiter.take('resend','flood-'+i),e=>e.getStatus()===429);
   assert.equal(limiter.size,before,'no entries for rejected new clients');
 });
 
 test('M2: expired windows are swept, and an evicted client is not locked out',()=>{
   let now=1_000_000;const limiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'10',WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE:'1000000'},()=>now);
-  for(let i=0;i<5000;i++)limiter.take('old-'+i);
-  now+=61_000;limiter.take('fresh');assert.equal(limiter.size,1,'all expired windows removed when a new client arrives');
+  for(let i=0;i<5000;i++)limiter.take('resend','old-'+i);
+  now+=61_000;limiter.take('resend','fresh');assert.equal(limiter.size,1,'all expired windows removed when a new client arrives');
   // Fill the map so the oldest live entry is evicted; that client simply starts a new window.
-  for(let i=0;i<10;i++)limiter.take('resend');
-  assert.throws(()=>limiter.take('resend'),e=>e.getStatus()===429,'per-client limit still applies');
-  for(let i=0;i<MAX_CLIENTS;i++)limiter.take('filler-'+i);
+  for(let i=0;i<10;i++)limiter.take('resend','resend');
+  assert.throws(()=>limiter.take('resend','resend'),e=>e.getStatus()===429,'per-client limit still applies');
+  for(let i=0;i<MAX_CLIENTS;i++)limiter.take('resend','filler-'+i);
   assert.ok(limiter.size<=MAX_CLIENTS);
-  limiter.take('resend');// evicted earlier, so it is admitted with a new window rather than refused
+  limiter.take('resend','resend');// evicted earlier, so it is admitted with a new window rather than refused
 });
 
 test('M2: per-request work stays small when the map is full (no full scan per request)',()=>{
   let now=1_000_000;const limiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'100000',WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE:'1000000'},()=>now);
-  for(let i=0;i<MAX_CLIENTS;i++)limiter.take('seed-'+i);
-  const started=process.hrtime.bigint();for(let i=0;i<50000;i++)limiter.take('flood-'+i);
+  for(let i=0;i<MAX_CLIENTS;i++)limiter.take('resend','seed-'+i);
+  const started=process.hrtime.bigint();for(let i=0;i<50000;i++)limiter.take('resend','flood-'+i);
   const ms=Number(process.hrtime.bigint()-started)/1e6;
   assert.ok(ms<3000,'50,000 requests against a full map took '+ms.toFixed(0)+' ms');assert.ok(limiter.size<=MAX_CLIENTS);
 });

@@ -21,7 +21,11 @@ export async function reconcileManagedBinding(db:any,proof:any,apply=false,appro
   if(!proof.owned||!proof.providerDnsMatches||!Number.isFinite(proof.checkedAt)||now-proof.checkedAt<0||now-proof.checkedAt>60000)fail('Fresh ownership and provider DNS evidence required',409);
   // A failed (unused) duplicate does not change the verified target, but adopting around it
   // needs the explicit approval above; it never authorizes arbitrary failed-domain adoption.
-  const failedDuplicate=proof.incorrect?.status==='failed'&&failedDuplicateApproved(approval,proof,name,now);
+  // L11: an approval that is supplied is always fully checked (identities, approver, ticket, age),
+  // whatever the duplicate's status, so a stale or mismatched approval file is refused instead of
+  // being silently ignored. It only authorizes anything when the duplicate is in the failed state.
+  const approvalValid=approval?failedDuplicateApproved(approval,proof,name,now):false;
+  const failedDuplicate=proof.incorrect?.status==='failed'&&approvalValid;
   if(proof.original.name!==name||proof.original.status!=='verified'||proof.original.capabilities?.sending!=='enabled'||proof.incorrect.name!==name||(!['not_started','pending'].includes(proof.incorrect.status)&&!failedDuplicate)||proof.original.id===proof.incorrect.id)fail('Provider identities changed',409);
   return db.$transaction(async(tx:any)=>{
     if(!apply)await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');

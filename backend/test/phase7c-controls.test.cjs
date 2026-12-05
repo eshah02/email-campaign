@@ -93,11 +93,11 @@ test('K-S4 fallback uses bindings only when they all agree; order never matters;
 // ---------- K-S5: webhook rate limit ----------
 test('K-S5 webhook rate limiting is per client and global, in memory, and resets each minute',()=>{
   let now=1_000_000;const limiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'10',WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE:'15'},()=>now);
-  for(let i=0;i<10;i++)limiter.take('203.0.113.1');
-  assert.throws(()=>limiter.take('203.0.113.1'),e=>e.getStatus()===429&&e.getResponse().retryAfterSeconds>=1);
-  for(let i=0;i<5;i++)limiter.take('203.0.113.2');
-  assert.throws(()=>limiter.take('203.0.113.3'),e=>e.getStatus()===429,'global cap applies to new clients');
-  now+=60001;limiter.take('203.0.113.1');
+  for(let i=0;i<10;i++)limiter.take('resend','203.0.113.1');
+  assert.throws(()=>limiter.take('resend','203.0.113.1'),e=>e.getStatus()===429&&e.getResponse().retryAfterSeconds>=1);
+  for(let i=0;i<5;i++)limiter.take('resend','203.0.113.2');
+  assert.throws(()=>limiter.take('resend','203.0.113.3'),e=>e.getStatus()===429,'global cap applies to new clients');
+  now+=60001;limiter.take('resend','203.0.113.1');
   const defaults=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'0'});assert.equal(defaults.perClient,1200);assert.equal(defaults.total,6000);
 });
 

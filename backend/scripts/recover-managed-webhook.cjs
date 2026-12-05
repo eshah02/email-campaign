@@ -5,15 +5,21 @@ const {ManagedProvider}=require('../dist/sending/managed-provider');
 const {ManagedWebhookRecovery,managedWebhookEndpoint}=require('../dist/sending/managed-webhook-recovery');
 const {inspectDomain}=require('../dist/sending/domain-dns');
 const {SendingSetupService}=require('../dist/sending/sending-setup.service');
-const {REVIEWED_RECOVERY_SCOPE,assertReviewedRecoveryArguments,verifyReviewedRecoveryScope}=require('../dist/sending/managed-webhook-recovery-scope');
+const {parseRecoveryScope,assertReviewedRecoveryArguments,verifyReviewedRecoveryScope}=require('../dist/sending/managed-webhook-recovery-scope');
+const fs=require('node:fs');
 const db=new PrismaClient({log:[]});
 (async()=>{
- const args=process.argv.slice(2),flags=new Set(['--apply','--allow-one-webhook-create','--test-connection']),values=new Set(['--domain','--workspace-id','--approved-plan','--no-prior-create-evidence']),options={};
+ const args=process.argv.slice(2),flags=new Set(['--apply','--allow-one-webhook-create','--test-connection']),values=new Set(['--domain','--workspace-id','--approved-plan','--no-prior-create-evidence','--scope-file']),options={};
  for(let i=0;i<args.length;i++){const a=args[i];if(options[a]!==undefined)throw {code:'DUPLICATE_ARGUMENT'};if(flags.has(a))options[a]=true;else if(values.has(a)&&args[i+1]&&!args[i+1].startsWith('--'))options[a]=args[++i];else throw {code:'INVALID_ARGUMENT'}}
  const url=new URL(process.env.DATABASE_URL||'');
  if(!url.hostname.endsWith('.railway.internal')||url.pathname!=='/railway'||process.env.RAILWAY_GIT_COMMIT_SHA===undefined||process.env.CAMPAIGN_SENDING_SUSPENDED!=='true')throw {code:'ACTIVE_BACKEND_TARGET_OR_HOLD_UNCONFIRMED'};
+ // The reviewed scope comes from an operator approval file (UUID, name, domain, provider identity,
+ // approver, ticket, approval time within 7 days); no customer identifier is compiled in.
+ if(!options['--scope-file'])throw {code:'RECOVERY_SCOPE_FILE_REQUIRED'};
+ let rawScope;try{rawScope=JSON.parse(fs.readFileSync(options['--scope-file'],'utf8'))}catch{throw {code:'RECOVERY_SCOPE_FILE_INVALID'}}
+ const scope=parseRecoveryScope(rawScope);
  // Exact reviewed UUID and domain; slugs (random ws-…) and display names are never accepted.
- assertReviewedRecoveryArguments(options['--workspace-id'],options['--domain']);const domain=REVIEWED_RECOVERY_SCOPE.domain;
+ assertReviewedRecoveryArguments(scope,options['--workspace-id'],options['--domain']);const domain=scope.domain;
  if(managedWebhookEndpoint()!=='https://email-campaign-os.vercel.app/api/webhooks/email-provider/resend-managed')throw {code:'REVIEWED_PUBLIC_ENDPOINT_REQUIRED'};
  const identity=await db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");
@@ -21,7 +27,7 @@ const db=new PrismaClient({log:[]});
   if(!r.matches||!r.read_only)throw {code:'DATABASE_IDENTITY_MISMATCH'};
   // Workspace UUID + name, domain and binding ownership, and the reviewed
   // provider identity are verified in this same READ ONLY transaction.
-  return verifyReviewedRecoveryScope(tx);
+  return verifyReviewedRecoveryScope(tx,scope);
  },{timeout:10000});
  const provider=new ManagedProvider(()=>new Promise(resolve=>setTimeout(resolve,1150))),recovery=new ManagedWebhookRecovery(db,provider,inspectDomain);
  if(options['--test-connection']){

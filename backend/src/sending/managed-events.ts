@@ -4,6 +4,22 @@ import { receiveResend } from './resend-events';
 import { providerUuid } from './managed-provider';
 import { criticalResendEvent, resendEventName, safeEventId, unmatchedEvent, UNAVAILABLE, webhookLog, webhookReject, type WebhookContext } from './webhook-log';
 
+// M3: signature pre-check for the managed route, run before any rate-limit accounting. It uses the
+// shared webhook secret cached for SECRET_CACHE_MS (the outcome of a failed load is cached too), so
+// a flood of unsigned requests causes at most one database read per cache period, and a genuine,
+// validly signed Resend event is admitted even while junk traffic has used up the unauthenticated
+// budget. It only decides admission: receiveManagedResend() still verifies the signature against a
+// fresh read and repeats every tenant check. A false result just means "treat as unauthenticated".
+const SECRET_CACHE_MS=30000;let cached:{at:number;value:SharedWebhook|null}|null=null;
+export function resetManagedSecretCache(){cached=null;}
+export async function managedSignatureValid(db:any,raw:unknown,headers:Record<string,any>,now=Date.now()):Promise<boolean>{
+  if(!Buffer.isBuffer(raw)||raw.length>262144)return false;
+  if(!cached||now-cached.at>SECRET_CACHE_MS||now<cached.at){let value:SharedWebhook|null=null;try{value=await sharedWebhook(db)}catch{value=null}cached={at:now,value};}
+  const source=cached.value;if(!source)return false;
+  const id=String(headers['svix-id']||''),timestamp=String(headers['svix-timestamp']||''),signature=String(headers['svix-signature']||'');
+  return source.secrets.some(secret=>resendSignature(secret,id,timestamp,signature,raw));
+}
+
 // One account-level endpoint avoids a webhook per customer. Authentication is
 // completed before using recipient tags to resolve a tenant. The existing event
 // receiver then repeats signature and immutable-submission correlation checks.

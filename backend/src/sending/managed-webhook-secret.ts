@@ -18,6 +18,27 @@ export class WebhookSecretError extends Error{constructor(readonly code:'NOT_CON
 export const validWebhookSecret=(s:unknown):s is string=>typeof s==='string'&&/^whsec_[A-Za-z0-9+/=]+$/.test(s)&&Buffer.from(s.slice(6),'base64').length>=24;
 export type SharedWebhook={webhookId:string;secrets:string[];source:'environment'|'platform'|'consensus'};
 
+// L3: a replaced webhook secret keeps verifying only for a grace period after it was retired
+// (WEBHOOK_SECRET_GRACE_HOURS, default 72, 1-720), long enough for the provider's own rotation
+// overlap and in-flight retries. Stored entries are {secret, retiredAt}; the first entry is the
+// current secret. A legacy entry stored as a bare string has no retirement time and is treated as
+// expired, except in first position (the current secret). Secrets set through the environment are
+// rotated by the operator, who removes the old value after the overlap.
+export type SecretEntry=string|{secret:string;retiredAt?:string};
+export const secretGraceMs=(env:NodeJS.ProcessEnv=process.env)=>{const n=Number(env.WEBHOOK_SECRET_GRACE_HOURS);return (Number.isInteger(n)&&n>=1&&n<=720?n:72)*3600000;};
+const entrySecret=(e:SecretEntry)=>typeof e==='string'?e:e?.secret;
+/** Current secret first, then retired secrets still inside the grace period. */
+export function activeSecrets(entries:SecretEntry[],now=Date.now(),env:NodeJS.ProcessEnv=process.env):string[]{
+  if(!Array.isArray(entries)||!entries.length)return [];const grace=secretGraceMs(env),out:string[]=[];
+  entries.forEach((e,i)=>{const s=entrySecret(e);if(typeof s!=='string'||!s)return;if(i===0){out.push(s);return;}
+    const at=typeof e==='object'&&e?Date.parse(String(e.retiredAt)):NaN;if(Number.isFinite(at)&&at<=now&&now-at<=grace)out.push(s);});
+  return out;
+}
+/** Retired entries (after the current one) still inside the grace period, with their retirement times. */
+export function retainedEntries(entries:SecretEntry[],now=Date.now(),env:NodeJS.ProcessEnv=process.env):{secret:string;retiredAt:string}[]{
+  const grace=secretGraceMs(env);return (Array.isArray(entries)?entries:[]).filter((e):e is {secret:string;retiredAt:string}=>typeof e==='object'&&!!e&&typeof e.secret==='string'&&Number.isFinite(Date.parse(String(e.retiredAt)))&&now-Date.parse(String(e.retiredAt))<=grace);
+}
+
 export function environmentWebhook(env:NodeJS.ProcessEnv=process.env):SharedWebhook|null{
   const raw=env.RESEND_MANAGED_WEBHOOK_SECRETS,id=env.RESEND_MANAGED_WEBHOOK_ID;
   if(!raw&&!id)return null;
@@ -28,9 +49,9 @@ export function environmentWebhook(env:NodeJS.ProcessEnv=process.env):SharedWebh
 
 async function platformRecord(db:any):Promise<SharedWebhook|null>{
   const row=await db.platformWebhookSecret.findUnique({where:{id:MANAGED_WEBHOOK_RECORD}});if(!row)return null;
-  let secrets:unknown;try{secrets=JSON.parse(decryptCredentials(RECORD_SCOPE,RECORD_KEY,row.encryptedSecrets).secrets||'[]')}catch{throw new WebhookSecretError('UNAVAILABLE')}
-  if(!providerUuid(row.webhookId)||!Array.isArray(secrets)||!secrets.length||!secrets.every(validWebhookSecret))throw new WebhookSecretError('CONFIGURATION_INVALID');
-  return {webhookId:row.webhookId,secrets:secrets as string[],source:'platform'};
+  let stored:unknown;try{stored=JSON.parse(decryptCredentials(RECORD_SCOPE,RECORD_KEY,row.encryptedSecrets).secrets||'[]')}catch{throw new WebhookSecretError('UNAVAILABLE')}
+  if(!providerUuid(row.webhookId)||!Array.isArray(stored)||!stored.length||!stored.every(e=>validWebhookSecret(entrySecret(e as SecretEntry))))throw new WebhookSecretError('CONFIGURATION_INVALID');
+  return {webhookId:row.webhookId,secrets:activeSecrets(stored as SecretEntry[]),source:'platform',entries:stored as SecretEntry[]} as SharedWebhook&{entries:SecretEntry[]};
 }
 
 async function bindingConsensus(db:any):Promise<SharedWebhook|null>{
@@ -47,7 +68,9 @@ async function bindingConsensus(db:any):Promise<SharedWebhook|null>{
 /** The shared webhook, or throws WebhookSecretError. Never returns an unvalidated secret. */
 export async function sharedWebhook(db:any,env:NodeJS.ProcessEnv=process.env):Promise<SharedWebhook>{
   const fromEnv=environmentWebhook(env);if(fromEnv)return fromEnv;
-  const found=await platformRecord(db)??await bindingConsensus(db);
+  const record=await platformRecord(db);
+  // The stored entries (with retirement times) stay internal to this module.
+  const found=record?{webhookId:record.webhookId,secrets:record.secrets,source:record.source}:await bindingConsensus(db);
   if(!found)throw new WebhookSecretError('NOT_CONFIGURED');return found;
 }
 
@@ -56,8 +79,12 @@ export async function sharedWebhook(db:any,env:NodeJS.ProcessEnv=process.env):Pr
  *  webhook id replaces the list. */
 export async function recordSharedWebhook(db:any,webhookId:string,secret:string){
   if(!providerUuid(webhookId)||!validWebhookSecret(secret))throw new WebhookSecretError('CONFIGURATION_INVALID');
-  let current:SharedWebhook|null=null;try{current=await platformRecord(db)}catch{current=null}
-  const secrets=current&&current.webhookId===webhookId?[secret,...current.secrets.filter(s=>s!==secret)].slice(0,MAX_SECRETS):[secret];
+  let current:(SharedWebhook&{entries?:SecretEntry[]})|null=null;try{current=await platformRecord(db)}catch{current=null}
+  // L3: the replaced current secret is retired now; earlier retired secrets keep their own times.
+  const now=new Date().toISOString(),entries=current?.entries||[],currentSecret=entries.length?entrySecret(entries[0]):undefined;
+  const secrets:SecretEntry[]=current&&current.webhookId===webhookId
+    ?(currentSecret===secret?entries:[{secret},...(currentSecret?[{secret:currentSecret,retiredAt:now}]:[]),...retainedEntries(entries.slice(1)).filter(e=>e.secret!==secret)].slice(0,MAX_SECRETS))
+    :[{secret}];
   const encryptedSecrets=encryptCredentials(RECORD_SCOPE,RECORD_KEY,{secrets:JSON.stringify(secrets)});
   await db.platformWebhookSecret.upsert({where:{id:MANAGED_WEBHOOK_RECORD},create:{id:MANAGED_WEBHOOK_RECORD,webhookId,encryptedSecrets},update:{webhookId,encryptedSecrets}});
 }

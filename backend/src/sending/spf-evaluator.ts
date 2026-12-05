@@ -15,12 +15,15 @@ const hostname=(v:string)=>v.length<=253&&/^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_
 // Macros (%{...}) are legal but cannot be expanded without a message; they are accepted as
 // syntax and their targets are not followed (reported, never treated as a pass).
 const target=(v:string)=>v.includes('%')?/^[\x21-\x7e]+$/.test(v):hostname(v);
+/** L10: RFC 7208 dual-cidr-length for a/mx: optional "/n" (IPv4, 0-32) then optional "//n" (IPv6,
+ *  0-128), so "/24", "//64" and "/24//64" are valid and "/24/64" is not. */
+export function validDualCidr(suffix:string|undefined){if(!suffix)return true;const m=/^(?:\/(\d{1,2}))?(?:\/\/(\d{1,3}))?$/.exec(suffix);return !!m&&(m[1]===undefined||Number(m[1])<=32)&&(m[2]===undefined||Number(m[2])<=128);}
 function validTerm(term:string){const t=term.replace(qualifier,'');
   if(/^all$/i.test(t))return true;
   if(/^ip4:/i.test(t)){const [a,p,...rest]=t.slice(4).split('/');return !rest.length&&isIP(a)===4&&(p===undefined||/^\d{1,2}$/.test(p)&&Number(p)<=32);}
   if(/^ip6:/i.test(t)){const [a,p,...rest]=t.slice(4).split('/');return !rest.length&&isIP(a)===6&&(p===undefined||/^\d{1,3}$/.test(p)&&Number(p)<=128);}
   if(/^(?:include|exists):/i.test(t))return target(t.slice(t.indexOf(':')+1));
-  const m=/^(a|mx|ptr)(?::([^/]+))?((?:\/\d{1,3}){0,2})$/i.exec(t);if(m)return (m[2]===undefined||target(m[2]))&&(!m[3]||m[1].toLowerCase()!=='ptr');
+  const m=/^(a|mx|ptr)(?::([^/]+))?(\/.*)?$/i.exec(t);if(m)return (m[2]===undefined||target(m[2]))&&(m[1].toLowerCase()==='ptr'?!m[3]:validDualCidr(m[3]));
   if(/^(?:redirect|exp)=/i.test(term))return target(term.slice(term.indexOf('=')+1));
   return /^[a-z][a-z0-9_.-]*=/i.test(term); // unknown modifiers are ignored (RFC 7208 6)
 }

@@ -161,6 +161,18 @@ test('existing SMTP (non-managed) domains: assessed with their own connection ru
   assert.equal(run({...base,domain:{...base.domain,dkimStatus:'MISSING'}}).domainAuthenticated,false);
   assert.equal(run({...base,relays:[]}).domainAuthenticated,false);
   const checks=recordChecks(base.domain,null,setupRecords(base.domain,null),NOW);assert.deepEqual(checks.spf,{group:'ok',code:'SPF_FOUND'});assert.deepEqual(checks.dkim,{group:'ok',code:'DKIM_FOUND'});
+  // M4: SMTP is not approval-gated, so an unapproved workspace does not get the approval blocker.
+  assert.ok(!codes(run({...base,settings:{...base.settings,platformApproved:false}})).includes('PLATFORM_APPROVAL_REQUIRED'));
+});
+
+test('M4: a customer-owned (BYOK) Resend connection shows the same platform-approval blocker that dispatch enforces',()=>{
+  const byok={id:'byok-a',workspaceId:'workspace-a',mode:'RESEND',enabled:true,status:'CONNECTED',version:1,testedVersion:1,lastSuccessAt:ago(1000),allowedDomains:['news.company.com'],providerReference:'customer-resend-domain'};
+  const base=ready({binding:null,relays:[byok],sender:{relayId:'byok-a',confirmedRelayVersion:1},settings:{platformApproved:false}});
+  const r=run(base);assert.ok(codes(r).includes('PLATFORM_APPROVAL_REQUIRED'),JSON.stringify(codes(r)));assert.equal(r.readyToSend,false);
+  assert.match(r.blockers.find(b=>b.code==='PLATFORM_APPROVAL_REQUIRED').message,/approve this workspace before it can send campaigns through Resend/);
+  const approved=run({...base,settings:{...base.settings,platformApproved:true}});assert.ok(!codes(approved).includes('PLATFORM_APPROVAL_REQUIRED'));
+  // Settings that belong to another workspace never count as approval.
+  assert.ok(codes(run({...base,settings:{...base.settings,platformApproved:true,workspaceId:'workspace-b'}})).includes('PLATFORM_APPROVAL_REQUIRED'));
 });
 
 test('incomplete configurations: new reservation, ownership only, provider pending',()=>{

@@ -25,7 +25,9 @@ export async function releaseLapsedReservation(db:any,domain:string,claimant:str
     const [senders,binding,reputation,postmaster]=await Promise.all([
       tx.senderAddress.count({where:{sendingDomainId:d.id}}),tx.managedSendingDomain.count({where:{OR:[{domain},{sendingDomainId:d.id}]}}),
       tx.reputationSnapshot.count({where:{domainId:d.id}}),tx.postmasterConnection.count({where:{domainId:d.id}})]);
-    if(senders||binding||reputation||postmaster)fail('This domain is reserved by another workspace and its setup has started. Contact support if you own it.',409);
+    // L8: the same neutral message as an unexpired reservation, so a workspace cannot learn another
+    // workspace's setup progress. The specific cause is recorded for support below.
+    if(senders||binding||reputation||postmaster){await db.auditEvent.create({data:{workspaceId:d.workspaceId,action:'sending.domain-reservation-claim-refused',metadata:{domainId:d.id,cause:'SETUP_STARTED',senders,binding,reputation,postmaster}}}).catch(()=>undefined);fail(UNAVAILABLE_MESSAGE,409);}
     // Unverified-only artefacts never block: drop the domain from relay allow-lists (the relay's
     // version is unchanged, so its other domains and in-flight submissions are unaffected) and
     // delete DNS health snapshots, which reference the domain row without cascading.

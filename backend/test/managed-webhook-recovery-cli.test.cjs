@@ -4,8 +4,10 @@ const source=fs.readFileSync(path.join(__dirname,'../scripts/recover-managed-web
 const scope=require('../dist/sending/managed-webhook-recovery-scope');
 const WS='d8086ac7-c711-42c2-8688-ec34ac2e0c56',DOMAIN='marketing.rootsmultimedia.com',PROVIDER='1138d725-66ed-4d8e-94b4-ae38a625e4b7',SD='0f5e0c1e-2b8a-4c55-9d43-5b7f0e9c0a11',OTHER='7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const DB_URL='postgresql://synthetic:unused-secret@synthetic.railway.internal/railway';
+const SCOPE_PATH='/approved/roots-recovery-scope.json';
+const approved=(over={})=>({workspaceId:WS,workspaceName:'roots',domain:DOMAIN,providerDomainId:PROVIDER,approvedBy:'platform-owner',ticket:'OPS-7C-1',approvedAt:new Date(Date.now()-3600000).toISOString(),...over});
 const healthy=()=>({workspace:{id:WS,name:'roots',slug:'ws-3f9a1c7e5b2d4a6c8e'},sendingDomain:{id:SD,workspaceId:WS},binding:{workspaceId:WS,sendingDomainId:SD,providerDomainId:PROVIDER}});
-async function run({status='CONNECTED',check=false,argv,state=healthy(),env={}}={}){
+async function run({status='CONNECTED',check=false,argv,state=healthy(),env={},scopeFile=JSON.stringify(approved()),scopeArgs=['--scope-file',SCOPE_PATH]}={}){
  const logs=[],calls={tests:0,apply:0,previews:0,reads:[]},order=[],endpoint='https://email-campaign-os.vercel.app/api/webhooks/email-provider/resend-managed';
  let readOnly=false;
  const read=(model,value)=>async arg=>{assert.ok(readOnly,'Scope read before SET TRANSACTION READ ONLY');calls.reads.push({model,where:arg.where});return value};
@@ -15,8 +17,8 @@ async function run({status='CONNECTED',check=false,argv,state=healthy(),env={}}=
  class PrismaClient{$transaction(fn){readOnly=false;return fn(tx)}async $disconnect(){}}
  class ManagedWebhookRecovery{async preview(id,domain){calls.previews++;order.push('preview');assert.equal(id,WS);assert.equal(domain,DOMAIN);return {x:{r:{id:'synthetic-relay'}},report:{alreadyApplied:true,changed:false,ready:true}}}async recover(){calls.apply++;throw Error('Unexpected apply')}}
  class SendingSetupService{async testRelay(){calls.tests++;return {status}}}
- const process={argv:['node','script',...(argv||['--workspace-id',WS,'--domain',DOMAIN]),...(check?['--test-connection']:[])],env:{DATABASE_URL:DB_URL,RAILWAY_GIT_COMMIT_SHA:'synthetic-reviewed-release',CAMPAIGN_SENDING_SUSPENDED:'true',...env}};
- const modules={'reflect-metadata':{},'@prisma/client':{PrismaClient},'../dist/sending/managed-provider':{ManagedProvider:class{}},'../dist/sending/managed-webhook-recovery':{ManagedWebhookRecovery,managedWebhookEndpoint:()=>endpoint},'../dist/sending/domain-dns':{inspectDomain:()=>{throw Error('Unexpected DNS')}},'../dist/sending/sending-setup.service':{SendingSetupService},'../dist/sending/managed-webhook-recovery-scope':scope};
+ const process={argv:['node','script',...(argv||['--workspace-id',WS,'--domain',DOMAIN]),...scopeArgs,...(check?['--test-connection']:[])],env:{DATABASE_URL:DB_URL,RAILWAY_GIT_COMMIT_SHA:'synthetic-reviewed-release',CAMPAIGN_SENDING_SUSPENDED:'true',...env}};
+ const modules={'reflect-metadata':{},'@prisma/client':{PrismaClient},'../dist/sending/managed-provider':{ManagedProvider:class{}},'../dist/sending/managed-webhook-recovery':{ManagedWebhookRecovery,managedWebhookEndpoint:()=>endpoint},'../dist/sending/domain-dns':{inspectDomain:()=>{throw Error('Unexpected DNS')}},'../dist/sending/sending-setup.service':{SendingSetupService},'../dist/sending/managed-webhook-recovery-scope':scope,'node:fs':{readFileSync:(file,enc)=>{assert.equal(enc,'utf8');if(file!==SCOPE_PATH||scopeFile===null)throw Object.assign(Error('ENOENT'),{code:'ENOENT'});return scopeFile}}};
  const raw=[];
  await vm.runInNewContext(source,{process,URL,require:name=>{assert.ok(Object.hasOwn(modules,name),'Unexpected module');return modules[name]},console:{log:s=>{raw.push(s);logs.push(JSON.parse(s))}},setTimeout:()=>{throw Error('Unexpected provider request')}});
  for(const s of raw)assert.ok(!s.includes('unused-secret')&&!s.includes('postgresql://'),'Output must never contain database credentials');
@@ -47,4 +49,14 @@ test('cross-tenant domain or binding is refused',async()=>{
 test('existing production target and sending-suspension guards are unchanged',async()=>{
  for(const env of [{CAMPAIGN_SENDING_SUSPENDED:'false'},{CAMPAIGN_SENDING_SUSPENDED:undefined},{RAILWAY_GIT_COMMIT_SHA:undefined},{DATABASE_URL:'postgresql://u:p@db.example.com/railway'},{DATABASE_URL:'postgresql://u:p@x.railway.internal/other'}]){const r=await run({env});refused(r,'ACTIVE_BACKEND_TARGET_OR_HOLD_UNCONFIRMED');assert.equal(r.calls.reads.length,0)}
 });
-test('scope constants are the reviewed production values and frozen',()=>{assert.deepEqual({...scope.REVIEWED_RECOVERY_SCOPE},{workspaceId:WS,workspaceName:'roots',domain:DOMAIN,providerDomainId:PROVIDER});assert.ok(Object.isFrozen(scope.REVIEWED_RECOVERY_SCOPE))});
+test('no customer identifier is compiled into the scope module',()=>{assert.equal(scope.REVIEWED_RECOVERY_SCOPE,undefined);const compiled=fs.readFileSync(path.join(__dirname,'../dist/sending/managed-webhook-recovery-scope.js'),'utf8');for(const v of [WS,DOMAIN,PROVIDER,'rootsmultimedia'])assert.ok(!compiled.includes(v),'Compiled scope must not contain '+v)});
+test('missing --scope-file is refused before any database read',async()=>{const r=await run({scopeArgs:[]});refused(r,'RECOVERY_SCOPE_FILE_REQUIRED');assert.equal(r.calls.reads.length,0)});
+test('unreadable or non-JSON scope file is refused',async()=>{for(const scopeFile of [null,'not json','']){const r=await run({scopeFile});refused(r,'RECOVERY_SCOPE_FILE_INVALID');assert.equal(r.calls.reads.length,0)}});
+test('malformed scope file contents are refused',async()=>{
+ const bad=[[],null,'x',approved({workspaceId:WS.toUpperCase()}),approved({workspaceId:'roots'}),approved({providerDomainId:'p'}),approved({domain:'Marketing.RootsMultimedia.com'}),approved({domain:''}),approved({workspaceName:''}),approved({approvedBy:''}),approved({ticket:'a b'}),{...approved(),extra:true},(({ticket,...rest})=>rest)(approved())];
+ for(const b of bad){const r=await run({scopeFile:JSON.stringify(b)});refused(r,'RECOVERY_SCOPE_FILE_INVALID');assert.equal(r.calls.reads.length,0)}
+});
+test('expired, future or undated approvals are refused',async()=>{for(const approvedAt of [new Date(Date.now()-8*86400000).toISOString(),new Date(Date.now()+3600000).toISOString(),'yesterday']){const r=await run({scopeFile:JSON.stringify(approved({approvedAt}))});refused(r,'RECOVERY_SCOPE_APPROVAL_EXPIRED');assert.equal(r.calls.reads.length,0)}});
+test('arguments must match the approval file exactly',async()=>{const r=await run({scopeFile:JSON.stringify(approved({workspaceId:OTHER}))});refused(r,'REVIEWED_RECOVERY_SCOPE_REQUIRED');assert.equal(r.calls.reads.length,0)});
+test('database identity is checked against the approval file, not a compiled value',async()=>{const s=healthy();s.workspace={...s.workspace,id:OTHER};s.sendingDomain.workspaceId=OTHER;s.binding.workspaceId=OTHER;const r=await run({argv:['--workspace-id',OTHER,'--domain',DOMAIN],state:s,scopeFile:JSON.stringify(approved({workspaceId:OTHER}))});assert.equal(r.exit,1,'Preview mock only accepts WS, so a different approved scope reaches preview with that ID');assert.equal(r.calls.previews,1);assert.deepEqual(r.calls.reads[0],{model:'workspace',where:{id:OTHER}})});
+test('parseRecoveryScope returns a frozen copy',()=>{const v=scope.parseRecoveryScope(approved());assert.ok(Object.isFrozen(v));assert.equal(v.workspaceId,WS)});

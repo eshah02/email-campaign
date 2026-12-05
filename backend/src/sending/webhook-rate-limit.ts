@@ -8,29 +8,55 @@ const intNumber=(v:string|undefined,fallback:number,min:number,max:number)=>{con
 // they started (a renewed window is re-inserted), and every window lasts exactly one minute, so
 // expired entries are always at the front and are swept oldest-first at amortized O(1) cost.
 // The map never holds more than MAX_CLIENTS entries: when full, the oldest live entry is evicted,
-// which only resets that client's count (the global limit still bounds total traffic). Requests
-// that are over the global limit are rejected before any client entry is created.
+// which only resets that client's count (the provider limit still bounds total traffic). Requests
+// that are over the provider limit are rejected before any client entry is created.
+//
+// M3: limits are scoped per provider route, so a flood on one provider's endpoint never uses up
+// another provider's capacity. The per-provider limit counts only requests that have not proven a
+// valid signature: a request that is later authenticated is refunded (verified()), so genuine
+// events never consume the budget that junk traffic exhausts. Client keys come from Express req.ip,
+// which honours forwarded headers only for the configured number of trusted proxy hops
+// (AUTH_TRUST_PROXY_HOPS); spoofed X-Forwarded-For entries beyond those hops are ignored, and even
+// a client that spreads requests over many apparent addresses stays inside its provider's limit.
 export const MAX_CLIENTS=10000;
 const WINDOW_MS=60000;
+/** The provider routes that exist (SendingController.receiveWebhook), each with its own budget.
+ *  Any other path segment is refused by the route anyway; all of them share one 'other' budget so
+ *  junk sent to made-up names can never consume a real provider's capacity. */
+export const WEBHOOK_PROVIDERS=['resend-managed','resend','sendgrid','signed'] as const;
+export const providerKey=(provider:unknown)=>(WEBHOOK_PROVIDERS as readonly string[]).includes(String(provider))?String(provider):'other';
+export type WebhookTicket={provider:string;resetAt:number};
 export class WebhookRateLimiter{
   private readonly windows=new Map<string,{count:number;resetAt:number}>();
-  private global={count:0,resetAt:0};
+  private readonly providers=new Map<string,{count:number;resetAt:number}>();
   constructor(private readonly env:NodeJS.ProcessEnv=process.env,private readonly now=()=>Date.now()){}
   get perClient(){return intNumber(this.env.WEBHOOK_RATE_LIMIT_PER_MINUTE,1200,10,100000)}
+  /** Per-provider budget for requests that have not (yet) been authenticated. */
   get total(){return intNumber(this.env.WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE,6000,10,1000000)}
   /** Number of tracked client windows (bounded by MAX_CLIENTS). */
   get size(){return this.windows.size}
+  /** Unauthenticated requests counted against a provider in its current window (for tests and diagnostics). */
+  pending(provider:string){const p=this.providers.get(providerKey(provider));return p&&p.resetAt>this.now()?p.count:0}
   private limited(resetAt:number,now:number){return new HttpException({message:'Too many webhook requests',retryAfterSeconds:Math.max(1,Math.ceil((resetAt-now)/1000))},429);}
-  /** Throws 429 when the client or the whole endpoint is over its limit for this minute. */
-  take(client:string){const now=this.now(),key=String(client||'unknown').slice(0,100);
-    if(this.global.resetAt<=now)this.global={count:0,resetAt:now+WINDOW_MS};
+  private providerWindow(provider:string,now:number){let p=this.providers.get(provider);if(!p||p.resetAt<=now){p={count:0,resetAt:now+WINDOW_MS};this.providers.set(provider,p);}return p;}
+  /** Throws 429 when the client or the provider route is over its limit for this minute. Returns a
+   *  ticket to pass to verified() once the request has proven a valid signature. */
+  take(provider:string,client:string):WebhookTicket{const now=this.now(),name=providerKey(provider),key=name+'|'+String(client||'unknown').slice(0,100);
+    const budget=this.providerWindow(name,now);
     let w=this.windows.get(key);if(w&&w.resetAt<=now){this.windows.delete(key);w=undefined;}
     if(!w){
-      if(this.global.count>=this.total)throw this.limited(this.global.resetAt,now);
+      if(budget.count>=this.total)throw this.limited(budget.resetAt,now);
       for(const [k,v] of this.windows){if(v.resetAt>now&&this.windows.size<MAX_CLIENTS)break;this.windows.delete(k);}
       w={count:0,resetAt:now+WINDOW_MS};this.windows.set(key,w);
     }
     if(w.count>=this.perClient)throw this.limited(w.resetAt,now);
-    if(this.global.count>=this.total)throw this.limited(this.global.resetAt,now);
-    w.count++;this.global.count++;}
+    if(budget.count>=this.total)throw this.limited(budget.resetAt,now);
+    w.count++;budget.count++;return {provider:name,resetAt:budget.resetAt};}
+  /** Refunds the provider budget for a request that proved a valid signature in the same window. */
+  verified(ticket:WebhookTicket|null|undefined){if(!ticket)return;const p=this.providers.get(ticket.provider);if(p&&p.resetAt===ticket.resetAt&&p.count>0)p.count--;}
+  /** M3: admits a request whose signature was already verified without a database read (the
+   *  managed Resend route). It never counts against the unauthenticated budget, so junk traffic
+   *  cannot crowd out genuine provider events; a separate, high ceiling bounds replayed traffic. */
+  takeVerified(provider:string){const now=this.now(),name='verified|'+providerKey(provider),cap=intNumber(this.env.WEBHOOK_RATE_LIMIT_VERIFIED_PER_MINUTE,60000,100,10000000);
+    const p=this.providerWindow(name,now);if(p.count>=cap)throw this.limited(p.resetAt,now);p.count++;}
 }

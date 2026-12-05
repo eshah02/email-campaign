@@ -3,7 +3,7 @@ import { createPublicKey } from 'node:crypto';
 import { isIP } from 'node:net';
 import { equal, hash } from './security';
 import { getDomain } from 'tldts';
-import { aligned, evaluateSpf, type SpfEvaluation } from './spf-evaluator';
+import { aligned, evaluateSpf, validDualCidr, type SpfEvaluation } from './spf-evaluator';
 export async function dnsTxt(name:string):Promise<string[]>{
   const resolver=new Resolver({timeout:1800,tries:1});let timer:ReturnType<typeof setTimeout>|undefined;
   try{return(await Promise.race([resolver.resolveTxt(name),new Promise<string[][]>((_,reject)=>{timer=setTimeout(()=>{resolver.cancel();reject(new Error('DNS_TIMEOUT'));},2200);})])).map(v=>v.join(''));}
@@ -11,16 +11,16 @@ export async function dnsTxt(name:string):Promise<string[]>{
   finally{if(timer)clearTimeout(timer);}
 }
 function tags(record:string){const result:Record<string,string>={};for(const part of record.split(';').map(p=>p.trim()).filter(Boolean)){const at=part.indexOf('=');if(at<1)throw Error();const key=part.slice(0,at).toLowerCase(),value=part.slice(at+1).trim();if(key in result)throw Error();result[key]=value;}return result;}
-function validSpfTerm(term:string){const s=term.replace(/^[+?~-]/,'');if(/^ip[46]:/i.test(s)){const family=s.slice(0,3).toLowerCase()==='ip4'?4:6;const [address,prefix,...rest]=s.slice(4).split('/');return !rest.length&&isIP(address)===family&&(prefix===undefined||/^\d{1,3}$/.test(prefix)&&Number(prefix)<=(family===4?32:128));}if(/^(?:a|mx)(?:\/|$)/i.test(s)){const [name,prefix]=s.split('/');return prefix===undefined||/^\d{1,2}$/.test(prefix)&&Number(prefix)<=32;}return true;}
+function validSpfTerm(term:string){const s=term.replace(/^[+?~-]/,'');if(/^ip[46]:/i.test(s)){const family=s.slice(0,3).toLowerCase()==='ip4'?4:6;const [address,prefix,...rest]=s.slice(4).split('/');return !rest.length&&isIP(address)===family&&(prefix===undefined||/^\d{1,3}$/.test(prefix)&&Number(prefix)<=(family===4?32:128));}const am=/^(a|mx)(?::([^/]*))?(\/.*)?$/i.exec(s);if(am)return validDualCidr(am[3]);return true;}
 // Phase 7C (K-D4): stricter DMARC tag validation (RFC 7489 6.3). Report URIs must be mailto:
 // addresses; numeric and enumerated tags must be well formed.
 const dmarcUri=/^mailto:[^\s,!@]+@[^\s,!@]+\.[^\s,!@]+(?:![0-9]+[kmgt]?)?$/i;
 function validDmarcExtras(t:Record<string,string>){
   for(const k of ['rua','ruf'])if(t[k]!==undefined&&!t[k].split(',').map(v=>v.trim()).every(v=>dmarcUri.test(v)))return false;
   if(t.ri!==undefined&&!/^\d{1,10}$/.test(t.ri))return false;
-  if(t.fo!==undefined&&!t.fo.split(':').every(v=>['0','1','d','s'].includes(v.trim())))return false;
+  if(t.fo!==undefined&&!t.fo.split(':').every(v=>['0','1','d','s'].includes(v.trim().toLowerCase())))return false;
   if(t.rf!==undefined&&t.rf.toLowerCase()!=='afrf')return false;
-  if(t.sp!==undefined&&!['none','quarantine','reject'].includes(t.sp))return false;
+  if(t.sp!==undefined&&!['none','quarantine','reject'].includes(t.sp.toLowerCase()))return false;
   return true;
 }
 /** What the published records allow, never what a message achieved. DKIM: the key published at
@@ -38,9 +38,9 @@ export function authenticationReport(ownership:string[],challengeHash:string,spf
   // no challenge at all is still pending (not added yet, or not propagated).
   const ownershipState:'VERIFIED'|'MISMATCH'|'MISSING'=owned?'VERIFIED':ownership.some(r=>/^campaignos-domain-verification=/.test(r.trim()))?'MISMATCH':'MISSING';
   const spfRecords=spf.filter(r=>/^v=spf1(?:\s|$)/i.test(r));let spfStatus='MISSING',spfNote='No SPF record found';
-  if(spfRecords.length){const mechanisms=spfRecords[0].split(/\s+/).slice(1),lookups=mechanisms.filter(m=>/^[+?~-]?(include:|a(?::|\/|$)|mx(?::|\/|$)|ptr(?::|$)|exists:)|^redirect=/i.test(m)).length;const syntax=mechanisms.length&&mechanisms.every(m=>validSpfTerm(m)&&/^(?:[+?~-]?(?:all|(?:include|ip4|ip6|exists):[^\s]+|(?:a|mx|ptr)(?::[^\s]+|\/\d{1,3})?)|(?:redirect|exp)=[^\s]+)$/i.test(m));spfStatus=spfRecords.length!==1||!syntax||lookups>10?'INVALID':'PUBLISHED_NOT_EVALUATED';spfNote=spfStatus==='INVALID'?(spfRecords.length!==1?'This domain has more than one SPF record. Merge them into one record.':lookups>10?'The SPF record needs more than 10 DNS lookups.':'The SPF record contains a malformed mechanism.'):'Syntax inspected only. Nested lookups, relay IP authorization, and alignment require provider validation.';}
+  if(spfRecords.length){const mechanisms=spfRecords[0].split(/\s+/).slice(1),lookups=mechanisms.filter(m=>/^[+?~-]?(include:|a(?::|\/|$)|mx(?::|\/|$)|ptr(?::|$)|exists:)|^redirect=/i.test(m)).length;const syntax=mechanisms.length&&mechanisms.every(m=>validSpfTerm(m)&&/^(?:[+?~-]?(?:all|(?:include|ip4|ip6|exists):[^\s]+|(?:a|mx)(?::[^\s/]+)?(?:\/[^\s]*)?|ptr(?::[^\s/]+)?)|(?:redirect|exp)=[^\s]+)$/i.test(m)); /* L10: a/mx CIDR suffixes (incl. "//64") are checked by validSpfTerm */spfStatus=spfRecords.length!==1||!syntax||lookups>10?'INVALID':'PUBLISHED_NOT_EVALUATED';spfNote=spfStatus==='INVALID'?(spfRecords.length!==1?'This domain has more than one SPF record. Merge them into one record.':lookups>10?'The SPF record needs more than 10 DNS lookups.':'The SPF record contains a malformed mechanism.'):'Syntax inspected only. Nested lookups, relay IP authorization, and alignment require provider validation.';}
   let dkimStatus='MISSING',dkimNote='No DKIM key found';const keys=dkim.filter(r=>/(?:^|;)\s*p=/i.test(r));if(keys.length){try{if(keys.length!==1)throw Error();const t=tags(keys[0]);if(t.v&&t.v!=='DKIM1'||!t.p||!/^[-+/=a-z0-9\s]+$/i.test(t.p))throw Error();const kind=t.k||'rsa';if(!['rsa','ed25519'].includes(kind))throw Error();const data=Buffer.from(t.p.replace(/\s/g,''),'base64');if(kind==='rsa'){const key=createPublicKey({key:data,type:'spki',format:'der'});if(key.asymmetricKeyType!=='rsa'||(key.asymmetricKeyDetails?.modulusLength||0)<1024)throw Error();}else if(data.length!==32)throw Error();dkimStatus='KEY_PUBLISHED';dkimNote='A usable public key is published; actual signing and From/header coverage are not proven by DNS.';}catch{dkimStatus='INVALID';dkimNote='DKIM key is malformed, revoked, weak, or ambiguous';}}
-  let dmarcStatus='MISSING',dmarcNote='No DMARC policy found';const policies=dmarc.filter(r=>/^v=DMARC1(?:;|$)/i.test(r));if(policies.length){try{if(policies.length!==1)throw Error();const t=tags(policies[0]);if(t.v!=='DMARC1'||!['none','quarantine','reject'].includes(t.p)||t.pct!==undefined&&(!/^\d{1,3}$/.test(t.pct)||Number(t.pct)>100)||t.adkim&&!['r','s'].includes(t.adkim)||t.aspf&&!['r','s'].includes(t.aspf)||!validDmarcExtras(t))throw Error();dmarcStatus='POLICY_PUBLISHED';dmarcNote=`Policy ${t.p}; delivery authentication and alignment still depend on the actual message.`;}catch{dmarcStatus='INVALID';dmarcNote='DMARC policy is malformed or ambiguous';}}
+  let dmarcStatus='MISSING',dmarcNote='No DMARC policy found';const policies=dmarc.filter(r=>/^v=DMARC1(?:;|$)/i.test(r));if(policies.length){try{if(policies.length!==1)throw Error();const t=tags(policies[0]);/* L10: enumerated tag values are case-insensitive (RFC 7489 ABNF); v=DMARC1 must match exactly. */for(const k of ['p','adkim','aspf'])if(t[k]!==undefined)t[k]=t[k].toLowerCase();if(t.v!=='DMARC1'||!['none','quarantine','reject'].includes(t.p)||t.pct!==undefined&&(!/^\d{1,3}$/.test(t.pct)||Number(t.pct)>100)||t.adkim&&!['r','s'].includes(t.adkim)||t.aspf&&!['r','s'].includes(t.aspf)||!validDmarcExtras(t))throw Error();dmarcStatus='POLICY_PUBLISHED';dmarcNote=`Policy ${t.p}; delivery authentication and alignment still depend on the actual message.`;}catch{dmarcStatus='INVALID';dmarcNote='DMARC policy is malformed or ambiguous';}}
   return {owned,ownershipState,spfStatus,dkimStatus,dmarcStatus,spfNote,dkimNote,dmarcNote};
 }
 export async function inspectDomain(domain:string,challengeHash:string,selector:string,lookup=dnsTxt){
@@ -65,7 +65,7 @@ export async function inspectDomain(domain:string,challengeHash:string,selector:
   }
   let dmarcPolicy:any=null;
   if(report.dmarcStatus==='POLICY_PUBLISHED'){
-    const t=tags(policy.rows.find(r=>/^v=DMARC1(?:;|$)/i.test(r))!);
+    const t=tags(policy.rows.find(r=>/^v=DMARC1(?:;|$)/i.test(r))!);for(const k of ['p','sp','adkim','aspf'])if(t[k]!==undefined)t[k]=t[k].toLowerCase(); // L10
     if(t.sp&&!['none','quarantine','reject'].includes(t.sp)){report.dmarcStatus='INVALID';report.dmarcNote='DMARC subdomain policy is invalid';}
     else dmarcPolicy={discoveryMethod:'RFC7489_PSL',domain:policyDomain,inherited:policyDomain!==domain,policy:policyDomain!==domain?t.sp||t.p:t.p,pct:t.pct!==undefined?Number(t.pct):100,reporting:!!t.rua,spfAlignment:t.aspf||'r',dkimAlignment:t.adkim||'r',messageAlignment:'NOT_EVALUATED'};
   }

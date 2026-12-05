@@ -125,15 +125,17 @@ The next proposed recovery action requires operator approval: one controlled loc
 3. Run only default read-only preflight **inside the active backend environment**, using its existing credentials (not a locally copied URL):
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --scope-file <approved-scope.json>
    ```
+
+   Phase 7C review: the recovery scope is no longer compiled into the application. `--scope-file` is an operator approval file (JSON, exactly these keys): `workspaceId` (UUID), `workspaceName`, `domain`, `providerDomainId` (UUID), `approvedBy`, `ticket` and `approvedAt` (ISO time, at most 7 days old, not in the future). The CLI refuses a missing, malformed or expired file, or arguments that do not match it exactly, before any database read. The file is part of the change record; keep it with the ticket and do not commit it.
 
    Review exact verified provider domain ID `1138d725-66ed-4d8e-94b4-ae38a625e4b7`, existing relay preservation, plan digest, endpoint and inventory result. Verify active environment/release separately. The CLI validates internal Railway host/database and read-only database identity, but does not independently prove deployment provenance.
 4. If no matching hook exists, obtain historical evidence proving the old create request was never submitted (sanitized provider/server evidence with a change-ticket reference). An empty list and generic error alone are insufficient. If the outcome remains ambiguous, stop and ask provider support to resolve it; do not manufacture evidence or clear the fence manually.
 5. Obtain **separate explicit approvals** for the exact plan's database reservation/checkpoint/audit changes and the one external webhook creation. No approval is implied by code review or deployment. Only after both approvals and a fresh matching plan:
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com --apply --approved-plan <reviewed-digest> --allow-one-webhook-create --no-prior-create-evidence <reviewed-evidence-ticket>
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --scope-file <approved-scope.json> --apply --approved-plan <reviewed-digest> --allow-one-webhook-create --no-prior-create-evidence <reviewed-evidence-ticket>
    ```
 
    If the preflight instead finds one valid existing hook, separately approve its adoption/checkpoint change; omit creation/evidence flags. Never create a second hook to replace an uncertain one. Never delete either provider domain, an API key, relay or webhook as part of this recovery.
@@ -141,7 +143,7 @@ The next proposed recovery action requires operator approval: one controlled loc
 7. Separately approve a no-send connection test (it writes a connection-test/audit record, so it is **not read-only**):
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com --test-connection
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --scope-file <approved-scope.json> --test-connection
    ```
 
    Require `CONNECTED`, correct enabled HTTPS endpoint and exact subscriptions: `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.delivery_delayed`, `email.failed`, `email.suppressed`. Signing secret stays encrypted/server-only; normal Svix checks remain mandatory. This test sends no messages and grants no sender confirmation, campaign approval, consent or quota exemption.

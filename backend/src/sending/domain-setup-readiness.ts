@@ -63,7 +63,7 @@ export function recordChecks(d:any,binding:any|null,records:any[],now=Date.now()
 
 const msg={
   DOMAIN_SUSPENDED:'This domain is suspended. A workspace administrator must review and re-enable it.',
-  PLATFORM_APPROVAL_REQUIRED:'EmailGenZ must approve this workspace before it can send through the shared sending service. Contact support to request approval.',
+  PLATFORM_APPROVAL_REQUIRED:'EmailGenZ must approve this workspace before it can send campaigns through Resend. Contact support to request approval.',
   NEEDS_SUPPORT:'Setup needs help from support before it can continue.',
   OWNERSHIP_NOT_VERIFIED:'Domain ownership has not been confirmed yet. Add the ownership record and check again.',
   OWNERSHIP_CHALLENGE_CHANGED:'The ownership record changed. Add the current ownership record and check again.',
@@ -125,8 +125,9 @@ export function setupReadiness(input:ReadinessInput){
   if(!settingsOwned||!s.configured||!s.smtpEnabled)blockers.push(b('WORKSPACE_NOT_AUTHORIZED','platform'));
   if(!settingsOwned||s.platformSuspended)blockers.push(b('SENDING_PAUSED_PLATFORM','platform'));
   if(!settingsOwned||s.suspended)blockers.push(b('SENDING_PAUSED_WORKSPACE','platform'));
-  // Phase 7C: managed (shared Resend account) sending needs platform approval.
-  if(managed&&(!settingsOwned||!s.platformApproved))blockers.push(b('PLATFORM_APPROVAL_REQUIRED','platform'));
+  // Phase 7C (M4): every Resend connection needs platform approval, EmailGenZ-managed (the default)
+  // or a customer's own Resend key, matching what dispatch enforces. SMTP needs no platform approval.
+  if((managed||relay?.mode==='RESEND')&&(!settingsOwned||!s.platformApproved))blockers.push(b('PLATFORM_APPROVAL_REQUIRED','platform'));
   const readyToSend=domainAuthenticated&&!blockers.length;
 
   const domainBlockers=blockers.filter(x=>x.group==='domain');

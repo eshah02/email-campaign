@@ -758,6 +758,8 @@ model WorkspaceSendingSetting {
   // Phase 7C: platform administrator approval to send through the shared provider account.
   platformApprovedAt DateTime?
   platformApprovedBy String?
+  // Phase 7C (M6): complaints count from this time; set when a platform administrator reactivates sending.
+  healthWindowStartedAt DateTime?
   updatedAt DateTime @updatedAt
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
 }
@@ -1007,6 +1009,17 @@ model PlatformWebhookSecret {
   webhookId String
   encryptedSecrets String
   updatedAt DateTime @updatedAt
+}
+
+// Phase 7C (L6): audit trail for platform-wide actions that belong to no workspace, such as the
+// global sending kill switch. Append-only by convention; the actor is the platform administrator.
+model PlatformAuditEvent {
+  id          String   @id @default(uuid())
+  actorUserId String?
+  action      String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  @@index([action, createdAt])
 }
 
 model Suppression {

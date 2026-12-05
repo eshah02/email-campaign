@@ -7,6 +7,7 @@ import { ApiErrors } from './api-errors';
 import { AuthService } from './auth/auth.service';
 import { existsSync } from 'node:fs';
 import { SafeStartupLogger, startupError } from './startup-logging';
+import { configureProxyTrust } from './http-proxy';
 
 async function bootstrap() {
   if (existsSync('.env')) process.loadEnvFile('.env');
@@ -24,9 +25,7 @@ async function bootstrap() {
     logger: new SafeStartupLogger(),
   });
   await app.get(AuthService).assertExtensionsReady();
-  const proxyHops = Number(process.env.AUTH_TRUST_PROXY_HOPS || 0);
-  if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 2) throw Object.assign(new Error('Invalid startup configuration'),{code:'CONFIG_PROXY_HOPS'});
-  app.getHttpAdapter().getInstance().set('trust proxy', proxyHops || false);
+  configureProxyTrust(app.getHttpAdapter().getInstance());
   app.getHttpAdapter().getInstance().disable('x-powered-by');
 
   app.use(bodyParsers());

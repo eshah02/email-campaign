@@ -20,7 +20,7 @@ function validate(env,proof){
  assert.ok(/^[a-f0-9]{64}$/.test(env.CAMPAIGNOS_QA_TOKEN||''));
  assert.equal(crypto.createHash('sha256').update(env.CAMPAIGNOS_QA_TOKEN).digest('hex'),proof.tokenDigest,'Runner attestation mismatch');
  const u=new URL(env.DATABASE_URL||'');assert.equal(u.protocol,'postgresql:');assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,String(proof.port));assert.equal(u.pathname,'/'+proof.database);assert.equal(decodeURIComponent(u.username),proof.role);assert.ok(u.password);
- assert.match(u.searchParams.get('schema')||'public',/^(?:public|webhook_recovery_\d{13}|onboarding_\d{13}|domain_setup_\d{13}|resend_\d{13}|scheduled_\d{13}|campaignos_dispatch_\d{13}|campaignos_auth75_\d{13}|sender_grants_\d{13}|member_admin_\d{13}|sending_controls_\d{13}|campaignos_test_\d{13}|authdns_\d{13}|failed_reconcile_\d{13})$/);
+ assert.match(u.searchParams.get('schema')||'public',/^(?:public|webhook_recovery_\d{13}|onboarding_\d{13}|domain_setup_\d{13}|resend_\d{13}|scheduled_\d{13}|campaignos_dispatch_\d{13}|campaignos_auth75_\d{13}|sender_grants_\d{13}|member_admin_\d{13}|sending_controls_\d{13}|campaignos_test_\d{13}|authdns_\d{13}|failed_reconcile_\d{13}|phase7c_review_\d{13})$/);
  return u;
 }
 function load(){
