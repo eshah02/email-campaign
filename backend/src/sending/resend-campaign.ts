@@ -4,6 +4,7 @@ import { resendAuthentication } from './domain-authentication';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SendMailOptions } from 'nodemailer';
 import type { RelayResult } from './relay-adapter';
+import { outboundHeaders, recipientContext } from './outbound-headers';
 import { decryptCredentials, encryptCredentials, fail, hash, mailbox, publicBase, equal } from './security';
 
 // Separate customer-owned campaign transport. Never reads AUTH_EMAIL_*.
@@ -42,7 +43,7 @@ export class ResendCampaignAdapter {
     const from=message.from as {name:string;address:string};
     if(!from||typeof from.address!=='string'||typeof message.to!=='string'||typeof message.subject!=='string'||typeof message.text!=='string'||message.attachments?.length)fail('Unsupported Resend campaign message');
     mailbox(from.address);mailbox(message.to);if(/[\r\n\0]/.test(from.name||'')||/[\r\n\0]/.test(message.subject))fail('Invalid campaign header');
-    return {from:JSON.stringify(from.name||'')+' <'+from.address+'>',to:[message.to],reply_to:typeof message.replyTo==='string'?mailbox(message.replyTo):from.address,subject:message.subject,text:message.text,...(typeof message.html==='string'?{html:message.html}:{}),headers:message.headers,tags:[{name:'campaignos_purpose',value:recipientId?'campaign':'sender_confirmation'},...(recipientId?[{name:'campaignos_recipient',value:recipientId}]:[])]};
+    return {from:JSON.stringify(from.name||'')+' <'+from.address+'>',to:[message.to],reply_to:typeof message.replyTo==='string'?mailbox(message.replyTo):from.address,subject:message.subject,text:message.text,...(typeof message.html==='string'?{html:message.html}:{}),...(outboundHeaders(message.headers)?{headers:outboundHeaders(message.headers)}:{}),tags:[{name:'campaignos_purpose',value:recipientId?'campaign':'sender_confirmation'},...(recipientId?[{name:'campaignos_recipient',value:recipientId}]:[])]};
   }
   private async submit(relay:any,body:string,idempotencyKey:string,gate:()=>Promise<void>):Promise<RelayResult>{
     if(!resendCampaignEnabled())return {state:'FAILED',errorCode:'RESEND_CAMPAIGNS_DISABLED',policy:true};
@@ -59,7 +60,7 @@ export class ResendCampaignAdapter {
   async deliver(relay:any,message:SendMailOptions,gate:()=>Promise<void>):Promise<RelayResult>{
     const from=message.from as {address?:string};
     if(!from?.address||!relay.allowedDomains.includes(from.address.split('@')[1]))return {state:'FAILED',errorCode:'RESEND_SENDER_DOMAIN_UNAUTHORIZED',policy:true};
-    const headers=message.headers as Record<string,string>,recipientId=headers?.['X-CampaignOS-Recipient-ID'];
+    const recipientId=recipientContext(message);
     if(!recipientId||!uuid.test(recipientId))return {state:'FAILED',errorCode:'RESEND_RECIPIENT_CONTEXT_REQUIRED'};
     const recipient=await this.db.campaignRecipient.findFirst({where:{id:recipientId,workspaceId:relay.workspaceId,job:{relayId:relay.id,mode:'RESEND'}}});
     if(!recipient||recipient.normalizedEmail!==String(message.to).toLowerCase())return {state:'FAILED',errorCode:'RESEND_TENANT_CONTEXT_INVALID'};
