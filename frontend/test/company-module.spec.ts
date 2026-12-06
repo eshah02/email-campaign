@@ -3,7 +3,7 @@ import {test,expect,type Page} from '@playwright/test';
 // Company Campaign Sending (Phase A) smoke tests against a production build with mocked APIs only.
 // Nothing leaves the browser; every write is recorded and answered by the fixture.
 type Company={id:string;name:string;role:'OWNER'|'ADMIN'|'EMPLOYEE';isAdmin:boolean;createdAt:string;access:any};
-type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:string;name:string;kind:'INDIVIDUAL'|'COMPANY'}[];writes:{method:string;path:string;body:any}[];errors:string[]};
+type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:string;name:string;kind:'INDIVIDUAL'|'COMPANY'}[];writes:{method:string;path:string;body:any}[];errors:string[];domainApi?:(m:string,p:string,body:any)=>Promise<any>};
 const NO_ACCESS={active:false,source:'NONE',features:[],maxEmployees:null,maxDomains:null,dailySendLimit:null,monthlySendLimit:null,expiresAt:null};
 const PREVIEW={active:true,source:'INTERNAL_PREVIEW',features:['company.access'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:null,expiresAt:'2027-01-06T00:00:00Z'};
 const CID='11111111-1111-4111-8111-111111111111';
@@ -24,6 +24,7 @@ async function fixture(page:Page,init:Partial<State>={}){
   if(detail){const c=s.companies.find(x=>x.id===detail[1]);if(!c)return route.fulfill({status:404,json:{message:'We could not find this company, or you are no longer a member of it.'}});
    return route.fulfill({json:{company:{id:c.id,name:c.name,createdAt:c.createdAt},profile:c.isAdmin?{...profile,version}:{legalName:profile.legalName,website:profile.website},me:{role:c.role,isAdmin:c.isAdmin,isOwner:c.role==='OWNER'},access:c.access,counts:c.isAdmin?{members:1,admins:1,domains:0}:undefined}});}
   if(/^\/api\/company\/[^/]+\/profile$/.test(p)&&m==='PATCH'){if(body.version!==version)return route.fulfill({status:409,json:{message:'Someone else changed this while you were editing. Reload the page and try again.',code:'VERSION_CONFLICT'}});version++;const c=s.companies[0];if(body.name)c.name=body.name;profile={...profile,...body};return route.fulfill({json:{}});}
+  if(s.domainApi){const handled=await s.domainApi(m,p,body);if(handled)return route.fulfill(handled);}
   if(p==='/api/platform/company-grants'&&m==='GET')return route.fulfill({json:{grants:[]}});
   if(p==='/api/platform/company-grants'&&m==='POST'){s.companies[0].access=PREVIEW;return route.fulfill({status:201,json:{grant:{id:'g1'}}});}
   if(p.endsWith('/summary'))return route.fulfill({json:{members:1,contacts:0,subscribed:0,unsubscribed:0,segments:0,recentImports:0,recentContacts:[],recentImportJobs:[]}});
@@ -103,4 +104,74 @@ test('platform staff can give early access from the module',async({page})=>{
  await expect(page.getByText('Early access given.')).toBeVisible();
  expect(s.writes).toEqual([{method:'POST',path:'/api/platform/company-grants',body:{companyId:CID,reason:'Named pilot customer',days:14}}]);
  expect(s.errors).toEqual([]);
+});
+
+const EXPLAIN={title:'Ownership record not found yet',detail:'We could not see the ownership record yet.',fix:'Make sure the ownership record was saved exactly as shown, wait a little, then check again.'};
+function domainDetail(status:'NOT_STARTED'|'CONNECTED',addresses=0){
+ const connected=status==='CONNECTED';
+ return {id:'d1',domain:'mail.acme.example',status,statusText:connected?{title:'Connected',detail:'This domain is ready.'}:{title:'Add the records',detail:'Add the records below at your domain provider, then select “Check now”.'},usable:connected,lastCheckedAt:connected?'2026-12-07T10:00:00Z':null,addresses,
+  steps:[{key:'ownership',state:connected?'done':'waiting',title:'Prove you own the domain',explanation:connected?null:EXPLAIN},{key:'email',state:connected?'done':'locked',title:'Add the email records',explanation:connected?null:{title:'Available after step 1',detail:'The email records appear after your ownership is confirmed.'}},{key:'policy',state:'done',title:'Check your email policy',explanation:null},{key:'connected',state:connected?'done':'waiting',title:'Connected',explanation:null}],
+  records:[{key:'ownership',type:'TXT',host:'_campaignos.mail.acme.example',relativeHost:'_campaignos.mail',value:'campaignos-domain-verification=abc123',priority:null,purposeText:'Proves your company owns this domain',state:connected?'done':'waiting',explanation:connected?null:EXPLAIN}],
+  problems:connected?[]:[{code:'OWNERSHIP_NOT_VERIFIED',title:'Ownership not confirmed yet',detail:'We have not confirmed that your company controls this domain.',fix:'Add the ownership record, then check again.'}],
+  companyItems:[{code:'WORKSPACE_NOT_AUTHORIZED',title:'Company sending not allowed yet',detail:'An admin must confirm that your company wants to send email through EmailGenZ.',fix:'Select “Allow company sending”.'},{code:'PLATFORM_APPROVAL_REQUIRED',title:'Waiting for EmailGenZ approval',detail:'Every company is reviewed by EmailGenZ before its first campaign is sent.',fix:'No action needed.'}],
+  provider:{name:'Cloudflare',url:'https://dash.cloudflare.com/'},spf:[],itInstructions:'Hello,\n\nWe are connecting mail.acme.example to EmailGenZ.\n\n1. Proves your company owns this domain\n   Type: TXT\n   Value: campaignos-domain-verification=abc123',technical:{stage:connected?'READY_TO_SEND':'NEEDS_ACTION'}};
+}
+
+test('Domain Connection: add a domain, follow the steps, copy records and instructions, check and see Connected',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:'http://127.0.0.1:3105'});
+ let added=false,checks=0,allowed=false;
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,features:['company.access','company.domains']}}],
+  domainApi:async(m,p,body)=>{
+   const base=`/api/company/${CID}`;
+   const items=()=>domainDetail('NOT_STARTED').companyItems.filter(i=>!(allowed&&i.code==='WORKSPACE_NOT_AUTHORIZED'));
+   if(p===base+'/domains'&&m==='GET')return {json:{domains:added?[{id:'d1',domain:'mail.acme.example',status:checks?'CONNECTED':'NOT_STARTED',statusText:{title:checks?'Connected':'Add the records',detail:''},usable:!!checks,lastCheckedAt:null,addresses:0}]:[],limits:{maxDomains:3,used:added?1:0},companyItems:items(),canAdd:true}};
+   if(p===base+'/domains'&&m==='POST'){added=true;return {status:201,json:{...domainDetail('NOT_STARTED'),companyItems:items()}};}
+   if(p===base+'/domains/d1'&&m==='GET')return {json:{...domainDetail(checks?'CONNECTED':'NOT_STARTED'),companyItems:items()}};
+   if(p===base+'/domains/d1/check'){checks++;return {json:{...domainDetail('CONNECTED'),companyItems:items()}};}
+   if(p===base+'/sending-permission'){allowed=body.confirm===true;return {json:{companyItems:items()}};}
+   return null;
+  }});
+ await page.goto('/#company');
+ await page.getByRole('button',{name:'Domains'}).click();
+ await expect(page.getByText('No domains yet. Add your company domain to get started.')).toBeVisible();
+ await expect(page.getByText('Company sending not allowed yet')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Allow company sending'})).toBeDisabled();
+ await page.getByLabel(/I confirm that my company wants to send/).check();await page.getByRole('button',{name:'Allow company sending'}).click();
+ await expect(page.getByText('Company sending not allowed yet')).toHaveCount(0);
+ await page.getByLabel('Domain name').fill('mail.acme.example');await page.getByRole('button',{name:'Add domain'}).click();
+ await expect(page.getByRole('heading',{name:/mail\.acme\.example/})).toBeVisible();
+ await expect(page.getByText('Prove you own the domain')).toBeVisible();await expect(page.getByText('Not yet')).toBeVisible();
+ await expect(page.getByText('Ownership not confirmed yet')).toBeVisible();
+ await expect(page.getByRole('link',{name:'Open Cloudflare'})).toHaveAttribute('href','https://dash.cloudflare.com/');
+ const card=page.getByRole('article',{name:'Proves your company owns this domain'});
+ await card.getByRole('button',{name:'Copy'}).nth(2).click();
+ await expect(card.getByRole('button',{name:'Copied'})).toBeVisible();
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('campaignos-domain-verification=abc123');
+ await page.getByRole('button',{name:'Copy instructions'}).click();
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toContain('We are connecting mail.acme.example to EmailGenZ.');
+ await page.getByText('Technical details').click();await expect(page.getByText('"stage": "NEEDS_ACTION"')).toBeVisible();
+ await page.getByRole('button',{name:'Check now'}).click();
+ await expect(page.locator('#company-domain-title').getByText('Connected')).toBeVisible();
+ await expect(page.getByText('Ownership not confirmed yet')).toHaveCount(0);
+ await page.getByRole('button',{name:'All domains'}).click();
+ await expect(page.getByRole('button',{name:'Open mail.acme.example'})).toBeVisible();
+ expect(s.writes.map(w=>w.method+' '+w.path)).toEqual([`POST /api/company/${CID}/sending-permission`,`POST /api/company/${CID}/domains`,`POST /api/company/${CID}/domains/d1/check`]);
+ expect(s.writes[0].body).toEqual({confirm:true});expect(s.writes[1].body).toEqual({domain:'mail.acme.example'});
+ expect(s.errors).toEqual([]);
+});
+
+test('Domain Connection: employees have no Domains tab; disconnect is blocked while addresses are in use',async({page})=>{
+ const emp=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ await page.goto('/#company');await expect(page.getByRole('button',{name:'Company settings'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Domains'})).toHaveCount(0);expect(emp.writes).toEqual([]);
+ const page2=await page.context().newPage();
+ const s=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'ADMIN',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:async(m,p)=>{
+  if(p===`/api/company/${CID}/domains`)return {json:{domains:[{id:'d1',domain:'mail.acme.example',status:'CONNECTED',statusText:{title:'Connected',detail:''},usable:true,lastCheckedAt:'2026-12-07T10:00:00Z',addresses:2}],limits:{maxDomains:3,used:1},companyItems:[],canAdd:true}};
+  if(p===`/api/company/${CID}/domains/d1`)return {json:{...domainDetail('CONNECTED',2),companyItems:[]}};
+  return null;}});
+ await page2.goto('/#company');await page2.getByRole('button',{name:'Domains'}).click();
+ await expect(page2.getByText('2 addresses')).toBeVisible();await page2.getByRole('button',{name:'Open mail.acme.example'}).click();
+ await expect(page2.getByRole('button',{name:'Disconnect domain'})).toBeDisabled();
+ await expect(page2.getByText('Turn off the company addresses on this domain before disconnecting it.')).toBeVisible();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });

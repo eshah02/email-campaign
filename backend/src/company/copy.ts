@@ -23,6 +23,13 @@ export const companyCopy = {
   grantDaysInvalid: 'Early access can last from 1 to 90 days.',
   grantLimitInvalid: 'Check the limits. Each one must be a whole number within the allowed range.',
   grantFeaturesInvalid: 'Choose which parts of Company Campaign Sending to include.',
+  domainNotFound: 'We could not find this domain in your company.',
+  domainLimitReached: 'Your company has reached its limit of connected domains. Disconnect one you no longer use, or contact us to raise the limit.',
+  domainInUse: 'People in your company still send from addresses on this domain. Turn off those addresses first, then disconnect the domain.',
+  domainAlreadyDisconnected: 'This domain is already disconnected.',
+  domainAlreadyConnected: 'This domain is already connected.',
+  domainServiceUnavailable: 'Domain connection is not available right now. Please try again later or contact EmailGenZ support.',
+  confirmSendingRequired: 'Tick the box to confirm that your company wants to send email through EmailGenZ.',
   invalidRequest: 'Something in this request was not valid. Check the form and try again.',
 } as const;
 

@@ -4,6 +4,7 @@ import { protectOrigin, session } from '../auth/request-security';
 import { SendingSetupService } from '../sending/sending-setup.service';
 import { isPlatformAdmin } from '../sending/sending-policy';
 import { CompanyService } from './company.service';
+import { CompanyDomainsService } from './domains.service';
 import { companyCopy } from './copy';
 import { bad } from './validate';
 
@@ -12,7 +13,9 @@ import { bad } from './validate';
 // workspaces by the AuthGuard.
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly setup: SendingSetupService) {}
+
+  private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
   private actor(req: Request, write: boolean) { if (write) protectOrigin(req); return session(req).sub; }
   private async staff(req: Request, write: boolean) {
@@ -36,6 +39,15 @@ export class CompanyController {
     const actor = this.actor(req, true);
     return this.company.updateProfile(await this.company.context(c, actor), b);
   }
+
+  // A2 Domain Connection (admins only; plan-gated actions).
+  @Get('company/:c/domains') async domainList(@Req() req: Request, @Param('c') c: string) { return this.domains.list(await this.ctx(req, c, false)); }
+  @Post('company/:c/domains') async domainAdd(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.domains.add(await this.ctx(req, c, true), b); }
+  @Post('company/:c/sending-permission') async allowSending(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.domains.allowSending(await this.ctx(req, c, true), b); }
+  @Get('company/:c/domains/:id') async domainDetail(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.detail(await this.ctx(req, c, false), id); }
+  @Post('company/:c/domains/:id/check') async domainCheck(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.check(await this.ctx(req, c, true), id); }
+  @Post('company/:c/domains/:id/disconnect') async domainDisconnect(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.disconnect(await this.ctx(req, c, true), id); }
+  @Post('company/:c/domains/:id/reconnect') async domainReconnect(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.reconnect(await this.ctx(req, c, true), id); }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }

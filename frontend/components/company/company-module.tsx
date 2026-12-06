@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon } from '../ui/primitives';
 import { companyApi, errorText, send } from './company-api';
 import { copy } from './copy';
+import { DomainsView } from './domains';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
 export type CompanySummary = { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; isAdmin: boolean; createdAt: string; access: CompanyAccess };
@@ -141,12 +142,12 @@ function AccessBadge({ access }: { access: CompanyAccess }) {
 function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; staff: boolean; onChanged: () => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
-  const [view, setView] = useState<'overview' | 'settings' | 'staff'>('overview');
+  const [view, setView] = useState<'overview' | 'domains' | 'settings' | 'staff'>('overview');
   const load = useCallback(async () => { setError(''); try { setDetail(await companyApi<Detail>(`/company/${summary.id}`)); } catch (e) { setError(errorText(e)); } }, [summary.id]);
   useEffect(() => { load(); }, [load]);
   if (error) return <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section>;
   if (!detail) return <div className="company-loading" role="status">{copy.loading}</div>;
-  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
+  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, ...(detail.me.isAdmin ? [{ id: 'domains' as const, label: copy.nav.domains }] : []), { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
   return <>
     <header className="company-header">
       <div><h2 id="company-title">{detail.company.name}</h2><p className="muted">{copy.roles[detail.me.role]} · <AccessBadge access={detail.access} />{detail.access.active && detail.access.expiresAt ? <> · {copy.access.until(formatDate(detail.access.expiresAt))}</> : null}</p></div>
@@ -154,6 +155,7 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     <nav className="company-tabs" aria-label={detail.company.name}>{views.map(v => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>)}</nav>
     {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
     {view === 'overview' && <Overview detail={detail} />}
+    {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}
     {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
     {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}
   </>;

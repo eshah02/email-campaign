@@ -7,10 +7,28 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
  const target=new URL(process.env.DATABASE_URL);assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?process.env.CAMPAIGNOS_QA_PORT:'5432');assert.notEqual(target.port,'5432');assert.match(target.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
  const schema='company_module_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();target.searchParams.set('schema',schema);process.env.DATABASE_URL=target.href;
  const migration=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migration.status,0,'Isolated migration chain failed');
- Object.assign(process.env,{COMPANY_MODULE_ENABLED:'true',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false'});
- for(const k of ['SENDER_GRANTS_ENFORCED','CAMPAIGN_SENDING_SUSPENDED','PLATFORM_ADMIN_USER_IDS','RESEND_MANAGED_WEBHOOK_ID','RESEND_MANAGED_WEBHOOK_SECRETS','AUTH_TRUST_PROXY_HOPS'])delete process.env[k];
+ Object.assign(process.env,{COMPANY_MODULE_ENABLED:'true',ENABLE_MANAGED_SENDING_ONBOARDING:'true',CAMPAIGN_RESEND_MANAGEMENT_KEY:'re_isolated_platform_management_key',CAMPAIGN_SENDING_SUSPENDED:'true',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false'});
+ for(const k of ['SENDER_GRANTS_ENFORCED','PLATFORM_ADMIN_USER_IDS','RESEND_MANAGED_WEBHOOK_ID','RESEND_MANAGED_WEBHOOK_SECRETS','AUTH_TRUST_PROXY_HOPS'])delete process.env[k];
  const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service');
  const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database);app.get(SendingService).stopPolling();
+ // A2 fakes: no DNS or provider traffic leaves the process.
+ const {SendingSetupService}=require('../dist/sending/sending-setup.service'),setup=app.get(SendingSetupService),{randomUUID}=require('node:crypto');
+ let owned=false,providerVerified=false;const providerDomains=new Map(),hooks=new Map();
+ setup.inspect=async()=>({owned,spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'POLICY_PUBLISHED',checkedAt:new Date().toISOString()});
+ setup.onboarding.discover=async()=>({id:'cloudflare',name:'Cloudflare',url:'https://dash.cloudflare.com/',automaticAvailable:false,method:'GUIDED',nameservers:[]});
+ const providerView=d=>({...d,status:providerVerified?'verified':'pending',records:d.records.map(r=>({...r,status:providerVerified?'verified':'pending'}))});
+ setup.onboarding.provider.fetcher=async(url,init)=>{
+  assert.equal(new URL(url).origin,'https://api.resend.com');const p=new URL(url).pathname,b=init.body?JSON.parse(init.body):null;
+  if(p==='/webhooks'&&init.method==='GET')return Response.json({data:[...hooks.values()],has_more:false});
+  if(p==='/domains'&&init.method==='GET')return Response.json({data:[...providerDomains.values()],has_more:false});
+  if(p==='/domains'&&init.method==='POST'){const id=randomUUID();providerDomains.set(id,{id,name:b.name,status:'pending',capabilities:{sending:'enabled'},records:[{type:'TXT',name:'resend._domainkey',value:'published-test-public-key',record:'DKIM',status:'pending'}]});return Response.json(providerDomains.get(id))}
+  if(p.endsWith('/verify'))return Response.json({object:'domain',id:p.split('/')[2]});
+  if(p.startsWith('/domains/'))return Response.json(providerView(providerDomains.get(p.split('/')[2])));
+  if(p==='/api-keys')return Response.json({id:randomUUID(),token:'re_isolated_domain_sending_key_'+b.domain_id.replaceAll('-','')});
+  if(p==='/webhooks'){const hook={id:randomUUID(),signing_secret:'whsec_'+Buffer.alloc(32,9).toString('base64'),endpoint:b.endpoint,events:b.events,status:'enabled'};hooks.set(hook.id,hook);return Response.json(hook)}
+  throw Error('Unexpected provider fixture operation '+init.method+' '+p);
+ };
+ setup.resend.fetcher=async(url,init)=>{const p=new URL(url).pathname;if(p.startsWith('/domains/'))return Response.json(providerView(providerDomains.get(p.split('/')[2])));if(p.startsWith('/webhooks/'))return Response.json(hooks.get(p.split('/')[2]));throw Error('No email is sent in the company suite')};
  const cookies={};
  async function request(actor,route,method='GET',body,headers={}){const response=await fetch(base+'/api'+route,{method,headers:{Origin:'http://localhost:3000','Content-Type':'application/json',...(cookies[actor]?{Cookie:cookies[actor]}:{}),...headers},...(body!==undefined?{body:typeof body==='string'?body:JSON.stringify(body)}:{})});if(response.headers.get('set-cookie'))cookies[actor]=response.headers.get('set-cookie').split(';')[0];return {status:response.status,data:(response.headers.get('content-type')||'').includes('json')?await response.json():await response.text()}}
  async function good(...args){const response=await request(...args);assert.ok(response.status<300,'Expected success: '+response.status+' '+JSON.stringify(response.data));return response.data}
@@ -107,6 +125,47 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await assert.rejects(db.companyEntitlementGrant.create({data:{workspaceId:company.id,source:'FREE',grantedBy:staffId,reason:'bad source',expiresAt:new Date(Date.now()+1000)}}));
    await assert.rejects(db.campaign.create({data:{workspaceId:company.id,name:'x',subject:'x',visibility:'PUBLIC'}}));
    assert.equal((await db.campaign.create({data:{workspaceId:individual.id,name:'Legacy',subject:'Hi'}})).visibility,'COMPANY','existing rows keep the previous behaviour');
+  });
+
+  await t.test('A2: Domain Connection is admin-only, plan-gated and walks add → ownership → records → connected',async()=>{
+   const dp='/company/'+company.id+'/domains';
+   await resetLimits();
+   const locked=await good('owner',dp);assert.equal(locked.canAdd,false);assert.deepEqual(locked.domains,[]);
+   const noPlan=await request('owner',dp,'POST',{domain:'mail.acme.example.test'});assert.equal(noPlan.status,403);assert.equal(noPlan.data.code,'COMPANY_PLAN_REQUIRED');
+   await good('staff','/platform/company-grants','POST',{companyId:company.id,reason:'A2 domain tests',days:7,maxDomains:2});
+   for(const [m,r,b] of [['GET',dp],['POST',dp,{domain:'x.example.test'}],['POST','/company/'+company.id+'/sending-permission',{confirm:true}]]){const e=await request('employee',r,m,b);assert.equal(e.status,403,m+' '+r);assert.equal(e.data.code,'COMPANY_ADMIN_REQUIRED');}
+   assert.equal((await request('owner',dp,'POST',{domain:'mail.acme.example.test',provider:'gmail'})).status,400,'only a domain can be supplied (no other sending provider)');
+   let d=await good('owner',dp,'POST',{domain:'mail.acme.example.test'});
+   assert.equal(d.status,'NOT_STARTED');assert.equal(d.usable,false);assert.equal(d.provider.name,'Cloudflare');
+   const ownership=d.records.find(r=>r.key==='ownership');assert.equal(ownership.type,'TXT');assert.equal(ownership.host,'_campaignos.mail.acme.example.test');assert.match(ownership.value,/^campaignos-domain-verification=/);
+   assert.deepEqual(d.steps.map(x=>[x.key,x.state]),[['ownership','waiting'],['email','locked'],['policy','waiting'],['connected','waiting']]);
+   assert.match(d.itInstructions,/Cloudflare/);assert.ok(d.itInstructions.includes(ownership.value),'IT instructions include the record');
+   assert.deepEqual(d.companyItems.map(x=>x.code).sort(),['PLATFORM_APPROVAL_REQUIRED','SENDING_PAUSED_PLATFORM','WORKSPACE_NOT_AUTHORIZED']);
+   for(const item of d.companyItems)assert.ok(item.title&&item.detail&&item.fix);
+   assert.equal(d.technical.stage,'NEEDS_ACTION','the technical details panel keeps the engine codes');
+   assert.equal((await request('owner','/company/'+company.id+'/sending-permission','POST',{})).status,400);
+   const allowed=await good('owner','/company/'+company.id+'/sending-permission','POST',{confirm:true});assert.ok(!allowed.companyItems.some(x=>x.code==='WORKSPACE_NOT_AUTHORIZED'));
+   d=await good('owner',dp+'/'+d.id+'/check','POST');assert.equal(d.steps[0].state,'waiting');assert.equal(d.steps[0].explanation.title,'Ownership record not found yet');assert.ok(['WAITING','ACTION_NEEDED'].includes(d.status));
+   owned=true;await resetLimits();
+   d=await good('owner',dp+'/'+d.id+'/check','POST');assert.equal(d.steps[0].state,'done');assert.ok(d.records.some(r=>r.key.startsWith('provider-')),'the email records appear after ownership');assert.equal(d.steps[1].state,'waiting');assert.equal(d.usable,false);
+   providerVerified=true;
+   for(let i=0;i<4&&!d.usable;i++){await resetLimits();d=await good('owner',dp+'/'+d.id+'/check','POST');}
+   assert.equal(d.status,'CONNECTED',JSON.stringify(d.technical));assert.equal(d.usable,true);assert.deepEqual(d.steps.map(x=>x.state),['done','done','done','done']);assert.deepEqual(d.problems,[]);
+   const list=await good('owner',dp);assert.deepEqual(list.domains.map(x=>[x.domain,x.status,x.usable]),[['mail.acme.example.test','CONNECTED',true]]);assert.deepEqual(list.limits,{maxDomains:2,used:1});
+   const sender=await db.senderAddress.create({data:{workspaceId:company.id,email:'news@mail.acme.example.test',sendingDomainId:d.id}});
+   const inUse=await request('owner',dp+'/'+d.id+'/disconnect','POST');assert.equal(inUse.status,409);assert.equal(inUse.data.code,'DOMAIN_IN_USE');
+   await db.senderAddress.update({where:{id:sender.id},data:{disabledAt:new Date()}});
+   const off=await good('owner',dp+'/'+d.id+'/disconnect','POST');assert.equal(off.status,'DISCONNECTED');
+   assert.equal((await request('owner',dp+'/'+d.id+'/check','POST')).status,409);
+   await good('owner',dp,'POST',{domain:'news.acme.example.test'});
+   await resetLimits();
+   assert.equal((await good('owner',dp+'/'+d.id+'/reconnect','POST')).status!=='DISCONNECTED',true);
+   const full=await request('owner',dp,'POST',{domain:'third.acme.example.test'});assert.equal(full.status,409);assert.equal(full.data.code,'DOMAIN_LIMIT_REACHED');
+   const other=(await good('outsider','/company','POST',{name:'Outsider Co'})).company;
+   assert.equal((await request('outsider','/company/'+other.id+'/domains/'+d.id)).status,404,'another company never sees this domain');
+   assert.equal((await request('outsider','/company/'+company.id+'/domains/'+d.id)).status,404);
+   for(const action of ['company.domain.added','company.domain.checked','company.domain.disconnected','company.domain.reconnected','company.sending.allowed'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action,actorUserId:ownerId}}),action);
+   await resetLimits();
   });
 
   await t.test('A1: an owner can create at most five companies',async()=>{

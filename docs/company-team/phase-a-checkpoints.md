@@ -46,3 +46,36 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - Backward compatibility: additive migration; existing rows keep `visibility='COMPANY'` and `ownerUserId=null`; the individual-workspace API and UI behave as before (verified by the regression suites).
 - Known and accepted: the legacy guard's 404 tells an authenticated non-member that an id belongs to a company. Ids are random UUIDs; previously a non-member got a 403 for any existing workspace, so this reveals no more than before.
 - Isolated runner: assertions updated to 22 migrations and 93 public tables; the `company_module_<ts>` schema was added to the disposable-database guard allowlist.
+
+---
+
+## A2 — Domain Connection
+
+### Delivered
+| Area | What was built |
+|---|---|
+| API (admins only) | `GET/POST /api/company/:c/domains`, `GET /api/company/:c/domains/:id`, `POST …/:id/check`, `POST …/:id/disconnect`, `POST …/:id/reconnect`, `POST /api/company/:c/sending-permission`. Add, check, reconnect and sending permission need the `company.domains` feature (403 `COMPANY_PLAN_REQUIRED`). Employees get 403 `COMPANY_ADMIN_REQUIRED` on every domain route. |
+| Engine reuse | Thin wrappers over the existing managed-domain engine (`DomainOnboardingService.start/status/check`, `SendingSetupService.domains/domainAction/updateSettings`). Company domains use only EmailGenZ's managed sending account (OD-13): the add request accepts only `domain`. No engine code changed. |
+| Limits | The domain limit comes from the entitlement (`maxDomains`, preview default 3); disconnected domains don't count. Adds are serialised per company so simultaneous adds cannot pass the limit check together. |
+| Disconnect | Blocked with 409 `DOMAIN_IN_USE` while any active sender address uses the domain (OD-10). Reconnect respects the limit. |
+| Simplified status | `CONNECTED`, `CHECK_DUE`, `WAITING`, `ACTION_NEEDED`, `NOT_STARTED`, `NEEDS_SUPPORT`, `DISCONNECTED`, mapped from the engine stage. A domain is usable for addresses when `CONNECTED` or `CHECK_DUE`. |
+| Plain-language catalogue | `backend/src/company/domain-catalogue.ts` covers every check code and every blocker code the engine produces, each with a title, an explanation and a fix. A unit test parses `domain-setup-readiness.ts`, so a new engine code without an entry fails the build's tests. |
+| Wizard data | Four steps (ownership → email records → email policy → connected) with states; record cards (type, full and short host, value, priority, plain purpose); provider guidance (name and link); suggested combined record; "send instructions to my IT person" (copyable text containing only the public records); a technical details panel (engine stage, phase, check and blocker codes). |
+| Company-wide items | "Company sending not allowed yet" (the admin ticks a consent box → engine sending authorization), "Waiting for EmailGenZ approval" (the existing platform approval), the sending service being off, and pauses. |
+| Audit actions | `company.domain.added`, `company.domain.checked`, `company.domain.disconnected`, `company.domain.reconnected`, `company.sending.allowed` (plus the engine's own audit events). |
+| UI | Domains tab (admins only): list with status badges and limits; add form; company-wide items with the consent checkbox; domain detail with status, Check now, stepper, problems with fixes, record cards with copy buttons, provider link, IT instructions with copy, technical details, disconnect (disabled while addresses exist) and reconnect. |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 417/417 (5 new in `company-domains.test.cjs`) |
+| `company-module-postgres` | 8/8, with a fake DNS and fake provider walking add → ownership not found → ownership confirmed → records → Connected; covers disconnect blocking, limit, cross-company isolation and audit |
+| `domain-onboarding-postgres` (engine regression) | 26/26 |
+| Playwright company smoke | 7/7 (2 new: full wizard with clipboard checks; employee has no Domains tab, and disconnect is blocked while addresses exist) |
+| Playwright UI regression | 89/89 |
+
+### Self-review notes
+- No secrets: the records shown are public DNS values; provider keys and webhook secrets never leave the engine.
+- Engine error messages that pass through (for example "Ask your workspace administrator…") still use individual-workspace wording in a few rare 409 cases. To be covered in the A7 copy review.
+- The test suite sets `CAMPAIGN_SENDING_SUSPENDED=true`; the platform hold stays on throughout.
