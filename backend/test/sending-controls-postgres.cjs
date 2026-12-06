@@ -12,7 +12,7 @@ test('Phase 7C sending controls use an isolated database and mock providers only
  Object.assign(process.env,{ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false'});
  // Production defaults under test: grants enforced (variable unset), no environment hold.
  for(const k of ['SENDER_GRANTS_ENFORCED','CAMPAIGN_SENDING_SUSPENDED','PLATFORM_ADMIN_USER_IDS','RESEND_MANAGED_WEBHOOK_ID','RESEND_MANAGED_WEBHOOK_SECRETS'])delete process.env[k];
- const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{SendingSetupService}=require('../dist/sending/sending-setup.service'),{SendingController}=require('../dist/sending/sending.controller'),{WebhookRateLimiter}=require('../dist/sending/webhook-rate-limit'),{recordSharedWebhook}=require('../dist/sending/managed-webhook-secret'),{starterDocument}=require('../dist/campaigns/email-document');
+ const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{SendingSetupService}=require('../dist/sending/sending-setup.service'),{SendingController}=require('../dist/sending/sending.controller'),{WebhookRateLimiter}=require('../dist/sending/webhook-rate-limit'),{recordSharedWebhook}=require('../dist/sending/managed-webhook-secret'),{resetManagedSecretCache}=require('../dist/sending/managed-events'),{starterDocument}=require('../dist/campaigns/email-document');
  const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database),sending=app.get(SendingService),setup=app.get(SendingSetupService),controller=app.get(SendingController);sending.stopPolling();
  const cookies={},webhookSecret='whsec_'+Buffer.alloc(32,9).toString('base64'),providerDomain=randomUUID(),webhookId=randomUUID(),providerIds=new Map();let campaignRequests=0,confirmation,ws,prefix,sp,relay,identity,adminId,ownerId,dns='owned';
  const report=state=>({owned:state==='owned',ownershipState:state==='owned'?'VERIFIED':state==='mismatch'?'MISMATCH':'MISSING',spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'POLICY_PUBLISHED',checkedAt:new Date().toISOString()});
@@ -145,6 +145,86 @@ test('Phase 7C sending controls use an isolated database and mock providers only
    await resetLimits();await good('owner',sp+'/settings','PATCH',{perMinute:120});assert.equal((await row()).suspended,false);
   });
 
+  await t.test('Final-review L1: more than 10 real gate stops never fail a recipient; nothing is sent while a hold or the kill switch is on',async()=>{
+   const c=await approvedCampaign('Many gate stops'),job=(await arm(c)).data;let r=await claimOne(job.id);const before=campaignRequests;
+   const holdsOn=[async()=>{process.env.CAMPAIGN_SENDING_SUSPENDED='true'},async()=>{await db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended:true,reason:'QA'},update:{suspended:true}})}];
+   const holdsOff=async()=>{delete process.env.CAMPAIGN_SENDING_SUSPENDED;await db.platformSendingControl.updateMany({where:{id:'global'},data:{suspended:false}})};
+   for(let i=0;i<12;i++){
+    try{await processWithInterference(r,holdsOn[i%2]);}finally{await holdsOff();}
+    assert.equal(campaignRequests,before,'no provider request while a hold is on (stop '+(i+1)+')');
+    const attempt=await db.deliveryAttempt.findUnique({where:{recipientId_number:{recipientId:r.id,number:i+1}}});assert.equal(attempt.state,'ABANDONED_BEFORE_SUBMISSION');assert.equal(attempt.errorCode,'DISPATCH_GATE_STOPPED');
+    await db.campaignSendJob.update({where:{id:job.id},data:{state:'RUNNING',reason:null}});await db.campaignRecipient.update({where:{id:r.id},data:{nextAttemptAt:new Date(0)}});await resetLimits();
+    const id=r.id;r=await sending.claim();assert.equal(r?.id,id,'still claimable after '+(i+1)+' gate stops (the old cap failed it at 10)');
+   }
+   assert.equal(r.attemptCount,13);await sending.process(r);
+   assert.equal((await db.campaignRecipient.findUnique({where:{id:r.id}})).state,'ACCEPTED_BY_PROVIDER');assert.equal(campaignRequests,before+1,'exactly one submission once the holds clear');
+  });
+
+  await t.test('Final-review L1: the absolute cap of 50 and the 10-claim cap for non-gate attempts still apply',async()=>{
+   // Absolute cap: a recipient at 50 claims is failed without sending, whatever its attempts were.
+   let c=await approvedCampaign('Absolute cap'),job=(await arm(c)).data;let r=await claimOne(job.id);const before=campaignRequests;
+   process.env.CAMPAIGN_SENDING_SUSPENDED='true';try{await processWithInterference(r,async()=>{});}finally{delete process.env.CAMPAIGN_SENDING_SUSPENDED}
+   await db.campaignSendJob.update({where:{id:job.id},data:{state:'RUNNING',reason:null}});await db.campaignRecipient.update({where:{id:r.id},data:{attemptCount:50,nextAttemptAt:new Date(0)}});await resetLimits();
+   assert.equal(await sending.claim(),null);let row=await db.campaignRecipient.findUnique({where:{id:r.id}});assert.equal(row.state,'FAILED');assert.equal(row.reason,'ATTEMPT_LIMIT');assert.equal(campaignRequests,before);
+   // Normal claims still count: ten real worker-lease expiries (recovered by recover()) reach the 10-claim cap.
+   c=await approvedCampaign('Lease expiries');job=(await arm(c)).data;
+   for(let i=0;i<10;i++){r=await claimOne(job.id);assert.equal(r.attemptCount,i+1);await db.campaignRecipient.update({where:{id:r.id},data:{leaseUntil:new Date(Date.now()-1000)}});await sending.recover();
+    const a=await db.deliveryAttempt.findUnique({where:{recipientId_number:{recipientId:r.id,number:i+1}}});assert.equal(a.errorCode,'WORKER_LEASE_EXPIRED');assert.equal((await db.campaignRecipient.findUnique({where:{id:r.id}})).state,'QUEUED');}
+   await resetLimits();await sending.prepare();assert.equal(await sending.claim(),null,'the 11th claim is refused');
+   row=await db.campaignRecipient.findUnique({where:{id:r.id}});assert.equal(row.state,'FAILED');assert.equal(row.reason,'ATTEMPT_LIMIT');assert.equal(campaignRequests,before,'nothing was sent');
+  });
+
+  await t.test('Final-review L2: crash recovery removes a never-submitted provider envelope; a possibly submitted one is kept',async()=>{
+   const relayRow=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:relay.id}});
+   const envelope=r=>db.campaignApiSubmission.create({data:{recipientId:r.id,workspaceId:ws,relayId:relayRow.id,relayVersion:relayRow.version,idempotencyKey:'campaign/qa-'+randomUUID(),payloadCiphertext:'qa-unused',expiresAt:new Date(Date.now()+3600000)}});
+   let c=await approvedCampaign('Crash before submit'),job=(await arm(c)).data,r=await claimOne(job.id);const before=campaignRequests;
+   await envelope(r);await db.campaignRecipient.update({where:{id:r.id},data:{leaseUntil:new Date(Date.now()-1000)}});await sending.recover();
+   assert.equal((await db.campaignRecipient.findUnique({where:{id:r.id}})).state,'QUEUED');assert.equal(await db.campaignApiSubmission.count({where:{recipientId:r.id}}),0,'unused envelope removed before requeueing');
+   r=await claimOne(job.id);await sending.process(r);assert.equal((await db.campaignRecipient.findUnique({where:{id:r.id}})).state,'ACCEPTED_BY_PROVIDER');assert.equal(campaignRequests,before+1,'sent once with a fresh envelope');
+   c=await approvedCampaign('Crash after submit start');job=(await arm(c)).data;r=await claimOne(job.id);
+   await envelope(r);await db.campaignRecipient.update({where:{id:r.id},data:{submissionStartedAt:new Date(),leaseUntil:new Date(Date.now()-1000)}});await sending.recover();
+   assert.equal((await db.campaignRecipient.findUnique({where:{id:r.id}})).state,'UNKNOWN');assert.equal(await db.campaignApiSubmission.count({where:{recipientId:r.id}}),1,'an envelope that may have been submitted is never removed');assert.equal(campaignRequests,before+1);
+  });
+
+  await t.test('Final-review M6: through the real webhook, complaints counted before a reactivation cannot re-suspend; new ones still do',async()=>{
+   process.env.SENDING_MAX_COMPLAINT_LIMIT='2';
+   const row=()=>db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:ws}});
+   try{
+    await resetLimits();assert.equal((await good('owner',sp+'/settings','PATCH',{complaintLimit:2})).complaintLimit,2);
+    // Start from a fresh window so complaints from earlier scenarios do not count.
+    await db.workspaceSendingSetting.update({where:{workspaceId:ws},data:{healthWindowStartedAt:new Date()}});
+    const accepted=[];for(let i=0;i<4;i++){const c=await approvedCampaign('M6 window '+i),job=(await arm(c)).data,r=await claimOne(job.id);await sending.process(r);accepted.push(r.id);}
+    assert.equal((await event(accepted[0],'email.complained')).status,201);assert.equal((await row()).suspended,false,'1 of 2');
+    assert.equal((await event(accepted[1],'email.complained')).status,201);let s=await row();assert.equal(s.suspended,true);assert.equal(s.suspensionReason,'COMPLAINT_THRESHOLD');
+    await good('admin',`/platform/sending/workspaces/${ws}/reactivate`,'POST',{reason:'M6 window review (QA)',acknowledgeRisk:true});
+    assert.equal((await event(accepted[2],'email.complained')).status,201);s=await row();assert.equal(s.suspended,false,'only 1 complaint since the reactivation (the old lifetime count, 3, would re-suspend)');
+    assert.equal((await event(accepted[3],'email.complained')).status,201);s=await row();assert.equal(s.suspended,true,'2 complaints since the reactivation re-suspend');assert.equal(s.suspendedBy,'PLATFORM');
+    await good('admin',`/platform/sending/workspaces/${ws}/reactivate`,'POST',{reason:'M6 window review complete (QA)',acknowledgeRisk:true});
+   }finally{delete process.env.SENDING_MAX_COMPLAINT_LIMIT;await db.workspaceSendingSetting.update({where:{workspaceId:ws},data:{complaintLimit:1}});}
+  });
+
+  await t.test('Final-review M6/L5: the real safeguards step ignores late bounces from earlier sends and suspends atomically on new ones',async()=>{
+   const row=()=>db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:ws}});
+   await resetLimits();await good('owner',sp+'/settings','PATCH',{bounceMinimum:5,bouncePercent:5});
+   const since=new Date();await db.workspaceSendingSetting.update({where:{workspaceId:ws},data:{healthWindowStartedAt:since}});
+   const c=await approvedCampaign('M6 bounces'),job=(await arm(c)).data;await resetLimits();await sending.prepare();
+   assert.ok(['QUEUED','RUNNING'].includes((await db.campaignSendJob.findUnique({where:{id:job.id}})).state));
+   const add=(n,data)=>Promise.all(Array.from({length:n},()=>{const email=randomUUID()+'@bounce.example.test';return db.campaignRecipient.create({data:{workspaceId:ws,jobId:job.id,email,normalizedEmail:email,destinationDomain:'bounce.example.test',messageId:'<'+randomUUID()+'@qa>',attemptCount:1,...data}})}));
+   const before=new Date(since.getTime()-3600000),after=new Date(since.getTime()+60000);
+   await add(6,{state:'BOUNCED',processedAt:before,bouncedAt:after});            // sent before the window, bounced late
+   const fresh=await add(6,{state:'ACCEPTED_BY_PROVIDER',processedAt:after});    // sent in the window, delivered
+   const auditsBefore=(await audits('sending.platform.suspended')).length;
+   await sending.safeguards();
+   assert.equal((await row()).suspended,false,'late bounces from earlier sends do not count (old code: 6/6 bounced, suspended)');
+   await db.campaignRecipient.update({where:{id:fresh[0].id},data:{state:'BOUNCED',bouncedAt:new Date()}});
+   await sending.safeguards();
+   const s=await row();assert.equal(s.suspended,true,'1 of 6 in-window messages bounced (>=5%)');assert.equal(s.suspensionReason,'UNHEALTHY_LIST');assert.equal(s.suspendedBy,'PLATFORM');
+   const added=(await audits('sending.platform.suspended')).slice(auditsBefore);assert.equal(added.length,1,'exactly one audit with the suspension');assert.equal(added[0].metadata.bounced,1);assert.equal(added[0].metadata.windowStartedAt,since.toISOString());
+   await db.campaignRecipient.updateMany({where:{jobId:job.id,state:{in:['QUEUED','DEFERRED']}},data:{state:'CANCELLED',processedAt:new Date()}});await db.campaignSendJob.update({where:{id:job.id},data:{state:'CANCELLED'}});
+   await good('admin',`/platform/sending/workspaces/${ws}/reactivate`,'POST',{reason:'Bounce window review (QA)',acknowledgeRisk:true});
+   await resetLimits();await good('owner',sp+'/settings','PATCH',{bounceMinimum:20});
+  });
+
   await t.test('K-S4/K-S5: the managed webhook verifies against the dedicated secret record, supports rotation, and is rate limited',async()=>{
    const raw=JSON.stringify({type:'email.sent',created_at:new Date().toISOString(),data:{tags:{campaignos_purpose:'sender_confirmation'}}});
    const sign=(secret,id='msg_'+randomUUID())=>{const ts=String(Math.floor(Date.now()/1000));return {'svix-id':id,'svix-timestamp':ts,'svix-signature':'v1,'+createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+ts+'.'+raw).digest('base64')}};
@@ -159,7 +239,12 @@ test('Phase 7C sending controls use an isolated database and mock providers only
    assert.equal((await managed({...sign(second),'svix-signature':'v1,'+Buffer.alloc(32).toString('base64')})).status,403);
    controller.webhookLimiter=new WebhookRateLimiter({WEBHOOK_RATE_LIMIT_PER_MINUTE:'10'});
    for(let i=0;i<10;i++)assert.notEqual((await managed({})).status,429);
-   r=await managed(sign(second));assert.equal(r.status,429);assert.ok(Number(r.headers.get('retry-after'))>=1);
+   r=await managed({});assert.equal(r.status,429,'unsigned traffic over the limit is refused');assert.ok(Number(r.headers.get('retry-after'))>=1);
+   // M3 (corrected in the final review): this assertion used to expect 429 for a validly signed event too. That passed only because
+   // the 30 s signature-precheck cache still held the earlier "not configured" result. Signed managed events are always admitted.
+   resetManagedSecretCache();r=await managed(sign(second));assert.equal(r.status,201,'a validly signed managed event is admitted after junk exhausted the limit');
+   const replayed=sign(second);assert.equal((await managed(replayed)).status,201);
+   for(let i=0;i<3;i++){const again=await managed(replayed);assert.equal(again.status,429,'an exact replay gets no signed-route bypass')}
    controller.webhookLimiter=new WebhookRateLimiter();
   });
 
@@ -193,6 +278,10 @@ test('Phase 7C sending controls use an isolated database and mock providers only
     await resetLimits();const kept=await good('owner',sp+'/domains','POST',{domain:name});await depend(kept);await db.sendingDomain.update({where:{id:kept.id},data:{reservationExpiresAt:new Date(0)}});
     await resetLimits();const inProgress=await request('other',spB+'/domains','POST',{domain:name});assert.equal(inProgress.status,409,name);assert.equal(inProgress.data.message,'This domain is unavailable. Contact support if you own it.','L8: no difference from an unexpired reservation');assert.equal(await db.sendingDomain.count({where:{id:kept.id}}),1,name);
    }
+   // Final-review L8: the refusal is recorded in the platform audit log, never in the holder's workspace log.
+   assert.equal(await db.auditEvent.count({where:{action:'sending.domain-reservation-claim-refused'}}),0);
+   const refusedAudits=await db.platformAuditEvent.findMany({where:{action:'sending.domain-reservation-claim-refused'}});assert.equal(refusedAudits.length,2);
+   for(const a of refusedAudits){assert.equal(a.metadata.holderWorkspaceId,ws);assert.equal(a.metadata.claimantWorkspaceId,wsB);assert.equal(a.metadata.cause,'SETUP_STARTED')}
    // Public suffixes and free-mail domains are refused at entry.
    for(const name of ['co.uk','gmail.com','hotmail.co.uk']){await resetLimits();assert.equal((await request('other',spB+'/domains','POST',{domain:name})).status,400,name);}
   });

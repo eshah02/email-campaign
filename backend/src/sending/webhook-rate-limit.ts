@@ -1,4 +1,5 @@
 import { HttpException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 // Phase 7C (K-S5): in-memory, fixed-window request limits for provider webhooks. Runs before
 // signature verification and touches no database, so a flood of unsigned requests cannot
 // exhaust database connections. Providers retry 429 responses, so legitimate events are delayed,
@@ -59,4 +60,28 @@ export class WebhookRateLimiter{
    *  cannot crowd out genuine provider events; a separate, high ceiling bounds replayed traffic. */
   takeVerified(provider:string){const now=this.now(),name='verified|'+providerKey(provider),cap=intNumber(this.env.WEBHOOK_RATE_LIMIT_VERIFIED_PER_MINUTE,60000,100,10000000);
     const p=this.providerWindow(name,now);if(p.count>=cap)throw this.limited(p.resetAt,now);p.count++;}
+}
+
+// Final-review M3: replay protection for the rate-limit bypass and refund. A request that passed
+// signature verification is remembered (by a digest of its signature headers, which bind the event
+// id, timestamp and body) for REPLAY_TTL_MS, longer than the 5-minute signature tolerance. An
+// identical request seen again is a replay: it never gets the verified-route bypass or a refund, so
+// replaying one captured event counts against the unauthenticated budget like junk does. Signature
+// verification itself is unchanged, and duplicate events are still discarded downstream. Only
+// verified requests are recorded, so unauthenticated traffic cannot fill this set; it is bounded
+// (oldest entries evicted first) and per process, like the limiter.
+export const REPLAY_TTL_MS=600000,MAX_REPLAY_ENTRIES=50000;
+const SIGNATURE_HEADERS=['svix-id','svix-timestamp','svix-signature','x-twilio-email-event-webhook-signature','x-twilio-email-event-webhook-timestamp','x-campaignos-signature','x-campaignos-timestamp'];
+export function webhookReplayKey(provider:string,headers:Record<string,unknown>){
+  const values=SIGNATURE_HEADERS.map(h=>{const v=headers[h];return typeof v==='string'?v:Array.isArray(v)?v.join(','):''});
+  if(!values.some(Boolean))return null;
+  return providerKey(provider)+'|'+createHash('sha256').update(values.join('\n')).digest('base64');
+}
+export class WebhookReplayGuard{
+  private readonly entries=new Map<string,number>();
+  constructor(private readonly now=()=>Date.now()){}
+  get size(){return this.entries.size}
+  private sweep(now:number){for(const [k,expires] of this.entries){if(expires>now&&this.entries.size<MAX_REPLAY_ENTRIES)break;this.entries.delete(k);}}
+  seen(key:string|null){if(!key)return false;const now=this.now(),expires=this.entries.get(key);return expires!==undefined&&expires>now;}
+  record(key:string|null){if(!key)return;const now=this.now();this.sweep(now);this.entries.delete(key);this.entries.set(key,now+REPLAY_TTL_MS);}
 }

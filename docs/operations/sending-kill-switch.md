@@ -32,6 +32,11 @@ The app endpoint `POST /api/platform/sending/suspension` can set the row, but on
 listed in `PLATFORM_ADMIN_USER_IDS`, which is **not set** in production. Today nobody can change the
 row through the application, only the database owner can.
 
+Phase 7C (not yet deployed): when that endpoint is used, every change, setting **or lifting** the
+hold, requires a non-empty reason (400 without one) and writes a `PlatformAuditEvent` with the actor,
+the previous and new state and the reason, in the same transaction as the change. A direct SQL change
+by the database owner bypasses that audit, so prefer the endpoint once it is deployed and approved.
+
 ## Proposed implementation (needs owner approval: one row written in production)
 
 As the owner, through the tunnel, one transaction:

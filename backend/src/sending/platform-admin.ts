@@ -1,6 +1,7 @@
 import { SendingSetupService } from './sending-setup.service';
-import { boolean, clean, fail, object } from './security';
+import { boolean, clean, domainName, fail, object } from './security';
 import { platformImposed, SHARED_PROVIDER_MODES } from './sending-policy';
+import { RECOVERY_APPROVAL_ACTION } from './managed-webhook-recovery-scope';
 
 // Phase 7C (K-S2, K-S3): platform administrator actions on a workspace's sending.
 // Callers must already have checked isPlatformAdmin(); every action is audited in the
@@ -45,4 +46,15 @@ export class PlatformSendingAdmin{
     });
     if(!approved)await this.setup.pause(w,'PLATFORM_APPROVAL_REQUIRED',{mode:{in:SHARED_PROVIDER_MODES}});
     return this.review(w);}
+  /** Final review: records a platform administrator's approval for one managed-webhook recovery
+   *  (used by scripts/recover-managed-webhook.cjs --approval-id). Checks that the workspace owns the
+   *  domain's managed binding with this provider identity now; the CLI re-checks everything later. */
+  async recoveryApproval(actor:string,raw:unknown){const b=object(raw,['workspaceId','domain','providerDomainId','ticket','reason']);
+    const ws=await this.workspace(b.workspaceId as string),domain=domainName(b.domain),providerDomainId=clean(b.providerDomainId,'provider domain ID',36,true),ticket=clean(b.ticket,'ticket',120,true),reason=clean(b.reason,'approval reason',500,true);
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(providerDomainId))fail('Provider domain ID must be a lower-case UUID');
+    if(!/^[A-Za-z0-9#._:/-]{2,120}$/.test(ticket))fail('Ticket reference is not valid');
+    const binding=await this.db.managedSendingDomain.findUnique({where:{domain},select:{workspaceId:true,providerDomainId:true}});
+    if(!binding||binding.workspaceId!==ws.id||binding.providerDomainId!==providerDomainId)fail('This workspace does not own a managed binding for that domain and provider identity',409);
+    const row=await this.db.platformAuditEvent.create({data:{actorUserId:actor,action:RECOVERY_APPROVAL_ACTION,metadata:{workspaceId:ws.id,workspaceName:ws.name,domain,providerDomainId,ticket,reason}}});
+    return {approvalId:row.id,approvedAt:row.createdAt,expiresAt:new Date(row.createdAt.getTime()+7*86400000)};}
 }

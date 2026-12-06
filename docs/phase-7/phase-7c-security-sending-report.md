@@ -1,6 +1,6 @@
 # Phase 7C: Security, sending-reliability and domain-policy fixes
 
-- **Date:** 2026-12-05, updated 2026-12-06 (M1/M2 fixes, §14; M3–M6, L1–L11 and the recovery allowlist, §15)
+- **Date:** 2026-12-05, updated 2026-12-06 (M1/M2 fixes, §14; M3–M6, L1–L11 and the recovery allowlist, §15; final independent review findings, §16)
 - **Branch:** `phase-7c/security-sending-fixes`, based on `main` at `43f0e47`. Pushed to GitHub for review in [PR #7](https://github.com/eshah02/email-campaign/pull/7). Nothing has been merged or deployed.
 - **Scope:** local development and disposable, isolated test databases only. No production database, Railway, Vercel, Resend, DNS, Google OAuth or Gmail configuration was read or changed. Both sending holds (`CAMPAIGN_SENDING_SUSPENDED=true` and the database global kill switch) were left as they were.
 - **Not verified here:** real email authentication and delivery. Every provider call in this phase went to an in-process mock. Checking real DKIM, SPF and DMARC results on received mail needs the separate **Phase 7D live test**.
@@ -26,13 +26,14 @@ Related documents:
 - **Review findings M1 and M2 fixed afterwards (§14):** slow tenant DNS can no longer hold up dispatch, and the webhook rate limiter's memory and per-request work are bounded. Unit tests are now 351, and the full runner passed again with the fixes (204 tests, nothing skipped). A `sending-integration` failure during that work was investigated by comparing the code with and without M1/M2. It was traced to instability on this Windows test machine, not to M1/M2 (§14.4).
 - **Not verified:** real email authentication or delivery (Phase 7D).
 - **Remaining review findings resolved (§15):** M3 to M6, L1 to L11 and the recovery allowlist are fixed and tested, following the owner's M4 decision; L12 was already fixed. One new additive migration. Unit tests are now 378, and the full runner passes 15/15 suites (210 tests, nothing skipped).
+- **Final independent review findings resolved (§16; 388 unit tests, runner 15/15 suites and 216 tests, nothing skipped):** M1's second call site, L1 tested with real gate stops, M6 late bounces, atomic automatic suspension (L5), crash-recovery envelopes (L2), webhook replay protection (M3), cross-tenant audit (L8), a required reason to lift the kill switch, and a database-backed recovery approval replacing the operator file. This section's earlier statements were corrected where §16 found them wrong. Test counts are in §16.4.
 - **Verdict: READY FOR FINAL REVIEW, not production-ready** (§11). Deployment still needs the production proxy setting confirmed, a read-only review of legacy suspensions, the migrations, and the Phase 7D live test. Nothing has been merged or deployed.
 
 ## 1. Owner decisions implemented
 
 | Decision | How it is enforced |
 |---|---|
-| Only platform admins can lift complaint-based suspensions | A suspension with reason `COMPLAINT_THRESHOLD` or `UNHEALTHY_LIST`, or one recorded as imposed by the platform, is "platform-imposed". The tenant settings API refuses to lift it (403). Only users listed in `PLATFORM_ADMIN_USER_IDS` can lift it, through `POST /api/platform/sending/workspaces/:id/reactivate`. That route needs a reason and an explicit risk acknowledgement, and it writes an audit event. |
+| Only platform admins can lift complaint-based suspensions | Since M5 (§15.3), a workspace may lift only a suspension recorded as its own (`suspendedBy='WORKSPACE'`). Every other suspension, including the complaint and list-health safeguards (`COMPLAINT_THRESHOLD`, `UNHEALTHY_LIST`), platform suspensions and legacy rows with no recorded actor, is refused by the tenant settings API (403). Only users listed in `PLATFORM_ADMIN_USER_IDS` can lift it, through `POST /api/platform/sending/workspaces/:id/reactivate`. That route needs a reason and an explicit risk acknowledgement, and it writes an audit event. |
 | New workspaces need platform admin approval to send through the shared Resend account | New field `WorkspaceSendingSetting.platformApprovedAt`. Without it, `RESEND` sender confirmation is refused, `problems()` reports `PLATFORM_APPROVAL_REQUIRED`, and the per-message gate stops before submission. A platform admin approves or revokes through `POST /api/platform/sending/workspaces/:id/approval`. Revoking also pauses running Resend jobs. SMTP and Gmail don't use the shared account, so they aren't affected. |
 | Per-sender permissions are enforced | Sender grants are enforced by default, and always in production. Outside production, `SENDER_GRANTS_ENFORCED=false` is the only way back to shadow mode, and only isolated test fixtures use it. |
 | Local and isolated testing only | Nothing ran against shared or production systems. |
@@ -41,15 +42,15 @@ Related documents:
 
 | ID | Fix | Main files |
 |---|---|---|
-| **K-S1** mid-send hold misclassified | `gate()` now throws a dedicated `DispatchGateStopped` error. The SMTP, Resend and Gmail adapters map it to `NOT_SUBMITTED` when it happens before submission. `SendingService.release()` puts the recipient back in the queue, or marks it cancelled if the job was cancelled, and records the attempt as `ABANDONED_BEFORE_SUBMISSION`. Abandoned attempts don't count towards the 3-submission retry limit. They still count towards the hard cap of 10 claims that prevents endless loops, and the quota reserved for the claim is not refunded (see §8). | `dispatch-gate.ts`, `sending.service.ts`, `relay-adapter.ts`, `resend-campaign.ts`, `gmail-adapter.ts` (catch path only) |
+| **K-S1** mid-send hold misclassified | `gate()` now throws a dedicated `DispatchGateStopped` error. The SMTP, Resend and Gmail adapters map it to `NOT_SUBMITTED` when it happens before submission. `SendingService.release()` puts the recipient back in the queue, or marks it cancelled if the job was cancelled, and records the attempt as `ABANDONED_BEFORE_SUBMISSION`. Abandoned attempts don't count towards the 3-submission retry limit. Since L1 (§15.6, tested in §16) they don't count towards the 10-claim limit either; worker lease expiries still do, and an absolute ceiling of 50 claims bounds every recipient. The quota reserved for a stopped claim is not refunded (see §8). | `dispatch-gate.ts`, `sending.service.ts`, `relay-adapter.ts`, `resend-campaign.ts`, `gmail-adapter.ts` (catch path only) |
 | **K-S2** tenants could lift complaint suspensions | Platform-only lifting (see §1). Every suspension and lift records who did it (`suspendedBy` PLATFORM or WORKSPACE, plus `suspendedAt`) and writes an audit event (`sending.platform.suspended`, `sending.platform.suspension_lifted`, and the workspace's own suspend and lift). The automatic complaint and list-health safeguards share one idempotent `platformSuspend()`. A tenant settings save writes the suspension fields only when the request changes them, and only if the row is unchanged since it was read; otherwise it returns 409. This means a platform suspension that lands mid-save can't be overwritten. This was fixed after the independent review (H2, §13). | `sending-policy.ts`, `platform-admin.ts`, `sending-setup.service.ts`, `resend-events.ts`, `sending-events.service.ts`, `sending.controller.ts` |
 | **K-S3** no approval for the shared Resend account | Approval flag, platform admin API, audit events, and checks at confirmation, arming and per-message gate (see §1). | `sending-policy.ts`, `platform-admin.ts`, `sending.service.ts`, `sender-confirmation.ts`, `domain-setup-readiness.ts` |
 | **K-D1** public suffix and free-mail domains accepted | Every domain entry point (`createDomain` and guided onboarding `start`) now validates with the pinned `tldts` rules first. It rejects public suffixes (ICANN suffixes, and private suffixes such as `github.io` or `vercel.app` themselves), free-mail providers, and names without a registrable domain (such as IP addresses or malformed input). Names *under* a private suffix (for example `shop.myshopify.com`) stay allowed, because the user must still publish the ownership TXT record. This follows the Phase 7B UX plan; see the correction in the implementation plan. | `security.ts` (existing validator), `sending-setup.service.ts`, `domain-onboarding.service.ts` |
 | **K-D2** reservations never expired | New `SendingDomain.reservationExpiresAt`, `DOMAIN_RESERVATION_DAYS` long (default 7, allowed 1–30). Verification clears it. Another workspace can claim a lapsed reservation unless it has a dependency that requires a verified domain: sender identities, a managed provider binding (created only after ownership is verified), or a Google Postmaster connection and its reputation data. Those cases need support. Relay allow-list entries and DNS health snapshots can be created without verifying the domain, so they don't block a claim: the release removes the domain from the previous holder's relay allow-lists, leaving the relay version and its other domains untouched, and deletes the health snapshots. This was fixed after the independent review (H1, §13). The claim runs in a serializable transaction with a row lock and writes an audit event in the previous workspace that doesn't name the new claimant. A clash returns a neutral "not available" message, so it doesn't reveal which workspace holds the domain. The migration gives existing unverified reservations 7 days from deployment. | `domain-reservation.ts`, migration, `sending-setup.service.ts`, `domain-onboarding.service.ts` |
 | **K-D3** status not synchronised | A definite ownership-record mismatch now sets `FAILED`, with the failure reason stored and shown. A missing record stays `PENDING`. Re-enabling a disabled domain sets it to `PENDING` and runs a check straight away. Setup readiness reports `OWNERSHIP_RECORD_MISMATCH`, and domain health treats a mismatch as failed. | `domain-status.ts`, `sending-setup.service.ts`, `domain-setup-readiness.ts`, `analytics/domain-health.ts`, dashboard |
 | **K-D4** SPF and DMARC checks too shallow | New recursive SPF evaluator, which applies RFC 7208 limits: 10 DNS-querying terms, 2 void lookups, depth and loop limits, multiple-record and syntax errors, and `redirect` only when there is no `all`. DMARC parsing now validates `pct`, `rua`, `ruf`, `ri`, `fo`, `rf` and `sp`. A new alignment assessment reports whether the configured return-path and DKIM domains *could* align (relaxed or strict). The report never claims a pass: `messageAlignment` stays `NOT_EVALUATED` until received headers are checked in Phase 7D, and the SPF note says that valid syntax is "not proof" of delivery. | `spf-evaluator.ts`, `domain-dns.ts` |
-| **K-S4** webhook secret came from the oldest domain row | New `PlatformWebhookSecret` table that holds the encrypted shared webhook ID and up to 3 secrets, so the old secret keeps working during rotation. The environment variables `RESEND_MANAGED_WEBHOOK_ID` and `RESEND_MANAGED_WEBHOOK_SECRETS` override it. Without the record, binding rows are used only if *all* of them agree. Disagreement fails closed with 503. Recovery and onboarding keep the record up to date. A read-only-by-default backfill script, `scripts/managed-webhook-secret-backfill.cjs`, migrates existing bindings. | `managed-webhook-secret.ts`, `managed-events.ts`, `domain-onboarding.service.ts`, `managed-webhook-recovery.ts` |
-| **K-S5** no webhook rate limit | An in-memory limit per client and a global limit (`WEBHOOK_RATE_LIMIT_PER_MINUTE`, default 1200; `WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE`, default 6000). They return 429 with `Retry-After` and apply before any database read or signature check. Signature verification is unchanged and still required. | `webhook-rate-limit.ts`, `sending.controller.ts` |
+| **K-S4** webhook secret came from the oldest domain row | New `PlatformWebhookSecret` table that holds the encrypted shared webhook ID and up to 3 stored secrets. Since L3 (§15.6) a replaced secret keeps verifying only for the grace period (`WEBHOOK_SECRET_GRACE_HOURS`, default 72 h), so at most the current secret plus any retired within that period are accepted. The environment variables `RESEND_MANAGED_WEBHOOK_ID` and `RESEND_MANAGED_WEBHOOK_SECRETS` override it. Without the record, binding rows are used only if *all* of them agree. Disagreement fails closed with 503. Recovery and onboarding keep the record up to date. A read-only-by-default backfill script, `scripts/managed-webhook-secret-backfill.cjs`, migrates existing bindings. | `managed-webhook-secret.ts`, `managed-events.ts`, `domain-onboarding.service.ts`, `managed-webhook-recovery.ts` |
+| **K-S5** no webhook rate limit | In-memory limits per client (`WEBHOOK_RATE_LIMIT_PER_MINUTE`, default 1200) and **per provider route** for unauthenticated requests (`WEBHOOK_RATE_LIMIT_GLOBAL_PER_MINUTE`, default 6000; despite its name it is no longer one global counter, see M3 in §15.4). Over-limit requests get 429 with `Retry-After` before any tenant data is read or a signature is checked. Exception: on the `resend-managed` route, a cached signature pre-check runs first (the shared secret is read from the database at most once per 30 s), so validly signed events are admitted under a separate ceiling. Verified requests are refunded; exact replays are not (§16). Signature verification is unchanged and still required. | `webhook-rate-limit.ts`, `sending.controller.ts` |
 | **K-S6** sender grants were shadow-only | Enforced (see §1). | `sender-authorization.ts` |
 | **K-S7** hard-coded customer exception | Removed from runtime code. A failed provider duplicate is accepted only with an operator approval file that names the exact domain, workspace and both provider IDs, plus the approver, a ticket and a time (at most 7 days old), and optionally the expected regions. The approval is recorded in the audit event. The operator script now requires `--failed-duplicate-approval <file>` and contains no customer constants. | `managed-domain-reconciliation.ts`, `scripts/reconcile-roots-managed-domain.cjs` |
 | **K-T1** outdated `sending-integration` subtest | It now asserts that an unauthorised workspace is refused ("authorize external sending"), then authorises, confirms and restores the setting. | `test/sending-integration.cjs` |
@@ -193,11 +194,12 @@ Measuring those needs instrumentation and a staging environment.
 ## 8. Security and reliability findings
 
 - **Stricter by default.** Suspensions, approval and grants all fail closed. A missing or ambiguous webhook secret is refused (403 or 503). A gate stop never submits a message.
-- **Stopped recipients still use up attempts and quota (corrected).** A gate stop doesn't count towards the 3-*submission* retry limit, but the claim before it does:
-  - it increments the recipient's attempt count, which counts towards the hard cap of 10;
-  - it reserves the per-minute, daily and Gmail quota, which `release()` doesn't refund.
+- **Stopped recipients use quota but no longer use up attempts (corrected twice).** A claim increments the recipient's attempt count and reserves the per-minute, daily and Gmail quota; `release()` doesn't refund the quota. What counts against the limits:
+  - the 3-*submission* retry limit counts only attempts that reached a provider;
+  - the 10-claim limit ignores attempts stopped by the dispatch gate (L1, §15.6) but counts worker lease expiries;
+  - an absolute ceiling of 50 claims applies whatever the cause.
 
-  So a recipient stopped 10 times is marked `FAILED` (`ATTEMPT_LIMIT`) without ever being sent, and each stop uses quota. This is bounded and rare, and the behaviour is unchanged in this phase. An earlier version of this report said stops "don't use up delivery attempts"; that was wrong.
+  So a recipient held repeatedly is requeued, not failed, until the hold ends or it reaches 50 claims. This is tested with 12 real gate stops and with the 50-claim ceiling (§16). The first version of this report said stops "don't use up delivery attempts", and the §15 version described the old 10-claim behaviour; both were wrong at the time they were superseded.
 - **Platform admin power is concentrated.** The `PLATFORM_ADMIN_USER_IDS` list now controls suspension lifting and approval, so it must be kept short and reviewed. Every platform action needs a reason and is audited.
 - **Effect on existing tenants when deployed:**
   - every existing Resend workspace stops being able to send until it is approved;
@@ -206,16 +208,16 @@ Measuring those needs instrumentation and a staging environment.
 
   The deployment plan must schedule these steps.
 - **No secrets are logged.** The backfill and reconciliation scripts print only codes and digests.
-- **Reliability:** mid-send holds now requeue instead of failing recipients, verified for four kinds of hold. Rate limiting comes before any webhook database read. Reservation claims are serializable and row-locked.
+- **Reliability:** mid-send holds now requeue instead of failing recipients, verified for four kinds of hold. Rate limiting comes before any tenant data is read; the only earlier database access is the managed route's cached secret read (at most once per 30 s) and, on per-relay routes, none before the limit. Reservation claims are serializable and row-locked.
 
 ## 9. Known limitations
 
 | Item | Notes |
 |---|---|
-| Recovery scope comes from an operator approval file | Fixed in §15.6: no customer identifier is compiled in any more; the operator supplies `--scope-file`. |
-| Relay credential secrets don't rotate | The new record rotates only the shared webhook secret. Per-relay Resend API keys and webhook secrets still need manual rotation. |
+| Recovery scope needs a recorded approval | No customer identifier is compiled in. Since §16 the operator passes `--approval-id`, a platform-admin approval recorded through the authenticated API, instead of a self-attested file. |
+| Relay API keys don't rotate automatically | Per-relay webhook secrets rotate with a grace period (L3, tested in §16). Per-relay Resend API keys still need manual rotation. |
 | Per-relay webhook path reads the database before the signature check | The rate limit now comes first, but finding the relay's secret still needs a database read. |
-| Rate limiter is in memory | Its limits apply per instance. That's acceptable on one Railway instance; with more instances it needs a shared store. Its memory is now bounded at 10,000 tracked clients (M2, §14). Limits are per route and only unauthenticated requests count (M3, §15.4). The production proxy setting that client IPs depend on is still unverified. |
+| Rate limiter and replay guard are in memory | Their limits apply per instance. That's acceptable on one Railway instance; with more instances it needs a shared store. Its memory is now bounded at 10,000 tracked clients (M2, §14). Limits are per route and only unauthenticated requests count (M3, §15.4). The production proxy setting that client IPs depend on is still unverified. |
 | DMARC alignment is only a configuration assessment | Real alignment is checked only from received headers in Phase 7D. |
 | Load test has no latency or resource metrics | See §6. |
 | Google, analytics, automation and experiments integration suites are not in CI | They need Google credentials or mocks. This is unchanged. |
@@ -231,17 +233,17 @@ Measuring those needs instrumentation and a staging environment.
 
 ## 11. Production-readiness assessment
 
-**Verdict (updated 2026-12-06, §15): READY FOR FINAL REVIEW. Not production-ready. Nothing was merged or deployed.** Every finding from the Phase 7A audit and the independent review is fixed and tested, or was already fixed (L12), and the local, isolated and frontend checks pass. Production readiness still depends on the items below, which need owner action or production access and so can't be closed in code. Under the owner's rule, closing Phase 7C needs the owner's explicit approval.
+**Verdict (updated 2026-12-06, §16): READY FOR FINAL REVIEW. Not production-ready. Nothing was merged or deployed.** Every finding from the Phase 7A audit and both independent reviews is fixed and tested, or was already fixed (L12), and the local, isolated and frontend checks pass. Production readiness still depends on the items below, which need owner action or production access and so can't be closed in code. Under the owner's rule, closing Phase 7C needs the owner's explicit approval.
 
 | Area | Status |
 |---|---|
-| Migration safety and rollback | Two additive migrations (7C and §15.7). Both are reviewed, idempotent, and leave every suspension as it was. Rollback steps are in §15.7. The production backup and apply window still need approval |
+| Migration safety and rollback | Two additive migrations (7C and §15.7). Both are reviewed, idempotent, and leave every suspension as it was. Rollback steps are in §15.7 (corrected in §16: code first, and rolling back code alone reopens M5). The production backup and apply window still need approval |
 | Tenant isolation, no cross-tenant sending | Kept: tenant-scoped queries, the readiness tenant checks and the isolation tests all pass |
 | Sending authorization | Approval for every Resend connection (M4), sender grants (K-S6) and mailbox confirmation |
-| No sending after suspension; kill switch | Mid-send holds requeue without sending (K-S1); legacy suspensions fail closed (M5); global switch changes are audited (L6) |
-| Webhook security, rate limiting | Signatures required everywhere; limits per route; signed managed events always admitted (M3). **The production proxy value is unverified** |
-| Provider failures, retry, idempotency | Unchanged and tested; stopped attempts no longer exhaust the cap (L1); unsent envelopes are dropped on release (L2) |
-| Logging and audit | Platform actions and their audits are atomic (L5); the platform audit log is new (L6); no secrets are logged |
+| No sending after suspension; kill switch | Mid-send holds requeue without sending (K-S1); legacy suspensions fail closed (M5); global switch changes are audited (L6), and lifting it needs a reason (§16) |
+| Webhook security, rate limiting | Signatures required everywhere; limits per route; signed managed events admitted under their own ceiling; exact replays get no bypass or refund (M3, §16). **The production proxy value is unverified** |
+| Provider failures, retry, idempotency | Unchanged and tested; stopped attempts no longer exhaust the 10-claim limit, 50-claim ceiling kept (L1); unsent envelopes are dropped on release and on crash recovery (L2) |
+| Logging and audit | Platform actions, and automatic safeguard suspensions, commit atomically with their audits (L5); the platform audit log is new (L6); refused domain claims are audited at platform level, not in another tenant's log (L8); no secrets are logged |
 | Secrets, credential exposure | Retired webhook secrets expire (L3); the approver ID is hidden from tenants (L4); no customer identifier is in the build |
 | Real delivery, DKIM/SPF/DMARC | **Unverified**: Phase 7D |
 
@@ -260,7 +262,8 @@ Accepted, non-blocking limitations, each needing an owner:
 - rate limits apply per instance;
 - per-relay API keys need manual rotation;
 - quota used by stopped attempts isn't refunded (L1);
-- a platform-owned sending domain and the per-employee company dashboard aren't built (§15.2).
+- the per-employee company dashboard isn't built (§15.2);
+- the webhook replay guard is per process, and domain re-verification pauses while a sending hold is on (§16).
 
 **Owner approval status:** Phase 7C closure is not approved. PR #7 is waiting for final review and must not be merged without explicit approval.
 
@@ -332,7 +335,7 @@ An independent read-only review of `94ee070` and `b396005` found no Critical iss
 
 ### Line endings and L1
 - **Line endings:** the five files with whole-file line-ending churn (`schema.prisma`, `sending-setup.service.ts`, `sending-integration.cjs`, `sending.css`, `campaign-dispatch.spec.ts`) now keep `main`'s original endings line by line. Their diffs against `main` show only real changes; for example `sending-setup.service.ts` went from 100+/93− raw to 13+/6− before the H2 edit. The two new files committed with CRLF (`sending-controls-postgres.cjs`, `phase-7c-implementation-plan.md`) were left as they are.
-- **L1:** §2 (K-S1) and §8 now state correctly that stopped recipients still count towards the 10-claim cap and use quota. The behaviour itself is unchanged.
+- **L1:** §2 (K-S1) and §8 now state correctly that stopped recipients still count towards the 10-claim cap and use quota. The behaviour itself is unchanged. *(Superseded: the behaviour was changed in §15.6 and tested with more than 10 real stops in §16.)*
 
 ### Verification
 | Check | Result |
@@ -352,6 +355,8 @@ Still not verified: real email authentication and delivery (Phase 7D). Still not
 The owner approved fixing review findings M1 and M2. M3 to M6 and L2 to L12 stay open (§11).
 
 ### 14.1 M1: slow tenant DNS could hold up all dispatch
+
+*Correction (§16): the final review found a second synchronous `verifyDomain` call inside the dispatch safeguards step, which this fix missed. It was removed in §16.1; the statements below about dispatch not waiting were only true for the refresh path until then.*
 - **Problem:** the sending worker's `tick()` waited for `refreshDispatchEvidence()`. That calls `verifyDomain` for due domains, and through it the recursive SPF evaluator: up to 10 sequential DNS lookups at about 4.7 s each, so roughly 47 s for one domain. During that time no tenant's recipients were prepared or claimed.
 - **Fix:**
   - `backend/src/sending/spf-evaluator.ts`: one overall time budget for the whole SPF walk (`SPF_BUDGET_MS`, 5 s). A walk that runs out of time returns `TEMPERROR` ("SPF evaluation took too long (DNS was slow); it will be retried"). Ownership verification and domain status don't depend on SPF, so nothing is relaxed. A lookup that loses the race against the budget can't cause an unhandled rejection.
@@ -363,6 +368,8 @@ The owner approved fixing review findings M1 and M2. M3 to M6 and L2 to L12 stay
 - **Preserved:** dispatch decisions still use the stored domain status and the same freshness gates, and still refuse to send on stale evidence. Only the waiting changed. Direct callers of `refreshDispatchEvidence()` (existing tests) still get its result.
 
 ### 14.2 M2: webhook rate limiter memory could grow without bound
+
+*Note: the "global limit" below became a per-provider-route limit for unauthenticated requests in §15.4 (M3).*
 - **Problem:** `WebhookRateLimiter.take()` inserted a client entry before checking the limits, and only removed expired entries. Above 10,000 entries it scanned the whole map on every request. So a flood from many addresses could grow memory without limit and cost O(n) per request.
 - **Fix** (`backend/src/sending/webhook-rate-limit.ts`):
   - Entries are kept in the order their windows started, and every window lasts one minute. So expired entries are always at the front, and are removed oldest-first at small cost per request.
@@ -444,27 +451,27 @@ The owner asked for every remaining review finding to be resolved or documented,
 
 | ID | Finding (from the review) | Reproduced? | Status | Regression evidence |
 |---|---|---|---|---|
-| M3 | Junk traffic could exhaust the global webhook limit for every provider; client keys depend on an unconfirmed proxy setting | Yes (one shared global counter in the old code) | **Fixed in code; production proxy value unverified** (§15.4) | `phase7c-review.test.cjs` (limiter, managed pre-check, real Express proxy trust), `phase7c-review-postgres.cjs` M3 test over HTTP |
+| M3 | Junk traffic could exhaust the global webhook limit for every provider; client keys depend on an unconfirmed proxy setting | Yes (one shared global counter in the old code) | **Fixed in code; production proxy value unverified** (§15.4) | `phase7c-review.test.cjs` (limiter, managed pre-check, proxy-hop parsing and Express `trust proxy` key selection); `phase7c-review-postgres.cjs` M3 over HTTP (per-route budgets, spoofed `X-Forwarded-For` with 0 and 1 trusted hops, signed managed events after junk); replay: §16 |
 | M4 | Approval applied to every Resend connection, but readiness flagged only managed ones, so a customer's own key looked "ready" and was then paused | Yes (readiness had `managed&&…`) | **Fixed** under the owner decision (§15.2) | `domain-setup.test.cjs` BYOK test; `phase7c-review.test.cjs` M4 |
 | M5 | Legacy suspensions with no reason: `NOT(...)` over NULL skipped them, so a tenant could lift them | Yes | **Fixed, fail-closed** (§15.3) | `phase7c-review.test.cjs` M5 matrix; `phase7c-review-postgres.cjs` M5 (migration replay on crafted rows, idempotency, 403, platform lift, conversion) |
-| M6 | Complaints counted over the workspace's lifetime, so a reviewed reactivation was undone by the next complaint | Yes | **Fixed** | `phase7c-review.test.cjs` M6; `sending-controls-postgres.cjs` K-S2 now asserts the new window and that the reviewed complaint no longer counts |
-| L1 | Gate stops used up the 10-claim cap, so a held recipient could be failed without being sent | Yes | **Fixed (attempts); quota not refunded, accepted** | `sending-controls-postgres.cjs` K-S1 tests (repeated stops, four hold types); `phase7c-review.test.cjs` L1 |
-| L2 | A hold longer than ~23 h turned an unsent Resend message into `UNKNOWN` on retry | Yes (the envelope's expiry outlived the hold) | **Fixed** | `sending-controls-postgres.cjs` K-S1: the never-submitted envelope is removed on release (all four hold types) |
-| L3 | Old webhook secrets stayed valid indefinitely (3 shared, 10 per relay) | Yes | **Fixed** | `phase7c-review.test.cjs` L3 (grace window, expiry, legacy entries, no exposure of stored entries) |
+| M6 | Complaints counted over the workspace's lifetime, so a reviewed reactivation was undone by the next complaint | Yes | **Fixed** | `phase7c-review.test.cjs` M6; `sending-controls-postgres.cjs` K-S2; §16 adds webhook complaints across a reactivation and late bounces through the real safeguard |
+| L1 | Gate stops used up the 10-claim cap, so a held recipient could be failed without being sent | Yes | **Fixed (attempts); quota not refunded, accepted** | Corrected in §16: the §15 tests didn't exceed 10 stops. `sending-controls-postgres.cjs` now drives 12 real gate stops (env hold and kill switch alternating), then sends once; the 50-claim ceiling and 10 real lease expiries are also tested. `phase7c-review.test.cjs` L1 only checks the constant |
+| L2 | A hold longer than ~23 h turned an unsent Resend message into `UNKNOWN` on retry | Yes (the envelope's expiry outlived the hold) | **Fixed** | `sending-controls-postgres.cjs` K-S1: the never-submitted envelope is removed on release (all four hold types); crash recovery added in §16 |
+| L3 | Old webhook secrets stayed valid indefinitely (3 shared, 10 per relay) | Yes | **Fixed** | `phase7c-review.test.cjs` L3 (grace window, expiry, legacy entries, no exposure of stored entries); per-relay rotation and the real per-relay receiver added in §16 |
 | L4 | Tenant settings exposed `platformApprovedBy` (a platform admin's user ID) | Yes | **Fixed** | `phase7c-review-postgres.cjs` L4/L7 |
-| L5 | Platform actions and their audits were separate writes; `suspend` lost the previous reason | Yes | **Fixed** | `phase7c-review-postgres.cjs` L5/L6: a database trigger makes the audit insert fail, and the action rolls back (suspend, approval, reactivate) |
+| L5 | Platform actions and their audits were separate writes; `suspend` lost the previous reason | Yes | **Fixed** | `phase7c-review-postgres.cjs` L5/L6: a database trigger makes the audit insert fail, and the action rolls back (suspend, approval, reactivate); automatic suspension added in §16 |
 | L6 | The global suspension switch wrote no audit | Yes | **Fixed** (new `PlatformAuditEvent` table) | `phase7c-review-postgres.cjs` L5/L6 |
 | L7 | Tenants chose the thresholds that trigger platform suspensions | Yes | **Fixed** (platform ceilings) | `phase7c-review.test.cjs` L7; `phase7c-review-postgres.cjs` L4/L7 |
-| L8 | Different messages revealed another workspace's setup progress | Yes | **Fixed** | `sending-controls-postgres.cjs` K-D2: identical neutral message |
+| L8 | Different messages revealed another workspace's setup progress | Yes | **Fixed** | `sending-controls-postgres.cjs` K-D2: identical neutral message; §16 moved the refusal audit out of the holder's workspace log |
 | L9 | The migration backfill gave an expiry to domains with evidence of past verification | Yes | **Fixed** (corrective statement in the new migration) | `phase7c-review-postgres.cjs` L9 (replays the shipped SQL twice on crafted domains) |
 | L10 | Valid SPF (`a//64`) and DMARC (`p=REJECT`) records reported invalid | Yes | **Fixed** | `phase7c-review.test.cjs` L10 |
 | L11 | The duplicate-domain approval file was only fully checked when the duplicate had failed | Yes | **Fixed** | `phase7c-review.test.cjs` L11 |
 | L12 | Line-ending churn in five diffs | — | **Already fixed** in `010bd3c` (§13) | Diffs against `main` show only real changes |
-| — | The Roots recovery allowlist was compiled into the application | — | **Fixed** (approval file) | `managed-webhook-recovery-cli.test.cjs` (missing, invalid, expired or mismatched files; no customer identifier in the build) |
+| — | The Roots recovery allowlist was compiled into the application | — | **Fixed** (database-backed approval since §16; the §15 version used a self-attested file) | `managed-webhook-recovery-cli.test.cjs`; `phase7c-review-postgres.cjs` recovery approval (§16) |
 
 ### 15.2 M4: sending methods and approval (owner decision 2026-12-06)
 
-**Owner decision:** EmailGenZ's own Resend account is the primary sending infrastructure. Customers send through Gmail OAuth, EmailGenZ-managed Resend (no customer Resend key), an EmailGenZ sending domain, or company workspaces with employees and a central dashboard.
+**Owner decision (corrected in §16):** EmailGenZ's own Resend account is the primary managed sending infrastructure. Customers don't need their own Resend key: a customer's custom domain sends through EmailGenZ's Resend account once the domain is verified. Gmail OAuth is a separate method. A company subscription is one organization workspace with central employee management and activity tracking. An earlier version of this section listed "an EmailGenZ sending domain" as a sending method; that was wrong. EmailGenZ does not provide a platform-owned sending domain, and it is not an approved method.
 
 **Behaviour now:**
 
@@ -481,8 +488,8 @@ All methods still need workspace authorization, sender grants and a confirmed ma
 
 **BYOK policy (documented):** approval by a platform administrator is required before the first Resend campaign; revoking approval pauses running Resend jobs; complaint and list-health suspensions apply exactly as for managed sending; credentials stay encrypted per workspace and relay.
 
-**Not implemented, documented as gaps (not blockers for 7C):**
-- **A platform-owned EmailGenZ sending domain** (sending from an EmailGenZ domain without the customer verifying their own). No code path exists today; managed Resend always uses the customer's verified domain. It needs its own design (From-address policy, DMARC alignment, abuse isolation).
+**Not implemented (future work, not approved methods and not blockers for 7C):**
+- **Sending without a customer domain.** Managed Resend always uses the customer's verified domain; no code path sends from an EmailGenZ-owned domain, and none is offered.
 - **The company central dashboard** (usage per employee). Building blocks exist: workspace memberships and roles, per-sender grants (K-S6), per-workspace settings, audit logs and health. A combined per-employee usage view is not built.
 
 ### 15.3 M5: legacy suspensions with no reason
@@ -576,27 +583,26 @@ All methods still need workspace authorization, sender grants and a confirmed ma
   - **SPF:** `a` and `mx` accept RFC 7208 dual CIDR (`/24`, `//64`, `/24//64`) in both the evaluator and the record report, and `ptr` takes no CIDR.
   - **DMARC:** enumerated tag values (`p`, `sp`, `adkim`, `aspf`, `fo`) are case-insensitive, and `v=DMARC1` stays exact.
 - **L11:** a supplied duplicate-domain approval is always fully validated (identities, approver, ticket, age), whatever the duplicate's status. It authorizes something only for a failed duplicate. The reconciliation script, which always passes a file, keeps working for pending duplicates.
-- **Recovery allowlist:** `recover-managed-webhook.cjs` now requires `--scope-file`, an operator approval file with:
-  - the workspace UUID and name, the domain and the provider domain ID;
-  - who approved it and the ticket;
-  - the approval time, at most 7 days old and not in the future.
-
-  Unknown keys, malformed values, or arguments that don't match the file exactly are refused before any database read. No customer identifier is in the build any more. The operator steps in `MANAGED-WEBHOOK-RECOVERY.md` are updated.
+- **Recovery allowlist:** no customer identifier is in the build any more. In §15 the CLI took `--scope-file`, an operator-written file whose `approvedBy` field was self-attested. The final review found that formatting is not proof of authorization, so §16 replaced it with a database-backed approval (`--approval-id`).
 
 ### 15.7 Database change and rollback
 Migration `20261206120000_phase7c_review_fixes` is additive, and the migration check flags it as reviewed:
 - **Schema:** one nullable column (`healthWindowStartedAt`) and one table (`PlatformAuditEvent`).
 - **Data:** the reviewed, idempotent data statements in §15.3 and §15.6 (L9).
 
-**Rollback, if needed, after a backup:**
-1. `DROP TABLE "PlatformAuditEvent";` and `ALTER TABLE "WorkspaceSendingSetting" DROP COLUMN "healthWindowStartedAt";`
-2. To undo the classification, restore each row's previous `suspensionReason` and `suspendedBy` from its `sending.platform.legacy_suspension_classified` audit metadata. Suspension state never changed, so there's nothing to restore there.
-3. To restore the L9 expiries, set `reservationExpiresAt` back from the backup. This is optional: clearing an expiry only stops an automatic release.
-4. Remove the migration's row from `_prisma_migrations`.
-
-The application code from before this change doesn't read the new column or table, so rolling back the code alone is also safe.
+**Rollback, if needed (corrected in §16; each step needs owner approval):**
+1. Keep both sending holds on. Back up the database, and export the `PlatformAuditEvent` rows to retained storage: they are the only record of global-switch changes, recovery approvals and refused domain claims.
+2. **Before** rolling back the code, decide what happens to `LEGACY_UNRECORDED` suspensions. Code from before §15 lets a tenant lift any suspension whose reason isn't a safeguard reason, so rolling back the code alone **reopens M5** for those rows. To keep them fail-closed under the old code, set `suspendedBy='PLATFORM'` on them (old code treats platform-recorded suspensions as platform-imposed), with an audit event per row.
+3. Roll back the application code. The current code reads `healthWindowStartedAt` and writes `PlatformAuditEvent`, so the schema must not change while it runs.
+4. Only then drop the new objects: `ALTER TABLE "WorkspaceSendingSetting" DROP COLUMN "healthWindowStartedAt";` and `DROP TABLE "PlatformAuditEvent";`.
+5. Optionally undo the classification from each row's `sending.platform.legacy_suspension_classified` audit metadata (in `AuditEvent`). Suspension state never changed, so there's nothing else to restore.
+6. Optionally restore the L9 expiries. They are **not audited**, so `reservationExpiresAt` can only come from the backup. Leaving them cleared only stops an automatic release.
+7. Remove the migration's row from `_prisma_migrations`.
 
 ### 15.8 Verification
+
+*These results are for commit `f965667` and are superseded by §16.4.*
+
 | Check | Result |
 |---|---|
 | Backend build, type check, `prisma validate` | Pass |
@@ -607,5 +613,58 @@ The application code from before this change doesn't read the new column or tabl
 | Frontend | `tsc` and `next build` pass; Playwright **57/57** (dispatch) and **89/89** (UI) |
 
 Evidence kept locally, not committed: full runner `D:/campaign-os.tmp/webhook-qa-1796506040418-392ab2631896/`; the failing and passing single-suite runs `…/webhook-qa-1796505894251-5b416432a78d/` and `…/webhook-qa-1796505975576-d517466ae344/`.
+
+Still not verified: real delivery and DKIM, SPF and DMARC on received mail (Phase 7D).
+
+## 16. Final independent review findings (2026-12-06)
+
+An independent final review of PR #7 at `f965667` recommended **do not merge** and raised 14 findings: gaps in M1, L1, L2, L3, L5, L6, M3, M6 and L8, a self-attested recovery approval, and documentation that contradicted the code. The owner authorized resolving all of them. Everything in this section was done in the local worktree and disposable PostgreSQL instances. No production system, DNS record or credential was read or changed, no email was sent, and both sending holds were left as they were.
+
+### 16.1 Resolution table
+
+| Finding | What was wrong | Resolution | Regression evidence |
+|---|---|---|---|
+| **M1** second call site | `safeguards()`, which runs inside `tick()` before prepare and claim, still called `verifyDomain` (the recursive SPF walk) for each running job with a domain older than 5 minutes, so slow DNS still held up dispatch | Removed. Domain re-verification happens only in the background `refreshDispatchEvidence`. Each cycle checks a domain at most once (shared domains across jobs are deduplicated), queued and running jobs keep the 5-minute freshness, upcoming jobs 45 minutes, and repeats are throttled per domain (5 min active, 10 min otherwise). Dispatch gates still refuse stale or unverified domains exactly as before | `phase7c-review.test.cjs`: `tick()` with the **real** `safeguards()` (not stubbed) still prepares and claims while `verifyDomain` hangs, and three jobs sharing one domain trigger one background check; `safeguards()` never verifies; dedupe, freshness and throttle |
+| **L1** untested beyond 10 stops | The §15 tests never exceeded 10 gate stops | No code change needed; tests added | `sending-controls-postgres.cjs`: 12 real gate stops alternating the environment hold and the kill switch, with no submission during any hold; `attemptCount` 13, still queued; then sent exactly once. Absolute ceiling: a recipient at 50 claims fails `ATTEMPT_LIMIT`. Normal counting: 10 real worker-lease expiries via `recover()`, then the 11th claim fails |
+| **L2** crash path | Crash recovery (expired lease, nothing submitted) requeued the recipient but kept its unused envelope | `recover()` deletes the recipient's envelope with no `providerMessageId` before requeueing. A possibly submitted recipient (`submissionStartedAt` set) keeps its envelope and becomes `UNKNOWN`, as before | `sending-controls-postgres.cjs` L2: both cases on real rows |
+| **L3** per-relay rotation untested | Only the shared-secret rules were tested | Per-relay rotation moved into `rotateRelaySecrets()` (same rules, now unit-testable) | `phase7c-review.test.cjs`: retention, refusal at 10 valid secrets; the **real** per-relay receiver accepts the current and in-grace secrets and rejects expired and legacy ones |
+| **L5** automatic suspension | The safeguard's automatic `platformSuspend` and its audit weren't in one transaction | Runs inside `$transaction` | `phase7c-review.test.cjs`; `sending-controls-postgres.cjs` M6/L5: exactly one audit per suspension |
+| **M6** late bounces | After a reactivation, bounces arriving late for messages sent before it inflated the new window's ratio | A bounce counts in the window only if its message was also processed in the window. Complaints still count any new complaint (conservative) | `sending-controls-postgres.cjs`: webhook complaints across a reactivation (limit 2: two suspend; after reactivation the third doesn't, the fourth does); real `safeguards()`: 6 late bounces don't suspend, 1 in-window bounce out of 6 suspends `UNHEALTHY_LIST` with one audit |
+| **M3** replay | A captured signed request could be replayed to use the managed-route bypass and refunds repeatedly | `WebhookReplayGuard`: a request that passed verification is remembered by a SHA-256 digest of its signature headers for 10 minutes (longer than the 5-minute signature tolerance; at most 50,000 entries, oldest evicted). A replay gets no bypass and no refund. It is still verified and processed idempotently. Only verified requests are recorded, so junk can't fill it. Signature verification is unchanged | `phase7c-review.test.cjs` (key binding, TTL, bound); `sending-controls-postgres.cjs` K-S4/K-S5 over HTTP: after junk exhausts the budget a signed event is admitted (201), an exact replay is then refused (429) three times |
+| **L8** cross-tenant audit | A refused claim wrote its audit into the **holder's** workspace log, triggered by another tenant | The refusal is written to `PlatformAuditEvent` (holder and claimant IDs, cause, dependency counts), after the transaction | `sending-controls-postgres.cjs` K-D2: no workspace audit rows for refusals; two platform rows naming holder and claimant |
+| **Kill switch** | Lifting the global switch needed no reason | A reason (1–500 characters) is required to set **and** to lift it; 400 otherwise, and the switch stays as it was | `phase7c-review-postgres.cjs`: lifting without a reason or with a blank one is refused; with a reason it succeeds and the reason is audited |
+| **Recovery approval** | `--scope-file` was operator-written; its `approvedBy` was self-attested formatting, not authorization | Database-backed approval: `POST /api/platform/sending/recovery-approvals` (platform admin session, origin-protected) checks the workspace's managed binding and writes a `PlatformAuditEvent` with the approver and time from the server. The CLI takes `--approval-id`, loads the row read-only, and requires: right action, approver still in `PLATFORM_ADMIN_USER_IDS`, not older than 7 days or more than 60 s in the future (clock-skew tolerance, see §16.4), workspace name unchanged, and `--workspace-id`/`--domain` matching exactly. `--scope-file` is refused | `managed-webhook-recovery-cli.test.cjs` (rewritten); `phase7c-review-postgres.cjs`: tenant 403, anonymous 401, mismatched provider or workspace 409, bad ticket or empty reason 400; the created approval loads and verifies; non-admin, missing, expired and renamed-workspace approvals are refused |
+| **Documentation** | Contradictions with the code | §1, §2, §8, §9, §11, §14 notes, §15.1, §15.2, §15.6, §15.7 (rollback), §15.8, the known-issues table, the recovery runbook, the kill-switch runbook and the PR description corrected | Review of this diff |
+
+**Disclosed test change:** in `managed-webhook-recovery-cli.test.cjs`, the "refused before any database read" assertions now mean "before any **tenant** data is read". The CLI must read the approval row to check it, so that read is tracked separately; it happens in the same read-only transaction.
+
+### 16.2 Known limitations introduced or confirmed
+
+- **Replay guard is per process,** like the rate limiter. With several replicas a replay could get one bypass per replica. Duplicate events are still discarded downstream.
+- **Domain re-verification pauses while a sending hold is on,** because the background refresh skips when either hold is active. No sending happens under a hold, and the dispatch gates check freshness again when sending resumes.
+- **Recovery approval trust boundary:** anyone with direct write access to the production database could insert an approval row. That access is already the production trust boundary; application-role separation (S4) is still pending.
+
+### 16.3 Recovery approval: why database-backed
+
+A file proves only that someone wrote JSON in the right shape. The approval now comes from an authenticated platform-admin session, is recorded by the server with its own clock, and is re-checked against the current admin list when used, so a removed admin's approvals stop working. No schema change was needed: the existing `PlatformAuditEvent` table holds it.
+
+### 16.4 Verification
+
+| Check | Result |
+|---|---|
+| Backend build, type check, `prisma validate` | Pass |
+| Backend unit tests | **388 passed**, 0 failed, 0 skipped (378 before; the new tests are in `phase7c-review.test.cjs`, and `managed-webhook-recovery-cli.test.cjs` was rewritten for `--approval-id`) |
+| Migration check | Pass: no drift, 21 migrations, 87 tables. No schema change in this round |
+| Full isolated runner (final) | **15 / 15 suites, 216 passed, 0 failed, 0 skipped**, 1,076 s of suite time; `sending-controls-postgres` 18/18, `phase7c-review-postgres` 7/7, `sending-integration` 17/17 including the 10k load test (10,000 captured, 470,261 ms) |
+| Frontend | No frontend source changed in this round (`git status` shows only the untracked build-info file), so the frontend checks were not rerun; CI runs them on the final commit |
+
+**Failures on the way, all recorded:**
+1. Unit test, M1 refresh throttle: the test's expectation was wrong. Shifting the test clock 5 minutes also made the "fresh" domain stale, and the code correctly checked it. The expectation was corrected to both domains (the assertion was not loosened: it lists exactly which domains are checked, in order).
+2. `phase7c-review-postgres` on its own: a syntax error in the new test (`await` inside a non-async callback). Fixed, then 7/7.
+3. Full run 1: `phase7c-review-postgres` failed once with `RECOVERY_SCOPE_APPROVAL_EXPIRED` on a freshly created approval. Cause, a **real defect**: PostgreSQL `TIMESTAMP(3)` rounds to the millisecond, so `createdAt` can be up to 1 ms ahead of the next `Date.now()`, and the strict "not in the future" check refused it. The same check would also have failed on ordinary clock skew between the API host and the operator's machine. Fix: up to 60 s of future skew is tolerated (`MAX_CLOCK_SKEW_MS`); the 7-day limit is unchanged; a new boundary test checks +1 ms and +60 s accepted, +60.001 s and +1 h refused, exactly 7 days accepted and 7 days + 1 ms refused.
+4. Full run 2: 14/14 suites passed, including the fixed review suite; `sending-integration` was killed by the runner timeout because the **test machine hit its critical battery level and Windows forced it to sleep** (Kernel-Power 524 at 04:12:20, sleep at 04:12:27, resume at 13:30). Not a code failure. Rerun on mains power.
+5. Full run 3: all passed (above).
+
+Evidence kept locally, not committed: final run `D:/campaign-os.tmp/webhook-qa-1796545901715-8e41f8295ce6/`; run 1 `…/webhook-qa-1796510937277-6b8b9650c5c6/`; run 2 `…/webhook-qa-1796511604052-0d817c099700/`; single-suite runs `…/webhook-qa-1796510787092-835319f587c1/` (syntax error), `…/webhook-qa-1796510890686-ef5e57235c25/` and `…/webhook-qa-1796510813749-44a38ac97c9d/` (passes).
 
 Still not verified: real delivery and DKIM, SPF and DMARC on received mail (Phase 7D).

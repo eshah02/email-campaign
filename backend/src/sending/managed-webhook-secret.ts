@@ -88,3 +88,15 @@ export async function recordSharedWebhook(db:any,webhookId:string,secret:string)
   const encryptedSecrets=encryptCredentials(RECORD_SCOPE,RECORD_KEY,{secrets:JSON.stringify(secrets)});
   await db.platformWebhookSecret.upsert({where:{id:MANAGED_WEBHOOK_RECORD},create:{id:MANAGED_WEBHOOK_RECORD,webhookId,encryptedSecrets},update:{webhookId,encryptedSecrets}});
 }
+
+/** L3 (per relay): the retained-secret list after replacing `current` with `next`. Keeps retired
+ *  secrets still inside the grace period (never `next` or `current` twice), adds `current` as
+ *  retired now, and returns null when MAX_RELAY_RETAINED still-valid secrets are already kept, so the
+ *  caller refuses the rotation instead of dropping a secret that may still be in use. The result
+ *  never exceeds MAX_RELAY_RETAINED entries, the most the event receiver accepts. */
+export const MAX_RELAY_RETAINED=10;
+export function rotateRelaySecrets(previous:unknown,current:string,next:string,now=Date.now(),env:NodeJS.ProcessEnv=process.env):{secret:string;retiredAt:string}[]|null{
+  const retained=retainedEntries(Array.isArray(previous)?previous as SecretEntry[]:[],now,env).filter(e=>e.secret!==next&&e.secret!==current);
+  if(retained.length>=MAX_RELAY_RETAINED)return null;
+  return [...retained,{secret:current,retiredAt:new Date(now).toISOString()}];
+}

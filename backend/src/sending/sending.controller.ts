@@ -11,13 +11,14 @@ import { boolean,clean,fail,object } from './security';
 import { escapeHtml } from '../campaigns/email-document';
 import { SenderGrants } from './sender-authorization';
 import { PlatformSendingAdmin } from './platform-admin';
-import { WebhookRateLimiter, type WebhookTicket } from './webhook-rate-limit';
+import { WebhookRateLimiter, WebhookReplayGuard, webhookReplayKey, type WebhookTicket } from './webhook-rate-limit';
 import { isPlatformAdmin } from './sending-policy';
 const admins=['OWNER','ADMIN'];
 @Controller()
 export class SendingController{
   readonly platform:PlatformSendingAdmin;
   readonly webhookLimiter=new WebhookRateLimiter();
+  readonly webhookReplays=new WebhookReplayGuard();
   constructor(readonly db:Database,readonly setup:SendingSetupService,readonly sending:SendingService,readonly events:SendingEventsService){this.platform=new PlatformSendingAdmin(setup);}
   private async access(req:Request,w:string,write=false){if(write)protectOrigin(req);const actor=session(req);req.res?.setHeader('Cache-Control','private, no-store');const member=await this.db.membership.findUnique({where:{workspaceId_userId:{workspaceId:w,userId:actor.sub}}});if(!member||member.status!=='ACTIVE'||write&&!admins.includes(member.role))fail('Sending access denied',403);await this.setup.limit('sending-api:'+w+':'+actor.sub+':'+(write?'write':'read'),write?30:300,60000);return member!;}
   @Get('workspaces/:workspaceId/sending/onboarding') async onboardingConfig(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);return this.setup.onboarding.configuration();}
@@ -53,8 +54,9 @@ export class SendingController{
   @Get('platform/sending/workspaces/:w') async platformReview(@Req()r:Request,@Param('w')w:string){await this.platformAdmin(r,false);return this.platform.review(w);}
   @Post('platform/sending/workspaces/:w/reactivate') async platformReactivate(@Req()r:Request,@Param('w')w:string,@Body()b:unknown){return this.platform.reactivate(w,await this.platformAdmin(r,true),b);}
   @Post('platform/sending/workspaces/:w/suspend') async platformSuspend(@Req()r:Request,@Param('w')w:string,@Body()b:unknown){return this.platform.suspend(w,await this.platformAdmin(r,true),b);}
+  @Post('platform/sending/recovery-approvals') async platformRecoveryApproval(@Req()r:Request,@Body()b:unknown){return this.platform.recoveryApproval(await this.platformAdmin(r,true),b);}
   @Post('platform/sending/workspaces/:w/approval') async platformApproval(@Req()r:Request,@Param('w')w:string,@Body()b:unknown){return this.platform.approval(w,await this.platformAdmin(r,true),b);}
-  @Post('platform/sending/suspension') async platformSuspension(@Req()r:Request,@Body()raw:unknown){protectOrigin(r);const actor=session(r);if(!isPlatformAdmin(actor.sub))fail('Platform administrator access required',403);const b=object(raw,['suspended','reason']);const suspended=boolean(b.suspended),reason=clean(b.reason??'','suspension reason',500,suspended);
+  @Post('platform/sending/suspension') async platformSuspension(@Req()r:Request,@Body()raw:unknown){protectOrigin(r);const actor=session(r);if(!isPlatformAdmin(actor.sub))fail('Platform administrator access required',403);const b=object(raw,['suspended','reason']);/* Final-review: a written reason is required both to turn the global switch on and to lift it. */const suspended=boolean(b.suspended),reason=clean(b.reason??'',suspended?'suspension reason':'reason for lifting the suspension',500,true);
     // L6: the kill-switch change and its audit record (actor, old and new state) commit together.
     return this.db.$transaction(async tx=>{const old=await tx.platformSendingControl.findUnique({where:{id:'global'}});const row=await tx.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended,reason},update:{suspended,reason}});await tx.platformAuditEvent.create({data:{actorUserId:actor.sub,action:'sending.platform.global_suspension_changed',metadata:{suspended,reason,previousSuspended:old?.suspended??null,previousReason:old?.reason??null}}});return row;});}
   private page(res:Response,title:string,body:string){res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="background:#f1f5f9;color:#243047;font:16px Arial;line-height:1.7;padding:8vh 20px"><main style="max-width:480px;background:white;border-radius:14px;margin:auto;padding:36px"><small style="letter-spacing:2px;color:#64748b">EMAILGENZ</small><h1 style="font-size:25px">${title}</h1>${body}</main></body></html>`);}
@@ -74,9 +76,10 @@ export class SendingController{
     // against the cached shared secret, no per-request database read) bypasses the unauthenticated
     // budget; every other request counts against it until it proves a valid signature, and is then
     // refunded, so junk traffic cannot use up capacity that genuine events need.
-    let ticket:WebhookTicket|null=null;
-    try{if(provider==='resend-managed'&&await managedSignatureValid(this.db,(r as any).rawBody,r.headers))this.webhookLimiter.takeVerified(provider);else ticket=this.webhookLimiter.take(provider,String(r.ip||'unknown'));}catch(e){r.res?.setHeader('Retry-After',String((e as any).getResponse?.().retryAfterSeconds||60));throw e}
-    const result=await this.receiveWebhook(r,provider,relayId);this.webhookLimiter.verified(ticket);return result;}
+    // Final-review M3: an exact replay of an already verified request gets no bypass and no refund.
+    let ticket:WebhookTicket|null=null;const replayKey=webhookReplayKey(provider,r.headers as any),replay=this.webhookReplays.seen(replayKey);
+    try{if(provider==='resend-managed'&&!replay&&await managedSignatureValid(this.db,(r as any).rawBody,r.headers))this.webhookLimiter.takeVerified(provider);else ticket=this.webhookLimiter.take(provider,String(r.ip||'unknown'));}catch(e){r.res?.setHeader('Retry-After',String((e as any).getResponse?.().retryAfterSeconds||60));throw e}
+    const result=await this.receiveWebhook(r,provider,relayId);this.webhookReplays.record(replayKey);if(!replay)this.webhookLimiter.verified(ticket);return result;}
   private async receiveWebhook(r:Request,provider:string,relayId:string){
     if(provider==='resend-managed')return receiveManagedResend(this.db,this.sending,(r as any).rawBody,r.headers);if(provider==='resend')return receiveResend(this.db,this.sending,relayId,(r as any).rawBody,r.headers);const timestamp=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-timestamp':'x-campaignos-timestamp']||''),signature=String(r.headers[provider==='sendgrid'?'x-twilio-email-event-webhook-signature':'x-campaignos-signature']||'');return this.events.receive(provider,relayId,(r as any).rawBody,timestamp,signature);}
 }

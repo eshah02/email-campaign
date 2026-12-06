@@ -206,3 +206,103 @@ test('M3 spoofed X-Forwarded-For cannot choose the client key: hops 0 ignores it
   assert.equal(await clientIp(1,{'x-forwarded-for':'1.1.1.1, 2.2.2.2, 203.0.113.9'}),'203.0.113.9','extra left-hand entries are ignored');
   assert.equal(await clientIp(2,spoof),'6.6.6.6','two trusted hops read two entries; only correct if two proxies really exist');
 });
+
+// ================= Final independent review =================
+require('reflect-metadata');
+const {SendingService}=require('../dist/sending/sending.service');
+const {WebhookReplayGuard,webhookReplayKey,REPLAY_TTL_MS,MAX_REPLAY_ENTRIES}=require('../dist/sending/webhook-rate-limit');
+const {encryptCredentials}=require('../dist/sending/security');
+const {receiveResend}=require('../dist/sending/resend-events');
+
+// A database double for the real safeguards() and refreshDispatchEvidence() code paths.
+function safeguardDb(jobs,{counts={}}={}){
+  const wheres=[];
+  return {wheres,platformSendingControl:{findUnique:async()=>null},campaignSendJob:{findMany:async()=>jobs},
+    campaignRecipient:{groupBy:async()=>[],count:async a=>{wheres.push(a.where);if(a.where.complainedAt)return counts.complaints||0;if(a.where.bouncedAt)return counts.bounced||0;return counts.attempts||0;}}};
+}
+const settings={complaintLimit:1,bouncePercent:5,bounceMinimum:20,healthWindowStartedAt:null};
+const sharedDomain=(id,ageMs)=>({id,workspaceId:'w',disabledAt:null,lastCheckedAt:new Date(Date.now()-ageMs),dnsEvidence:null});
+const job=(id,state,domain,mode='RESEND')=>({id,workspaceId:'w',state,mode,automationExecutionId:null,sender:{sendingDomainId:domain.id,sendingDomain:domain},relay:{id:'r-'+id,mode:'SMTP',workspaceId:'w'}});
+
+test('Final M1: tick() runs the real safeguards step and still prepares and claims while domain verification hangs',async()=>{
+  const d=sharedDomain('d-shared',3600000),jobs=[job('j1','QUEUED',d),job('j2','RUNNING',d),job('j3','QUEUED',d,'SMTP')];
+  const db=safeguardDb(jobs);let release;const hang=new Promise(r=>{release=r});const verified=[];
+  const setup={settings:async()=>settings,verifyDomain:async(w,id)=>{verified.push(id);await hang;},refreshConnection:async()=>{},pause:async()=>{}};
+  const svc=new SendingService(db,{},setup,{},{},{}),calls={prepare:0,claim:0};
+  Object.assign(svc,{recover:async()=>{},finalize:async()=>{},prepare:async()=>{calls.prepare++},claim:async()=>{calls.claim++;return null},process:async()=>{}}); // safeguards is NOT replaced
+  const started=Date.now();await svc.tick();await Promise.all([...svc.active.values()]);
+  assert.ok(Date.now()-started<1000,'tick returned while verification is still hanging');
+  assert.equal(calls.prepare,1);assert.ok(calls.claim>=1,'workers claimed');
+  assert.ok(db.wheres.length>0,'the real safeguards step ran (it counted recipients)');
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(verified,['d-shared'],'one background check for the domain the three jobs share');
+  release();await svc.onModuleDestroy();
+});
+test('Final M1: safeguards() itself never verifies domains',async()=>{
+  const d=sharedDomain('d1',3600000),verified=[];
+  const svc=new SendingService(safeguardDb([job('a','QUEUED',d),job('b','RUNNING',d)]),{},{settings:async()=>settings,verifyDomain:async(w,id)=>{verified.push(id)},pause:async()=>{}},{},{},{});
+  await svc.safeguards();assert.deepEqual(verified,[]);
+});
+test('Final M1: the background refresh checks each shared domain once, keeps the 5-minute freshness for running jobs and throttles repeats',async()=>{
+  const stale=sharedDomain('d-stale',6*60000),fresh=sharedDomain('d-fresh',2*60000),upcoming=sharedDomain('d-upcoming',10*60000);
+  const jobs=[job('1','QUEUED',stale),job('2','RUNNING',stale),job('3','QUEUED',stale),job('4','QUEUED',fresh),job('5','PREPARING',upcoming)];
+  const verified=[],svc=new SendingService(safeguardDb(jobs),{},{verifyDomain:async(w,id)=>{verified.push(id)},refreshConnection:async()=>{}},{},{},{});
+  const now=Date.now();assert.equal(await svc.refreshDispatchEvidence(now),1);
+  assert.deepEqual(verified,['d-stale'],'stale running domain once; fresh (<5 min) and upcoming (<45 min) skipped');
+  assert.equal(await svc.refreshDispatchEvidence(now+60000),0,'not re-checked a minute later');
+  assert.equal(await svc.refreshDispatchEvidence(now+301000),2,'five minutes on: the stale domain again, and the formerly fresh one (now 7 minutes old)');assert.deepEqual(verified,['d-stale','d-stale','d-fresh'],'the upcoming job (15 minutes old, under 45) is still skipped');
+});
+test('Final M6/L5 (unit): post-reactivation bounces count only messages processed in the window; the suspension goes through a transaction',async()=>{
+  const since=new Date(Date.now()-60000),d=sharedDomain('d',0);
+  const db=safeguardDb([job('j','RUNNING',d)],{counts:{attempts:30,bounced:10}});let txUsed=0;const writes=[];
+  db.$transaction=async fn=>{txUsed++;return fn({workspaceSendingSetting:{findUnique:async()=>({suspended:false,suspensionReason:null,suspendedBy:null}),updateMany:async a=>{writes.push(a);return {count:1}}},auditEvent:{create:async a=>{writes.push(a)}}})};
+  const svc=new SendingService(db,{},{settings:async()=>({...settings,bounceMinimum:20,healthWindowStartedAt:since}),pause:async()=>{}},{},{},{});
+  await svc.safeguards();
+  const bounceWhere=db.wheres.find(w=>w.bouncedAt);assert.deepEqual(bounceWhere.bouncedAt,{gte:since});assert.deepEqual(bounceWhere.processedAt,{gte:since});
+  assert.equal(txUsed,1,'suspension and audit in one transaction');assert.equal(writes.length,2);assert.equal(writes[1].data.action,'sending.platform.suspended');
+});
+
+// ---------- M3: replay protection ----------
+test('Final M3: replay keys bind the signature headers; unsigned requests have none',()=>{
+  const h={'svix-id':'msg_1','svix-timestamp':'1700000000','svix-signature':'v1,abc'};
+  assert.equal(webhookReplayKey('resend-managed',{}),null);
+  assert.equal(webhookReplayKey('resend-managed',h),webhookReplayKey('resend-managed',{...h}));
+  for(const changed of [{'svix-timestamp':'1700000001'},{'svix-id':'msg_2'},{'svix-signature':'v1,abd'}])assert.notEqual(webhookReplayKey('resend-managed',h),webhookReplayKey('resend-managed',{...h,...changed}));
+  assert.notEqual(webhookReplayKey('resend',h),webhookReplayKey('resend-managed',h),'scoped per route');
+  assert.ok(webhookReplayKey('sendgrid',{'x-twilio-email-event-webhook-signature':'s','x-twilio-email-event-webhook-timestamp':'1'}));
+  assert.ok(webhookReplayKey('signed',{'x-campaignos-signature':'s','x-campaignos-timestamp':'1'}));
+});
+test('Final M3: the replay guard remembers verified requests for the TTL and stays bounded',()=>{
+  const c=clock(),g=new WebhookReplayGuard(c.now);assert.equal(g.seen(null),false);g.record(null);assert.equal(g.size,0);
+  g.record('k');assert.equal(g.seen('k'),true);c.t+=REPLAY_TTL_MS-1;assert.equal(g.seen('k'),true);c.t+=2;assert.equal(g.seen('k'),false,'forgotten after the TTL (> the 5-minute signature tolerance)');
+  assert.ok(REPLAY_TTL_MS>300000);
+  for(let i=0;i<MAX_REPLAY_ENTRIES+500;i++)g.record('x'+i);assert.ok(g.size<=MAX_REPLAY_ENTRIES);
+});
+
+// ---------- L3: per-relay secret rotation and verification ----------
+test('Final L3: per-relay rotation keeps only in-grace secrets, retires the current one and refuses to drop a valid secret',()=>{
+  const now=Date.parse('2026-12-06T12:00:00Z'),h=3600000,iso=t=>new Date(t).toISOString();
+  const prev=[{secret:'recent',retiredAt:iso(now-h)},{secret:'expired',retiredAt:iso(now-73*h)},'legacy-bare',{secret:'next',retiredAt:iso(now-h)}];
+  assert.deepEqual(secretMod.rotateRelaySecrets(prev,'current','next',now,{}),[{secret:'recent',retiredAt:iso(now-h)},{secret:'current',retiredAt:iso(now)}]);
+  assert.deepEqual(secretMod.rotateRelaySecrets(null,'current','next',now,{}),[{secret:'current',retiredAt:iso(now)}]);
+  const full=Array.from({length:10},(_,i)=>({secret:'s'+i,retiredAt:iso(now-h)}));assert.equal(secretMod.rotateRelaySecrets(full,'current','next',now,{}),null,'refused rather than dropping a valid secret');
+  const nine=full.slice(0,9),out=secretMod.rotateRelaySecrets(nine,'current','next',now,{});assert.equal(out.length,10,'never more than the receiver accepts');
+});
+test('Final L3: the real per-relay receiver accepts the current and in-grace secrets and rejects expired and legacy ones',async()=>{
+  const ws='11111111-1111-4111-8111-111111111111',relayId='22222222-2222-4222-8222-222222222222',h=3600000,iso=t=>new Date(t).toISOString();
+  const S=n=>'whsec_'+Buffer.alloc(32,n).toString('base64'),[current,recent,expired,legacy]=[S(21),S(22),S(23),S(24)];
+  const credentials=encryptCredentials(ws,relayId,{webhookSecret:current,previousWebhookSecrets:JSON.stringify([{secret:recent,retiredAt:iso(Date.now()-h)},{secret:expired,retiredAt:iso(Date.now()-100*h)},legacy])});
+  const db={smtpRelayConnection:{findUnique:async()=>({id:relayId,workspaceId:ws,mode:'RESEND',webhookProvider:'resend',credentials})}};
+  const raw=Buffer.from('not json'),outcome=async secret=>{const id='msg_'+randomUUID(),ts=String(Math.floor(Date.now()/1000));try{await receiveResend(db,{},relayId,raw,{'svix-id':id,'svix-timestamp':ts,'svix-signature':sign(secret,id,ts,raw)});return 'accepted'}catch(e){return e.outcome||e.message}};
+  // A valid signature gets past verification and stops at the JSON check; an invalid one is refused at the signature.
+  assert.equal(await outcome(current),'JSON_INVALID');assert.equal(await outcome(recent),'JSON_INVALID');
+  assert.equal(await outcome(expired),'SIGNATURE_INVALID');assert.equal(await outcome(legacy),'SIGNATURE_INVALID');
+});
+
+test('Final review: recovery approvals tolerate only small clock skew; the 7-day maximum age is unchanged',()=>{
+  const {parseRecoveryScope,MAX_CLOCK_SKEW_MS}=require('../dist/sending/managed-webhook-recovery-scope');const now=Date.parse('2026-12-06T12:00:00.000Z');
+  const scope=at=>({workspaceId:'11111111-1111-4111-8111-111111111111',workspaceName:'Tenant',domain:'mail.example.test',providerDomainId:'22222222-2222-4222-8222-222222222222',approvedBy:'admin-user',ticket:'OPS-1',approvedAt:new Date(at).toISOString()});
+  assert.equal(MAX_CLOCK_SKEW_MS,60000);
+  for(const at of [now+1,now+MAX_CLOCK_SKEW_MS,now,now-7*86400000])assert.equal(parseRecoveryScope(scope(at),now).ticket,'OPS-1',new Date(at).toISOString());
+  for(const at of [now+MAX_CLOCK_SKEW_MS+1,now+3600000,now-7*86400000-1])assert.throws(()=>parseRecoveryScope(scope(at),now),e=>e.code==='RECOVERY_SCOPE_APPROVAL_EXPIRED',new Date(at).toISOString());
+});

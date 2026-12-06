@@ -126,15 +126,43 @@ test('Phase 7C review fixes use an isolated database only',{timeout:300000},asyn
     assert.notEqual((await db.platformSendingControl.findUnique({where:{id:'global'}}))?.suspended,true,'global switch unchanged when its audit fails');
     assert.equal(await db.platformAuditEvent.count(),0);
     await good('admin','/platform/sending/suspension','POST',{suspended:true,reason:'Incident drill (QA)'});
-    await good('admin','/platform/sending/suspension','POST',{suspended:false});
+    // Final review: lifting the global switch needs a written reason too.
+    for(const body of [{suspended:false},{suspended:false,reason:'   '}])assert.equal((await request('admin','/platform/sending/suspension','POST',body)).status,400);
+    assert.equal((await db.platformSendingControl.findUnique({where:{id:'global'}})).suspended,true,'still on after refused lifts');
+    await good('admin','/platform/sending/suspension','POST',{suspended:false,reason:'Drill complete (QA)'});
     const events=await db.platformAuditEvent.findMany({orderBy:{createdAt:'asc'}});assert.equal(events.length,2);
     assert.ok(events.every(e=>e.action==='sending.platform.global_suspension_changed'&&e.actorUserId===adminId));
     assert.equal(events[0].metadata.suspended,true);assert.equal(events[0].metadata.previousSuspended,false);assert.equal(events[0].metadata.reason,'Incident drill (QA)');
-    assert.equal(events[1].metadata.suspended,false);assert.equal(events[1].metadata.previousSuspended,true);
+    assert.equal(events[1].metadata.suspended,false);assert.equal(events[1].metadata.previousSuspended,true);assert.equal(events[1].metadata.reason,'Drill complete (QA)');
     assert.equal((await db.platformSendingControl.findUnique({where:{id:'global'}})).suspended,false);
    }finally{
     await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS qa_block_audit ON "${schema}"."AuditEvent"`);await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS qa_block_platform_audit ON "${schema}"."PlatformAuditEvent"`);await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${schema}".qa_block_audit()`);
    }
+  });
+
+  await t.test('Final review: managed-webhook recovery needs a database-backed approval from a platform administrator',async()=>{
+   const {loadRecoveryApproval,verifyReviewedRecoveryScope,RECOVERY_APPROVAL_ACTION}=require('../dist/sending/managed-webhook-recovery-scope');
+   const name='Recovery tenant',w=await workspace(null,name),domain='recover-'+Date.now()+'.example.test',provider=randomUUID();
+   const sd=await db.sendingDomain.create({data:{workspaceId:w,domain,status:'VERIFIED',dnsVerifiedAt:new Date()}});
+   await db.managedSendingDomain.create({data:{domain,workspaceId:w,sendingDomainId:sd.id,providerDomainId:provider}});
+   const body={workspaceId:w,domain,providerDomainId:provider,ticket:'OPS-QA-1',reason:'Reviewed recovery (QA)'};
+   assert.equal((await request('owner','/platform/sending/recovery-approvals','POST',body)).status,403,'tenants cannot approve');
+   assert.equal((await request('','/platform/sending/recovery-approvals','POST',body)).status,401);
+   assert.equal((await request('admin','/platform/sending/recovery-approvals','POST',{...body,providerDomainId:randomUUID()})).status,409,'binding must match');
+   assert.equal((await request('admin','/platform/sending/recovery-approvals','POST',{...body,workspaceId:ws})).status,409,'another workspace does not own the binding');
+   assert.equal((await request('admin','/platform/sending/recovery-approvals','POST',{...body,ticket:'has spaces'})).status,400);
+   assert.equal((await request('admin','/platform/sending/recovery-approvals','POST',{...body,reason:''})).status,400,'a reason is required');
+   const created=await good('admin','/platform/sending/recovery-approvals','POST',body);
+   const row=await db.platformAuditEvent.findUniqueOrThrow({where:{id:created.approvalId}});assert.equal(row.action,RECOVERY_APPROVAL_ACTION);assert.equal(row.actorUserId,adminId);assert.equal(row.metadata.workspaceName,name);
+   const scope=await loadRecoveryApproval(db,created.approvalId,[adminId]);assert.equal(scope.workspaceId,w);assert.equal(scope.approvedBy,adminId);
+   assert.deepEqual(await verifyReviewedRecoveryScope(db,scope),{id:w});
+   await assert.rejects(()=>loadRecoveryApproval(db,created.approvalId,['someoneelse01']),e=>e.code==='RECOVERY_APPROVER_NOT_PLATFORM_ADMIN');
+   await assert.rejects(()=>loadRecoveryApproval(db,randomUUID(),[adminId]),e=>e.code==='RECOVERY_APPROVAL_NOT_FOUND');
+   await db.platformAuditEvent.update({where:{id:created.approvalId},data:{createdAt:new Date(Date.now()-8*86400000)}});
+   await assert.rejects(()=>loadRecoveryApproval(db,created.approvalId,[adminId]),e=>e.code==='RECOVERY_SCOPE_APPROVAL_EXPIRED');
+   // A tenant renaming its workspace after approval invalidates the scope check.
+   await db.platformAuditEvent.update({where:{id:created.approvalId},data:{createdAt:new Date()}});await db.workspace.update({where:{id:w},data:{name:'Renamed'}});
+   await assert.rejects(async()=>verifyReviewedRecoveryScope(db,await loadRecoveryApproval(db,created.approvalId,[adminId])),e=>e.code==='REVIEWED_WORKSPACE_NAME_REQUIRED');
   });
 
   await t.test('M3: webhook limits are isolated per provider route and cannot be bypassed with forwarded headers',async()=>{

@@ -1,6 +1,6 @@
 import { releaseLapsedReservation, reservationExpiry, UNAVAILABLE_MESSAGE } from './domain-reservation';
 import { domainCheckOutcome } from './domain-status';
-import { retainedEntries } from './managed-webhook-secret';
+import { rotateRelaySecrets } from './managed-webhook-secret';
 import { effectiveThresholds, PLATFORM_APPROVAL_MESSAGE, platformApprovalRequired, platformImposed, thresholdCeilings } from './sending-policy';
 import { databaseUnavailable, managedOnboardingEnabled } from './managed-provider';
 import { recordChecks, setupReadiness, setupRecords } from './domain-setup-readiness';
@@ -100,7 +100,7 @@ export class SendingSetupService{
     if(credentials.managedDomain)fail('This connection is managed by domain setup. Do not replace its credentials.',409);
     if(b.webhookId){const webhookId=clean(b.webhookId,'Resend webhook ID',36,true);if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(webhookId))fail('Use the Resend webhook UUID');credentials.webhookId=webhookId;}
     if(b.apiKey)credentials.apiKey=clean(b.apiKey,'Resend campaign API key',220,true);
-    if(b.webhookSecret){const nextSecret=clean(b.webhookSecret,'Resend webhook signing secret',500,true);if(credentials.webhookSecret&&nextSecret!==credentials.webhookSecret){const retained=retainedEntries(JSON.parse(credentials.previousWebhookSecrets||'[]')).filter(e=>e.secret!==nextSecret&&e.secret!==credentials.webhookSecret);if(retained.length>=10)fail('Too many recent webhook-key rotations. Wait for older keys to expire before rotating again.');/* L3: the replaced key verifies only during the grace period after it was retired. */credentials.previousWebhookSecrets=JSON.stringify([...retained,{secret:credentials.webhookSecret,retiredAt:new Date().toISOString()}])}credentials.webhookSecret=nextSecret;}
+    if(b.webhookSecret){const nextSecret=clean(b.webhookSecret,'Resend webhook signing secret',500,true);if(credentials.webhookSecret&&nextSecret!==credentials.webhookSecret){/* L3: the replaced key verifies only during the grace period after it was retired. */const rotated=rotateRelaySecrets(JSON.parse(credentials.previousWebhookSecrets||'[]'),credentials.webhookSecret,nextSecret);if(!rotated)fail('Too many recent webhook-key rotations. Wait for older keys to expire before rotating again.');credentials.previousWebhookSecrets=JSON.stringify(rotated)}credentials.webhookSecret=nextSecret;}
     if(!/^re_[A-Za-z0-9_-]{10,200}$/.test(credentials.apiKey||''))fail('A dedicated Resend campaign API key is required');
     if(credentials.webhookSecret&&(!/^whsec_[A-Za-z0-9+/=]+$/.test(credentials.webhookSecret)||Buffer.from(credentials.webhookSecret.slice(6),'base64').length<24))fail('A valid Resend webhook signing secret is required');
     const data={label:clean(b.label??old?.label,'connection label',120,true),mode:'RESEND',host:'api.resend.com',port:443,tlsMode:'HTTPS',credentials:encryptCredentials(w,relayId,credentials),allowedDomains:[domain],providerReference:reference,webhookProvider:'resend',dkimAttested:false,enabled:boolean(b.enabled,old?.enabled??true),perMinute:integer(b.perMinute,old?.perMinute??20,1,120),perDay:integer(b.perDay,old?.perDay??500,1,10000),maxConnections:integer(b.maxConnections,old?.maxConnections??1,1,3),status:'UNTESTED',testedVersion:null,lastFailure:null};

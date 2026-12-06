@@ -17,7 +17,8 @@ export const UNAVAILABLE_MESSAGE='This domain is unavailable. Contact support if
  *  Returns true if released, false if there is nothing to release (no row, or already the
  *  claimant's). Throws 409 when the domain is held (unexpired, verified or with setup). */
 export async function releaseLapsedReservation(db:any,domain:string,claimant:string):Promise<boolean>{
-  return db.$transaction(async(tx:any)=>{
+  let refused=null as Record<string,unknown>|null;
+  const released=await db.$transaction(async(tx:any)=>{
     const [row]=await tx.$queryRaw`SELECT id FROM "SendingDomain" WHERE domain=${domain} FOR UPDATE`;if(!row)return false;
     const d=await tx.sendingDomain.findUnique({where:{id:row.id}});if(!d||d.workspaceId===claimant)return false;
     if(!reservationLapsed(d))fail(UNAVAILABLE_MESSAGE,409);
@@ -26,8 +27,10 @@ export async function releaseLapsedReservation(db:any,domain:string,claimant:str
       tx.senderAddress.count({where:{sendingDomainId:d.id}}),tx.managedSendingDomain.count({where:{OR:[{domain},{sendingDomainId:d.id}]}}),
       tx.reputationSnapshot.count({where:{domainId:d.id}}),tx.postmasterConnection.count({where:{domainId:d.id}})]);
     // L8: the same neutral message as an unexpired reservation, so a workspace cannot learn another
-    // workspace's setup progress. The specific cause is recorded for support below.
-    if(senders||binding||reputation||postmaster){await db.auditEvent.create({data:{workspaceId:d.workspaceId,action:'sending.domain-reservation-claim-refused',metadata:{domainId:d.id,cause:'SETUP_STARTED',senders,binding,reputation,postmaster}}}).catch(()=>undefined);fail(UNAVAILABLE_MESSAGE,409);}
+    // workspace's setup progress. Final review: the specific cause is recorded for support in the
+    // platform audit log after this transaction ends (never in the holder's workspace log, which a
+    // claimant could otherwise fill, and never while the row lock is held).
+    if(senders||binding||reputation||postmaster){refused={domainId:d.id,holderWorkspaceId:d.workspaceId,claimantWorkspaceId:claimant,cause:'SETUP_STARTED',senders,binding,reputation,postmaster};return false;}
     // Unverified-only artefacts never block: drop the domain from relay allow-lists (the relay's
     // version is unchanged, so its other domains and in-flight submissions are unaffected) and
     // delete DNS health snapshots, which reference the domain row without cascading.
@@ -39,4 +42,6 @@ export async function releaseLapsedReservation(db:any,domain:string,claimant:str
     await tx.auditEvent.create({data:{workspaceId:d.workspaceId,action:'sending.domain-reservation-released',metadata:{domain,domainId:d.id,reservedAt:d.createdAt,expiredAt:d.reservationExpiresAt,reason:'UNVERIFIED_RESERVATION_EXPIRED',relayEntriesRemoved:relays.length,healthSnapshotsDeleted:snapshots.count}}});
     return true;
   },{isolationLevel:'Serializable',timeout:10000});
+  if(refused){await db.platformAuditEvent.create({data:{action:'sending.domain-reservation-claim-refused',metadata:refused}}).catch(()=>undefined);fail(UNAVAILABLE_MESSAGE,409);}
+  return released;
 }
