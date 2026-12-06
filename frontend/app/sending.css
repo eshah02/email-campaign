@@ -199,6 +199,9 @@
 .domain-counts div{padding:10px 12px;border:1px solid var(--border-soft);border-radius:10px;background:var(--surface-raised)}
 .domain-counts dt{color:var(--text-secondary);font-size:12px}.domain-counts dd{margin:2px 0 0;font-size:20px;font-weight:700}
 .domain-card-hint{margin:0;color:var(--text-secondary);font-size:13px;line-height:1.5}
+/* Phase 7C: actionable DNS failures and the platform approval notice */
+.domain-card-failures{margin:0;padding-left:18px;color:var(--danger,#b42318);font-size:13px;line-height:1.5}
+.platform-approval-note{margin:6px 0 0;font-size:13px;font-weight:600}
 .domain-card-resume{margin-top:0}
 .sending-advanced-note{margin:6px 0 0;color:var(--text-muted);font-size:12px}
 @media(max-width:1000px){.readiness-summary{grid-template-columns:1fr}}

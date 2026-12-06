@@ -1,3 +1,4 @@
+import { complaintThresholdReached, platformSuspend } from './sending-policy';
 import { Injectable } from '@nestjs/common';
 import { Database } from '../database';
 import { SendingService } from './sending.service';
@@ -43,7 +44,7 @@ export class SendingEventsService{
         await tx.campaignRecipient.update({where:{id:r.id},data});
         await tx.deliveryEvent.create({data:{workspaceId:r.workspaceId,campaignId:job.campaignId,recipientId:r.id,contactId:r.contactId,contactWorkspaceId:r.contactId?r.workspaceId:null,providerEventId,eventType:type,occurredAt:occurred,details:{source:provider,providerEventId:eventId,softBounce:event.type==='soft_bounce'||provider==='sendgrid'&&event.event==='bounce'&&String(event.status||'').startsWith('4.'),reason:typeof event.reason==='string'?event.reason.slice(0,300):null,rawType:String(event.event||event.type||'').slice(0,50),enhancedCode:typeof event.status==='string'?event.status.slice(0,20):null}}});
         if(['BOUNCED','COMPLAINED','UNSUBSCRIBED'].includes(type))await this.delivery.suppress(tx,r.workspaceId,r.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'unsubscribed','signed-provider-event',r.contactId);
-        if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:r.workspaceId},create:{workspaceId:r.workspaceId},update:{}});const complaints=await tx.campaignRecipient.count({where:{workspaceId:r.workspaceId,complainedAt:{not:null}}});if(complaints>=setting.complaintLimit)await tx.workspaceSendingSetting.update({where:{workspaceId:r.workspaceId},data:{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD'}});}
+        if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:r.workspaceId},create:{workspaceId:r.workspaceId},update:{}});if(await complaintThresholdReached(tx,r.workspaceId,setting))await platformSuspend(tx,r.workspaceId,'COMPLAINT_THRESHOLD',{source:'provider-webhook'});}
         return true;
       });if(applied)processed++;else duplicates++;}catch(e){if((e as any).code==='P2002'){duplicates++;continue;}throw e;}
     }

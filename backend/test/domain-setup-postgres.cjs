@@ -90,7 +90,7 @@ test('phase 7B guided domain setup uses isolated PostgreSQL, a mocked provider a
    assert.deepEqual(s.blockers.filter(b=>b.group==='domain'),[]);
    assert.ok(s.blockers.some(b=>b.code==='MAILBOX_NOT_CONFIRMED'&&b.group==='sender'));assert.ok(s.blockers.some(b=>b.code==='SENDING_PAUSED_PLATFORM'));assert.ok(s.blockers.some(b=>b.code==='WORKSPACE_NOT_AUTHORIZED'));
    // A confirmed mailbox (written directly; no email is sent) still leaves sending paused.
-   await setup.updateSettings(ws,me,{smtpEnabled:true,authorized:true});
+   await setup.updateSettings(ws,me,{smtpEnabled:true,authorized:true});await require('./phase7c-fixtures.cjs').platformApproved(db,ws);
    const relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:s.relayId}});
    await db.senderAddress.create({data:{workspaceId:ws,sendingDomainId:d.id,relayId:relay.id,email:'hello@news.company.example.test',displayName:'QA',postalAddress:'1 Test Street',verificationStatus:'MAILBOX_CONFIRMED',verifiedAt:new Date(),confirmedRelayVersion:relay.version}});
    s=await good('owner',sp+'/onboarding/'+d.id);assert.equal(s.domainAuthenticated,true);assert.equal(s.readyToSend,false);assert.equal(s.stage,'AUTHENTICATED_SENDING_PAUSED');assert.deepEqual(s.blockers.map(b=>b.code),['SENDING_PAUSED_PLATFORM']);
@@ -134,7 +134,7 @@ test('phase 7B guided domain setup uses isolated PostgreSQL, a mocked provider a
    await reset();const taken=await req('other',osp+'/onboarding','POST',{domain:'news.company.example.test'});assert.equal(taken.status,409);
    assert.ok(!(await good('other',osp+'/domains')).items.some(x=>x.domain===d.domain));
    // Workspace B is authorised and unpaused; workspace A is not authorised. A must not become ready.
-   await setup.updateSettings(other,(await good('other','/auth/me')).user.id,{smtpEnabled:true,authorized:true});
+   await setup.updateSettings(other,(await good('other','/auth/me')).user.id,{smtpEnabled:true,authorized:true});await require('./phase7c-fixtures.cjs').platformApproved(db,other);
    await db.workspaceSendingSetting.update({where:{workspaceId:ws},data:{smtpEnabled:false}});
    let s=await good('owner',sp+'/onboarding/'+d.id);assert.equal(s.readyToSend,false);assert.ok(s.blockers.some(b=>b.code==='WORKSPACE_NOT_AUTHORIZED'));
    await db.workspaceSendingSetting.update({where:{workspaceId:ws},data:{smtpEnabled:true}});

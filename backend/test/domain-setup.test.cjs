@@ -84,7 +84,7 @@ function ready(over={}){
   const relay={id:'relay-a',workspaceId:w,mode:'RESEND',enabled:true,status:'CONNECTED',version:3,testedVersion:3,lastSuccessAt:ago(3600000),allowedDomains:[domain.domain],providerReference:'provider-domain-a',...over.relay};
   const binding={domain:domain.domain,workspaceId:w,sendingDomainId:domain.id,phase:'ACTIVE',relayId:relay.id,providerDomainId:'provider-domain-a',records:[{type:'TXT',name:'resend._domainkey.news',value:'p=key',status:'verified',purpose:'DKIM'},{type:'TXT',name:'send.news',value:'v=spf1 include:amazonses.com ~all',status:'verified',purpose:'SPF'},{type:'MX',name:'send.news',value:'feedback-smtp.example.test',priority:10,status:'verified',purpose:'SPF'}],...over.binding};
   const sender={id:'sender-a',workspaceId:w,sendingDomainId:domain.id,relayId:relay.id,email:'hello@news.company.com',disabledAt:null,verificationStatus:'MAILBOX_CONFIRMED',verifiedAt:ago(1000),confirmedRelayVersion:3,postalAddress:'1 Main St',...over.sender};
-  const settings={workspaceId:w,configured:true,smtpEnabled:true,platformSuspended:false,suspended:false,...over.settings};
+  const settings={workspaceId:w,configured:true,smtpEnabled:true,platformSuspended:false,suspended:false,platformApproved:true,...over.settings};
   return {workspaceId:w,domain,binding:over.binding===null?null:binding,relays:over.relays||[relay],senders:over.senders||[sender],settings,managedMethodEnabled:over.managedMethodEnabled??true,now:NOW};
 }
 const run=input=>setupReadiness(input);
@@ -101,6 +101,10 @@ test('both holds keep readyToSend false while domainAuthenticated stays true (se
   const both=run(ready({settings:{platformSuspended:true,suspended:true,smtpEnabled:false}}));assert.equal(both.domainAuthenticated,true);assert.equal(both.readyToSend,false);
   assert.deepEqual(codes(run(ready({managedMethodEnabled:false}))),['METHOD_NOT_ENABLED']);
   assert.deepEqual(codes(run(ready({settings:{smtpEnabled:false}}))),['WORKSPACE_NOT_AUTHORIZED']);
+  // Phase 7C (K-D3): a wrong ownership value is a fixable failure, not 'waiting for DNS'.
+  {const o=run(ready({domain:{status:'FAILED',dnsVerifiedAt:null,dnsEvidence:{owned:false}}}));assert.ok(codes(o).includes('OWNERSHIP_RECORD_MISMATCH'),JSON.stringify(codes(o)));assert.ok(!codes(o).includes('OWNERSHIP_NOT_VERIFIED'));assert.equal(o.stage,'NEEDS_ACTION');assert.equal(o.domainAuthenticated,false);}
+  // Phase 7C (K-S3): managed sending needs platform approval; it never affects domainAuthenticated.
+  {const o=run(ready({settings:{platformApproved:false}}));assert.deepEqual(codes(o),['PLATFORM_APPROVAL_REQUIRED']);assert.equal(o.domainAuthenticated,true);assert.equal(o.readyToSend,false);}
   assert.deepEqual(codes(run(ready({settings:{configured:false}}))),['WORKSPACE_NOT_AUTHORIZED']);
 });
 
@@ -157,6 +161,18 @@ test('existing SMTP (non-managed) domains: assessed with their own connection ru
   assert.equal(run({...base,domain:{...base.domain,dkimStatus:'MISSING'}}).domainAuthenticated,false);
   assert.equal(run({...base,relays:[]}).domainAuthenticated,false);
   const checks=recordChecks(base.domain,null,setupRecords(base.domain,null),NOW);assert.deepEqual(checks.spf,{group:'ok',code:'SPF_FOUND'});assert.deepEqual(checks.dkim,{group:'ok',code:'DKIM_FOUND'});
+  // M4: SMTP is not approval-gated, so an unapproved workspace does not get the approval blocker.
+  assert.ok(!codes(run({...base,settings:{...base.settings,platformApproved:false}})).includes('PLATFORM_APPROVAL_REQUIRED'));
+});
+
+test('M4: a customer-owned (BYOK) Resend connection shows the same platform-approval blocker that dispatch enforces',()=>{
+  const byok={id:'byok-a',workspaceId:'workspace-a',mode:'RESEND',enabled:true,status:'CONNECTED',version:1,testedVersion:1,lastSuccessAt:ago(1000),allowedDomains:['news.company.com'],providerReference:'customer-resend-domain'};
+  const base=ready({binding:null,relays:[byok],sender:{relayId:'byok-a',confirmedRelayVersion:1},settings:{platformApproved:false}});
+  const r=run(base);assert.ok(codes(r).includes('PLATFORM_APPROVAL_REQUIRED'),JSON.stringify(codes(r)));assert.equal(r.readyToSend,false);
+  assert.match(r.blockers.find(b=>b.code==='PLATFORM_APPROVAL_REQUIRED').message,/approve this workspace before it can send campaigns through Resend/);
+  const approved=run({...base,settings:{...base.settings,platformApproved:true}});assert.ok(!codes(approved).includes('PLATFORM_APPROVAL_REQUIRED'));
+  // Settings that belong to another workspace never count as approval.
+  assert.ok(codes(run({...base,settings:{...base.settings,platformApproved:true,workspaceId:'workspace-b'}})).includes('PLATFORM_APPROVAL_REQUIRED'));
 });
 
 test('incomplete configurations: new reservation, ownership only, provider pending',()=>{

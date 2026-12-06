@@ -13,13 +13,13 @@ const BASE_ENV={ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',EN
 function env(over={}){for(const [k,v] of Object.entries({...BASE_ENV,...over})){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
 function harness(o={}){
-  const state={platform:o.platform??null,setting:{workspaceId:W,smtpEnabled:true,suspended:false,...o.setting},buckets:new Map(),updates:[],audits:[],requests:[],platformCalls:0};
+  const state={platform:o.platform??null,setting:{workspaceId:W,smtpEnabled:true,suspended:false,platformApprovedAt:new Date(),...o.setting},buckets:new Map(),updates:[],audits:[],requests:[],platformCalls:0};
   const relay={id:RELAY,workspaceId:W,mode:'RESEND',enabled:true,status:'CONNECTED',version:3,testedVersion:3,allowedDomains:['news.example.test'],providerReference:PROVIDER,credentials:encryptCredentials(W,RELAY,{apiKey:'re_mock_domain_key',managedDomain:'news.example.test'}),...o.relay};
   const sender={id:SENDER,workspaceId:W,email:'hello@news.example.test',displayName:'QA',disabledAt:null,relayId:RELAY,relay,sendingDomain:{id:'d1',workspaceId:W,domain:'news.example.test',status:'VERIFIED',disabledAt:null},...o.sender};
   const tx={$executeRaw:async()=>0,sendRateBucket:{findUnique:async({where})=>state.buckets.get(where.key)||null,upsert:async({where,create,update})=>{const b=state.buckets.get(where.key);if(!b)state.buckets.set(where.key,{...create});else state.buckets.set(where.key,update.count?.increment?{...b,count:b.count+1}:{...b,...update});}}};
   const db={...tx,$transaction:async fn=>fn(tx),
     senderAddress:{findFirst:async({where})=>where.id===sender.id&&where.workspaceId===sender.workspaceId&&(where.disabledAt!==null||!sender.disabledAt)?sender:null,update:async a=>{state.updates.push(a);return sender;}},
-    workspaceSendingSetting:{upsert:async()=>({...state.setting})},
+    workspaceSendingSetting:{findUnique:async()=>({...state.setting}),upsert:async()=>({...state.setting})},
     platformSendingControl:{findUnique:async()=>{state.platformCalls++;return typeof state.platform==='function'?state.platform(state.platformCalls):state.platform;}},
     auditEvent:{create:async a=>{state.audits.push(a);}}};
   const svc=new SendingSetupService(db);
@@ -46,7 +46,7 @@ test('suspension truth table: DB kill switch and workspace suspension always win
 });
 
 test('UI availability mirrors every server gate',()=>{
-  const ok={sender:{disabledAt:null},domain:{domain:'news.example.test',status:'VERIFIED',disabledAt:null},relay:{mode:'RESEND',enabled:true,status:'CONNECTED',version:1,testedVersion:1,allowedDomains:['news.example.test'],providerReference:'p'},settings:{configured:true,smtpEnabled:true,suspended:false,platformControlSuspended:false}};
+  const ok={sender:{disabledAt:null},domain:{domain:'news.example.test',status:'VERIFIED',disabledAt:null},relay:{mode:'RESEND',enabled:true,status:'CONNECTED',version:1,testedVersion:1,allowedDomains:['news.example.test'],providerReference:'p'},settings:{configured:true,smtpEnabled:true,suspended:false,platformControlSuspended:false,platformApproved:true}};
   const e={CAMPAIGN_SENDING_SUSPENDED:'true',SENDER_CONFIRMATION_DURING_SUSPENSION:'true',ENABLE_RESEND_CAMPAIGNS:'true'};
   assert.equal(senderConfirmationBlock(ok,e),null);
   assert.match(senderConfirmationBlock(ok,{...e,SENDER_CONFIRMATION_DURING_SUSPENSION:undefined}),/has not been enabled/);
@@ -57,6 +57,8 @@ test('UI availability mirrors every server gate',()=>{
   assert.match(senderConfirmationBlock({...ok,relay:{...ok.relay,providerReference:''}},e),/provider authorization/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,configured:false}},e),/provider authorization/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,smtpEnabled:false}},e),/workspace administrator/);
+  // Phase 7C (K-S3): the shared Resend account needs platform approval.
+  assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,platformApproved:false}},e),/awaiting EmailGenZ approval/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,platformControlSuspended:true}},e),/platform-wide/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,suspended:true}},e),/this workspace/);
   assert.match(senderConfirmationBlock(ok,{...e,ENABLE_RESEND_CAMPAIGNS:'false'}),/Resend sending/);
@@ -90,6 +92,8 @@ test('database kill switch and workspace suspension always win, even with opt-in
   let h=harness({platform:{id:'global',suspended:true}});await refused(h.confirm(),/platform-wide/);assert.equal(h.state.requests.length,0);
   h=harness({setting:{suspended:true}});await refused(h.confirm(),/this workspace/);assert.equal(h.state.requests.length,0);
   h=harness({setting:{smtpEnabled:false}});await refused(h.confirm(),/workspace administrator/);assert.equal(h.state.requests.length,0);
+  // Phase 7C (K-S3): an unapproved workspace cannot use the shared Resend account, even with opt-in.
+  h=harness({setting:{platformApprovedAt:null}});await refused(h.confirm(),/awaiting EmailGenZ approval/,403);assert.equal(h.state.requests.length,0);
   // The delivery-time gate re-reads the kill switch independently.
   h=harness({platform:n=>n>=2?{id:'global',suspended:true}:null});await refused(h.confirm(),/could not be submitted/);assert.equal(h.state.requests.length,0);
 });

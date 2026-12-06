@@ -63,9 +63,11 @@ export function recordChecks(d:any,binding:any|null,records:any[],now=Date.now()
 
 const msg={
   DOMAIN_SUSPENDED:'This domain is suspended. A workspace administrator must review and re-enable it.',
+  PLATFORM_APPROVAL_REQUIRED:'EmailGenZ must approve this workspace before it can send campaigns through Resend. Contact support to request approval.',
   NEEDS_SUPPORT:'Setup needs help from support before it can continue.',
   OWNERSHIP_NOT_VERIFIED:'Domain ownership has not been confirmed yet. Add the ownership record and check again.',
   OWNERSHIP_CHALLENGE_CHANGED:'The ownership record changed. Add the current ownership record and check again.',
+  OWNERSHIP_RECORD_MISMATCH:'The ownership TXT record has the wrong value. Replace it with the value shown here, then check again.',
   CHECK_STALE:'These results are more than an hour old. Run a fresh check to confirm the domain is still set up.',
   DNS_LOOKUP_INCONCLUSIVE:'We could not reach DNS during the last check. This is not a problem with your records. Check again shortly.',
   PROVIDER_RECORDS_PENDING:'The email provider has not confirmed your SPF and DKIM records yet.',
@@ -92,7 +94,9 @@ export function setupReadiness(input:ReadinessInput){
   if(support)blockers.push(b('NEEDS_SUPPORT','domain'));
   const owned=d.status==='VERIFIED'&&!!d.dnsVerifiedAt&&(d.dnsEvidence as any)?.owned===true;
   const challengeCurrent=!!d.challengeHash&&!!d.ownershipToken&&hash(d.ownershipToken)===d.challengeHash;
-  if(!owned)blockers.push(b('OWNERSHIP_NOT_VERIFIED','domain'));
+  // Phase 7C (K-D3): a published challenge with the wrong value is a definite, fixable failure.
+  if(!owned&&d.status==='FAILED')blockers.push(b('OWNERSHIP_RECORD_MISMATCH','domain'));
+  else if(!owned)blockers.push(b('OWNERSHIP_NOT_VERIFIED','domain'));
   else if(!challengeCurrent)blockers.push(b('OWNERSHIP_CHALLENGE_CHANGED','domain'));
   const fresh=recent(d.lastCheckedAt,DNS_FRESHNESS_MS,now);
   if(d.lastCheckedAt&&!fresh)blockers.push(b('CHECK_STALE','domain'));
@@ -121,13 +125,16 @@ export function setupReadiness(input:ReadinessInput){
   if(!settingsOwned||!s.configured||!s.smtpEnabled)blockers.push(b('WORKSPACE_NOT_AUTHORIZED','platform'));
   if(!settingsOwned||s.platformSuspended)blockers.push(b('SENDING_PAUSED_PLATFORM','platform'));
   if(!settingsOwned||s.suspended)blockers.push(b('SENDING_PAUSED_WORKSPACE','platform'));
+  // Phase 7C (M4): every Resend connection needs platform approval, EmailGenZ-managed (the default)
+  // or a customer's own Resend key, matching what dispatch enforces. SMTP needs no platform approval.
+  if((managed||relay?.mode==='RESEND')&&(!settingsOwned||!s.platformApproved))blockers.push(b('PLATFORM_APPROVAL_REQUIRED','platform'));
   const readyToSend=domainAuthenticated&&!blockers.length;
 
   const domainBlockers=blockers.filter(x=>x.group==='domain');
   const stage:SetupStage=disabled?'SUSPENDED':support?'NEEDS_SUPPORT':readyToSend?'READY_TO_SEND'
     :domainAuthenticated?(sender?'AUTHENTICATED_SENDING_PAUSED':'AUTHENTICATED_NEEDS_SENDER')
     :domainBlockers.every(x=>['CHECK_STALE','CONNECTION_NOT_VERIFIED'].includes(x.code))&&domainBlockers.some(x=>x.code==='CHECK_STALE')?'NEEDS_FRESH_CHECK'
-    :d.lastCheckedAt&&!domainBlockers.some(x=>['DMARC_INVALID','OWNERSHIP_CHALLENGE_CHANGED'].includes(x.code))&&!Object.values(input.checks||{}).some(c=>c.group==='needs_fixing')?'WAITING_FOR_DNS':'NEEDS_ACTION';
+    :d.lastCheckedAt&&!domainBlockers.some(x=>['DMARC_INVALID','OWNERSHIP_CHALLENGE_CHANGED','OWNERSHIP_RECORD_MISMATCH'].includes(x.code))&&!Object.values(input.checks||{}).some(c=>c.group==='needs_fixing')?'WAITING_FOR_DNS':'NEEDS_ACTION';
   return {domainAuthenticated,readyToSend,blockers,stage,relayId:relay?.id||null,lastCheckedAt:d.lastCheckedAt?new Date(d.lastCheckedAt).toISOString():null,checkFresh:fresh};
 }
 

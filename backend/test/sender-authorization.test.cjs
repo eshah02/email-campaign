@@ -16,8 +16,11 @@ function tx({grants=[],google=null,senders=[sharedSender()]}={}){return{
 const job=(o={})=>({id:J,workspaceId:W,campaignId:J,senderId:S,relayId:R,actorUserId:A,mode:'SMTP',sender:{email:'Sales@Example.test'},...o});
 const grant=(o={})=>({workspaceId:W,senderAddressId:S,userId:A,kind:'SHARED',senderEmail:'sales@example.test',revokedAt:null,user:{email:'a@example.test',emailVerifiedAt:new Date()},...o});
 
-test('enforcement is off unless SENDER_GRANTS_ENFORCED is exactly "true"',()=>{
-  assert.equal(senderGrantsEnforced({}),false);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'false'}),false);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'TRUE'}),false);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'true'}),true);
+test('enforcement is on by default; only an explicit non-production "false" selects shadow mode (Phase 7C)',()=>{
+  assert.equal(senderGrantsEnforced({}),true);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'true'}),true);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'TRUE'}),true);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'FALSE'}),true);assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:''}),true);
+  assert.equal(senderGrantsEnforced({SENDER_GRANTS_ENFORCED:'false'}),false);
+  // Production always enforces, even if the variable is set to false.
+  assert.equal(senderGrantsEnforced({NODE_ENV:'production',SENDER_GRANTS_ENFORCED:'false'}),true);assert.equal(senderGrantsEnforced({NODE_ENV:'production'}),true);
   assert.equal(normalizeSenderEmail('  Sales@Example.TEST '),'sales@example.test');
 });
 

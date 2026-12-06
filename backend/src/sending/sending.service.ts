@@ -1,3 +1,4 @@
+import { effectiveThresholds, healthSince, platformSuspend, platformApprovalRequired } from './sending-policy';
 import { TrackingService } from '../analytics/tracking.service';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +10,7 @@ import { buildSegmentWhere } from '../saas.controller';
 import { activeJobs, SendingSetupService } from './sending-setup.service';
 import { clean, fail, hash, object, publicBase, sendingConfigured, tokenFor, mailbox, encryptionConfigured } from './security';
 import type { RelayResult } from './relay-adapter';
+import { DispatchGateStopped } from './dispatch-gate';
 import { GoogleService } from '../google/google.service';
 import { ProviderRouter } from './provider-router';
 import { numberSetting } from '../verification/smtp';
@@ -20,6 +22,8 @@ import { evaluateShadowAuthorization, reportShadowResume, senderAuthorizationIss
 
 type Tx=Prisma.TransactionClient;
 const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
+/** L1: no recipient is claimed more than this many times, whatever the reason. */
+export const ABSOLUTE_CLAIM_LIMIT=50;
 const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED','FAILED','CANCELLED','UNKNOWN','DELIVERED','COMPLAINED','UNSUBSCRIBED','SUPPRESSED'];
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
@@ -36,7 +40,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   onModuleInit(){this.stopping=false;this.timer=setInterval(()=>void this.tick().catch(()=>this.reportWorkerFailure()),500);}
   stopPolling(){if(this.timer)clearInterval(this.timer);}
   private reportWorkerFailure(){if(Date.now()-this.lastFailureLog>60000){this.lastFailureLog=Date.now();console.warn('Sending worker operation failed. Check database availability; durable leases will recover. No recipient is automatically resent after possible submission.');}}
-  async onModuleDestroy(){this.stopping=true;this.stopPolling();while(this.ticking)await new Promise(r=>setTimeout(r,20));await Promise.allSettled([...this.active.values()]);await settleShadowEvaluations();}
+  async onModuleDestroy(){this.stopping=true;this.stopPolling();while(this.ticking)await new Promise(r=>setTimeout(r,20));await Promise.allSettled([...this.active.values(),...(this.evidenceRefresh?[this.evidenceRefresh]:[])]);await settleShadowEvaluations();}
   // An armed job must still pass the DNS (1 hour) and provider-connection
   // (24 hours) freshness gates at its due time and for every recipient. Rather
   // than pausing every scheduled send, the worker re-runs the same read-only
@@ -45,14 +49,27 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   // records the failure) and the live gates pause the job. Never runs while
   // sending is suspended, and never for jobs that are not armed.
   private refreshedAt=new Map<string,number>();
-  private refreshDue(key:string,now:number){const last=this.refreshedAt.get(key)||0;if(now-last<600000)return false;this.refreshedAt.set(key,now);return true;}
+  private refreshDue(key:string,now:number,interval=600000){const last=this.refreshedAt.get(key)||0;if(now-last<interval)return false;this.refreshedAt.set(key,now);return true;}
+  // M1: DNS and provider evidence refresh runs in the background, one cycle at a time, so a slow
+  // tenant DNS server can never hold up preparing or claiming recipients for other tenants.
+  // Dispatch decisions keep using the last saved domain status until a refresh completes.
+  private evidenceRefresh:Promise<unknown>|null=null;
+  private startEvidenceRefresh(){if(this.evidenceRefresh||this.stopping)return;this.evidenceRefresh=this.refreshDispatchEvidence().catch(()=>undefined).finally(()=>{this.evidenceRefresh=null;});}
+  static readonly REFRESH_BUDGET_MS=30000;
   async refreshDispatchEvidence(now=Date.now()){
+    const budgetEnds=Date.now()+SendingService.REFRESH_BUDGET_MS;
     if(process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||(await this.db.platformSendingControl.findUnique({where:{id:'global'}}))?.suspended)return 0;
-    const jobs=await this.db.campaignSendJob.findMany({where:{mode:{in:['RESEND','SMTP']},OR:[{state:'PREPARING',dueAt:{lte:new Date(now+120000)}},{state:{in:['QUEUED','RUNNING']}}]},take:20,include:{sender:{include:{sendingDomain:true}},relay:true}});
-    let refreshed=0;
+    const jobs=await this.db.campaignSendJob.findMany({where:{mode:{in:['RESEND','SMTP']},OR:[{state:'PREPARING',dueAt:{lte:new Date(now+120000)}},{state:{in:['QUEUED','RUNNING']}}]},take:50,include:{sender:{include:{sendingDomain:true}},relay:true}});
+    // Final-review M1: this background cycle is the only place dispatch re-verifies a domain (the
+    // safeguards step in tick() no longer does). Domains of jobs that are sending (QUEUED/RUNNING) are
+    // re-checked after 5 minutes, as safeguards did; upcoming jobs after 45 minutes. Each domain is
+    // checked at most once per cycle, however many jobs share it.
+    let refreshed=0;const checked=new Set<string>();
     for(const job of jobs){
+      if(Date.now()>=budgetEnds)break; // M1: the rest is picked up by the next cycle
       const d=job.sender.sendingDomain;
-      if(d&&!d.disabledAt&&d.workspaceId===job.workspaceId&&(!d.lastCheckedAt||now-d.lastCheckedAt.getTime()>2700000)&&this.refreshDue('dns:'+d.id,now)){try{await this.setup.verifyDomain(job.workspaceId,d.id,undefined,false);refreshed++;}catch{}}
+      const active=['QUEUED','RUNNING'].includes(job.state),maxAge=active?300000:2700000;
+      if(d&&!checked.has(d.id)&&!d.disabledAt&&d.workspaceId===job.workspaceId&&(!d.lastCheckedAt||now-d.lastCheckedAt.getTime()>maxAge)&&this.refreshDue('dns:'+d.id,now,active?300000:600000)){checked.add(d.id);try{await this.setup.verifyDomain(job.workspaceId,d.id,undefined,false);refreshed++;}catch{}}
       const r=job.relay,proof=(d?.dnsEvidence as any)?.providerChecks?.[r.id],old=(value:any)=>!value||now-new Date(value).getTime()>72000000;
       if(r.mode==='RESEND'&&r.workspaceId===job.workspaceId&&r.enabled&&r.status==='CONNECTED'&&r.testedVersion===r.version&&(old(r.lastSuccessAt)||old(proof?.checkedAt))&&this.refreshDue('relay:'+r.id,now)){try{await this.setup.refreshConnection(job.workspaceId,r.id);refreshed++;}catch{}}
     }
@@ -74,6 +91,8 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(senderGrantsEnforced())errors.push(...await senderAuthorizationIssues(tx,job));else evaluateShadowAuthorization(this.db,job);
     if(process.env.CAMPAIGN_SENDING_SUSPENDED==='true'||platform?.suspended)errors.push('PLATFORM_SUSPENDED');
     if(setting.suspended)errors.push('WORKSPACE_SUSPENDED');
+    // Phase 7C (K-S3): shared-provider sending needs platform approval; checked at every dispatch step.
+    if(platformApprovalRequired(job.mode)&&!setting.platformApprovedAt)errors.push('PLATFORM_APPROVAL_REQUIRED');
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');
     if(job.campaign.version!==job.revision.version||job.approval.revisionId!==job.revision.id||job.approval.status!=='APPROVED')errors.push('APPROVAL_INVALIDATED');
     const approvalMember=job.approval.reviewedBy?await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.approval.reviewedBy}}}):null;
@@ -164,7 +183,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(718051)`;
     const rows=await tx.$queryRaw<{id:string}[]>`SELECT r.id FROM "CampaignRecipient" r JOIN "CampaignSendJob" j ON j.id=r."jobId" WHERE r.state IN ('QUEUED','DEFERRED') AND r."nextAttemptAt" <= (NOW() AT TIME ZONE 'UTC') AND j.state IN ('QUEUED','RUNNING') AND j."dueAt" <= (NOW() AT TIME ZONE 'UTC') ORDER BY r."nextAttemptAt",r.id FOR UPDATE OF r SKIP LOCKED LIMIT 20`;
     for(const row of rows){const recipient=await tx.campaignRecipient.findUniqueOrThrow({where:{id:row.id}});const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:recipient.jobId},include:LIVE_INCLUDE});const checks=await this.problems(job,tx);if(checks.errors.length){await tx.campaignSendJob.update({where:{id:job.id},data:{state:'PAUSED',reason:checks.errors[0]}});if(!job.automationExecutionId&&!job.experimentVariantId)await tx.campaign.update({where:{id:job.campaignId},data:{status:'PAUSED'}});continue;}
-      if(recipient.attemptCount>=3){await tx.campaignRecipient.update({where:{id:recipient.id},data:{state:'FAILED',reason:'ATTEMPT_LIMIT',processedAt:new Date()}});continue;}
+      if(recipient.attemptCount>=3&&(recipient.attemptCount>=ABSOLUTE_CLAIM_LIMIT||recipient.attemptCount>=10&&recipient.attemptCount-await this.gateStops(tx,recipient.id)>=10||await this.submittedAttempts(tx,recipient.id)>=3)){await tx.campaignRecipient.update({where:{id:recipient.id},data:{state:'FAILED',reason:'ATTEMPT_LIMIT',processedAt:new Date()}});continue;}
       const contact=await this.eligible(tx,job.workspaceId,job.snapshot,recipient);if(!contact){await tx.campaignRecipient.update({where:{id:recipient.id},data:{state:'CANCELLED',reason:'NO_LONGER_ELIGIBLE',processedAt:new Date()}});continue;}
       if(!await this.reserve(tx,job,recipient,checks.setting)){await tx.campaignRecipient.update({where:{id:recipient.id},data:{nextAttemptAt:new Date(Date.now()+2000),reason:'RATE_OR_CONNECTION_LIMIT'}});continue;}
       const leaseToken=randomUUID(),number=recipient.attemptCount+1;await tx.campaignRecipient.update({where:{id:recipient.id},data:{state:'SENDING',attemptCount:number,leaseToken,leaseUntil:new Date(Date.now()+120000),submissionStartedAt:null,reason:null}});await tx.deliveryAttempt.create({data:{workspaceId:recipient.workspaceId,recipientId:recipient.id,number}});await tx.campaignSendJob.update({where:{id:job.id},data:{state:'RUNNING'}});return {...recipient,attemptCount:number,leaseToken,job,contact};
@@ -173,15 +192,44 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   private async gate(r:any){await this.db.$transaction(async tx=>{
     // The caller holds the recipient consent mutex through transport submission.
     const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId},include:LIVE_INCLUDE});const current=await tx.campaignRecipient.findUniqueOrThrow({where:{id:r.id}});
-    if(!['QUEUED','RUNNING'].includes(job.state)||current.leaseToken!==r.leaseToken||current.state!=='SENDING'||(await this.problems(job,tx,false)).errors.length||!await this.eligible(tx,r.workspaceId,job.snapshot,current))fail('Dispatch stopped before SMTP submission',409);
+    // Phase 7C (K-S1): a stop here is "not submitted", never a delivery failure.
+    if(!['QUEUED','RUNNING'].includes(job.state)||current.leaseToken!==r.leaseToken||current.state!=='SENDING')throw new DispatchGateStopped(['DISPATCH_STATE_CHANGED']);
+    const stop=(await this.problems(job,tx,false)).errors;if(stop.length)throw new DispatchGateStopped(stop);
+    if(!await this.eligible(tx,r.workspaceId,job.snapshot,current))throw new DispatchGateStopped(['NO_LONGER_ELIGIBLE']);
     await tx.campaignRecipient.update({where:{id:r.id},data:{submissionStartedAt:new Date()}});await tx.deliveryAttempt.update({where:{recipientId_number:{recipientId:r.id,number:r.attemptCount}},data:{state:'SUBMITTING'}});
   });}
   private async process(r:any){let result:RelayResult;try{
     // Capture has no transport side effects, but it still rechecks current eligibility.
     if(r.job.mode==='CAPTURE'){const job=await this.db.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId},include:LIVE_INCLUDE});if(!['QUEUED','RUNNING'].includes(job.state)||(await this.problems(job)).errors.length||!await this.eligible(this.db,r.workspaceId,job.snapshot,r))result={state:'CANCELLED',errorCode:'NO_LONGER_ELIGIBLE'};else result=await this.renderAndDeliver(r);}else result=await this.renderAndDeliver(r);
   }catch{const current=await this.db.campaignRecipient.findUnique({where:{id:r.id},select:{submissionStartedAt:true}});result={state:current?.submissionStartedAt?'UNKNOWN':'FAILED',errorCode:current?.submissionStartedAt?'SUBMISSION_OUTCOME_UNCERTAIN':'RENDER_OR_CONFIGURATION_ERROR'};}
+    if(result!.state==='NOT_SUBMITTED')return this.release(r,result!.errorCode||'DISPATCH_GATE_STOPPED');
     await this.finish(r,result!);
   }
+  // Phase 7C (K-S1): the gate stopped this message before any provider submission. Return the
+  // recipient to the queue (or cancel it with its cancelled job). No delivery event, provider
+  // backoff or health event is written, so job statistics stay accurate; the next claim re-runs
+  // every check, so a hold that is still on pauses the job instead of sending.
+  private async release(r:any,code:string){const uncertain=await this.db.$transaction(async tx=>{
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${r.jobId}))`;const current=await tx.campaignRecipient.findUniqueOrThrow({where:{id:r.id}});
+    if(current.leaseToken!==r.leaseToken||current.state!=='SENDING')return false;
+    // Defensive: a recorded submission start means the outcome is uncertain; never requeue that.
+    if(current.submissionStartedAt)return true;
+    const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId}}),cancelled=job.state==='CANCELLED';
+    await tx.campaignRecipient.update({where:{id:r.id},data:{state:cancelled?'CANCELLED':'QUEUED',leaseToken:null,leaseUntil:null,nextAttemptAt:new Date(Date.now()+5000),processedAt:cancelled?new Date():null,reason:cancelled?'JOB_CANCELLED':code}});
+    await tx.deliveryAttempt.updateMany({where:{recipientId:r.id,number:r.attemptCount,state:{in:['PREPARED','SUBMITTING']}},data:{state:'ABANDONED_BEFORE_SUBMISSION',errorCode:code,finishedAt:new Date()}});
+    // L2: nothing was submitted (checked above), so the Resend submission envelope was never used.
+    // Remove it; the next attempt creates a fresh one with a new 23-hour idempotency window instead of
+    // reporting UNKNOWN after a long hold. An envelope with a provider message ID is never removed.
+    await tx.campaignApiSubmission.deleteMany({where:{recipientId:r.id,workspaceId:r.workspaceId,providerMessageId:null}});
+    return false;
+  },{timeout:15000});if(uncertain)await this.finish(r,{state:'UNKNOWN',errorCode:'SUBMISSION_OUTCOME_UNCERTAIN'});}
+  // Attempts abandoned before submission (gate stop, worker lease expiry) never reached a provider,
+  // so they do not count towards the 3-attempt limit. A hard ceiling still bounds a poison message.
+  // L1: dispatch-gate stops (a hold or check that changed between claim and submit) are not delivery
+  // failures, so they do not count towards the 10-claim ceiling. Worker lease expiries still do, and
+  // ABSOLUTE_CLAIM_LIMIT bounds any recipient. Counted only once a recipient reaches 10 claims.
+  private async gateStops(tx:Tx,recipientId:string){return tx.deliveryAttempt.count({where:{recipientId,state:'ABANDONED_BEFORE_SUBMISSION',OR:[{errorCode:null},{errorCode:{not:'WORKER_LEASE_EXPIRED'}}]}});}
+  private async submittedAttempts(tx:Tx,recipientId:string){return tx.deliveryAttempt.count({where:{recipientId,state:{not:'ABANDONED_BEFORE_SUBMISSION'}}});}
   private async renderAndDeliver(r:any){const snap=r.job.snapshot as any,contact=r.contact;const values=contactValues(contact,snap.workspaceName);
     const rendered=renderEmail(snap.document,values,snap.preheader),subject=personalize(snap.subject,rendered.document,values).text;if(/[\r\n\u0000]/.test(subject)||subject.length>998)fail('Personalized subject is invalid');
     const tokenId=randomUUID(),token=tokenFor(tokenId),url=publicBase(r.job.mode)+'/api/public/unsubscribe?token='+encodeURIComponent(token);
@@ -198,7 +246,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   }
   private async finish(r:any,result:RelayResult){await this.db.$transaction(async tx=>{
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${r.jobId}))`;const current=await tx.campaignRecipient.findUniqueOrThrow({where:{id:r.id}});if(current.leaseToken!==r.leaseToken||current.state!=='SENDING')return;
-    const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId}});let state:string=current.complainedAt?'COMPLAINED':current.bouncedAt?'BOUNCED':current.unsubscribedAt?'UNSUBSCRIBED':current.deliveredAt?'DELIVERED':r.job.mode==='RESEND'&&current.reason==='SUPPRESSED'?'SUPPRESSED':r.job.mode==='RESEND'&&current.reason==='FAILED'?'FAILED':r.job.mode==='RESEND'&&current.acceptedAt?'ACCEPTED_BY_PROVIDER':result.state;const providerQuota=(r.job.mode==='GMAIL'&&['GOOGLE_RATE_LIMITED','GOOGLE_QUOTA_EXHAUSTED'].includes(result.errorCode||''))||(r.job.mode==='RESEND'&&result.errorCode==='RESEND_RATE_LIMITED');const retry=state==='DEFERRED'&&r.attemptCount<3&&(!result.policy||providerQuota)&&job.state!=='CANCELLED';if(state==='DEFERRED'&&!retry)state=job.state==='CANCELLED'?'CANCELLED':'FAILED';
+    const job=await tx.campaignSendJob.findUniqueOrThrow({where:{id:r.jobId}});let state:string=current.complainedAt?'COMPLAINED':current.bouncedAt?'BOUNCED':current.unsubscribedAt?'UNSUBSCRIBED':current.deliveredAt?'DELIVERED':r.job.mode==='RESEND'&&current.reason==='SUPPRESSED'?'SUPPRESSED':r.job.mode==='RESEND'&&current.reason==='FAILED'?'FAILED':r.job.mode==='RESEND'&&current.acceptedAt?'ACCEPTED_BY_PROVIDER':result.state;const providerQuota=(r.job.mode==='GMAIL'&&['GOOGLE_RATE_LIMITED','GOOGLE_QUOTA_EXHAUSTED'].includes(result.errorCode||''))||(r.job.mode==='RESEND'&&result.errorCode==='RESEND_RATE_LIMITED');const retry=state==='DEFERRED'&&(r.attemptCount<3||r.attemptCount<10&&await this.submittedAttempts(tx,r.id)<3)&&(!result.policy||providerQuota)&&job.state!=='CANCELLED';if(state==='DEFERRED'&&!retry)state=job.state==='CANCELLED'?'CANCELLED':'FAILED';
     await tx.deliveryAttempt.update({where:{recipientId_number:{recipientId:r.id,number:r.attemptCount}},data:{state:result.state,httpStatus:result.httpStatus,providerMessageId:result.providerMessageId,smtpCode:result.code,enhancedCode:result.enhancedCode,response:result.response,errorCode:result.errorCode,finishedAt:new Date(),captureMime:result.captureMime&&r.attemptCount===1&&await tx.deliveryAttempt.count({where:{...(r.job.automationExecutionId?{workspaceId:r.workspaceId,recipient:{job:{automationExecutionId:{not:null}}}}:{recipient:{jobId:r.jobId}}),captureMime:{not:null}}})<20?result.captureMime.slice(0,250000):null}});
     await tx.campaignRecipient.update({where:{id:r.id},data:{state,leaseToken:null,leaseUntil:null,nextAttemptAt:retry?providerQuota?new Date(Date.now()+Math.max(60000,result.retryAfterMs||0)):retryAt(r.attemptCount):new Date(),processedAt:retry?null:new Date(),reason:result.errorCode??(state==='CAPTURED'?'Prepared locally — not sent':null),providerMessageId:result.providerMessageId,acceptedAt:['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER'].includes(result.state)?new Date():undefined,bouncedAt:state==='BOUNCED'?new Date():undefined}});
     if(state==='BOUNCED')await this.suppress(tx,r.workspaceId,r.normalizedEmail,'hard_bounce','SMTP_5.1.1',r.contactId);
@@ -233,10 +281,16 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     });
     return {ok:true};
   }
-  private async recover(){await this.db.$transaction(async tx=>{const expired=await tx.campaignRecipient.findMany({where:{state:'SENDING',leaseUntil:{lt:new Date()}},take:100});for(const r of expired){const state=r.submissionStartedAt?'UNKNOWN':'QUEUED';const changed=await tx.campaignRecipient.updateMany({where:{id:r.id,state:'SENDING',leaseToken:r.leaseToken,leaseUntil:{lt:new Date()}},data:{state,leaseToken:null,leaseUntil:null,nextAttemptAt:new Date(),processedAt:state==='UNKNOWN'?new Date():null,reason:state==='UNKNOWN'?'CRASH_AFTER_POSSIBLE_SUBMISSION':'RECOVERED_BEFORE_SUBMISSION'}});if(changed.count){await tx.deliveryAttempt.updateMany({where:{recipientId:r.id,number:r.attemptCount,state:{in:['PREPARED','SUBMITTING']}},data:{state:state==='UNKNOWN'?'UNKNOWN':'ABANDONED_BEFORE_SUBMISSION',finishedAt:new Date(),errorCode:'WORKER_LEASE_EXPIRED'}});if(state==='UNKNOWN')await tx.sendingHealthEvent.create({data:{workspaceId:r.workspaceId,jobId:r.jobId,code:'UNCERTAIN_SUBMISSION',severity:'warning',message:'A worker stopped after possible SMTP submission. This recipient will not be resent automatically.'}});}}});}
+  private async recover(){await this.db.$transaction(async tx=>{const expired=await tx.campaignRecipient.findMany({where:{state:'SENDING',leaseUntil:{lt:new Date()}},take:100});for(const r of expired){const state=r.submissionStartedAt?'UNKNOWN':'QUEUED';const changed=await tx.campaignRecipient.updateMany({where:{id:r.id,state:'SENDING',leaseToken:r.leaseToken,leaseUntil:{lt:new Date()}},data:{state,leaseToken:null,leaseUntil:null,nextAttemptAt:new Date(),processedAt:state==='UNKNOWN'?new Date():null,reason:state==='UNKNOWN'?'CRASH_AFTER_POSSIBLE_SUBMISSION':'RECOVERED_BEFORE_SUBMISSION'}});if(changed.count){await tx.deliveryAttempt.updateMany({where:{recipientId:r.id,number:r.attemptCount,state:{in:['PREPARED','SUBMITTING']}},data:{state:state==='UNKNOWN'?'UNKNOWN':'ABANDONED_BEFORE_SUBMISSION',finishedAt:new Date(),errorCode:'WORKER_LEASE_EXPIRED'}});/* Final-review L2: requeued only because submissionStartedAt is NULL (the gate commits it before any provider request), so an envelope without a provider message ID was never used; remove it, as release() does. */if(state==='QUEUED')await tx.campaignApiSubmission.deleteMany({where:{recipientId:r.id,workspaceId:r.workspaceId,providerMessageId:null}});if(state==='UNKNOWN')await tx.sendingHealthEvent.create({data:{workspaceId:r.workspaceId,jobId:r.jobId,code:'UNCERTAIN_SUBMISSION',severity:'warning',message:'A worker stopped after possible SMTP submission. This recipient will not be resent automatically.'}});}}});}
   private async finalize(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50});for(const job of jobs){const remaining=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{notIn:terminal}}});const processed=await this.db.campaignRecipient.count({where:{jobId:job.id,state:{in:terminal}}});await this.db.campaignSendJob.updateMany({where:{id:job.id,state:{in:['QUEUED','RUNNING']}},data:{processed,...(!remaining?{state:'COMPLETED',completedAt:new Date()}: {})}});if(!remaining&&!job.automationExecutionId&&!job.experimentVariantId)await this.db.campaign.updateMany({where:{id:job.campaignId,status:{in:['SENDING','READY_TO_SEND','SCHEDULED']}},data:{status:job.mode==='CAPTURE'?'APPROVED':'COMPLETED'}});}}
-  private async safeguards(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50,include:{sender:{include:{sendingDomain:true}}}});for(const job of jobs){const healthScope=job.automationExecutionId?{workspaceId:job.workspaceId,queuedAt:{gte:new Date(Date.now()-86400000)},job:{automationExecutionId:{not:null}}}:{jobId:job.id};const group=await this.db.campaignRecipient.groupBy({by:['state'],where:healthScope,_count:true});const counts=Object.fromEntries(group.map(g=>[g.state,g._count]));const settings=await this.setup.settings(job.workspaceId);const attempts=await this.db.campaignRecipient.count({where:{...healthScope,attemptCount:{gt:0}}});const complaints=await this.db.campaignRecipient.count({where:{...healthScope,complainedAt:{not:null}}});if(complaints>=settings.complaintLimit||attempts>=settings.bounceMinimum&&(counts.BOUNCED||0)*100/Math.max(1,attempts)>=settings.bouncePercent){await this.db.workspaceSendingSetting.update({where:{workspaceId:job.workspaceId},data:{suspended:true,suspensionReason:'UNHEALTHY_LIST'}});await this.setup.pause(job.workspaceId,'UNHEALTHY_LIST');}if(['SMTP','RESEND'].includes(job.mode)&&job.sender.sendingDomain&&job.sender.sendingDomainId&&(!job.sender.sendingDomain.lastCheckedAt||Date.now()-job.sender.sendingDomain.lastCheckedAt.getTime()>300000))await this.setup.verifyDomain(job.workspaceId,job.sender.sendingDomainId,undefined,false);}}
-  async tick(){if(this.ticking||this.stopping)return;this.ticking=true;try{if(Date.now()-this.maintenanceAt>2000){this.maintenanceAt=Date.now();await this.recover();await this.finalize();await this.safeguards();await this.refreshDispatchEvidence().catch(()=>undefined);}await this.prepare();const slots=Math.max(0,Math.min(16,numberSetting('SENDING_WORKERS',4,1,16))-this.active.size);for(let i=0;i<slots;i++){const key=randomUUID();const work=(async()=>{for(let n=0;n<100&&!this.stopping;n++){const r=await this.claim();if(!r)break;await this.process(r);}})().catch(()=>this.reportWorkerFailure()).finally(()=>this.active.delete(key));this.active.set(key,work);}}finally{this.ticking=false;}}
+  private async safeguards(){const jobs=await this.db.campaignSendJob.findMany({where:{state:{in:['QUEUED','RUNNING']}},take:50,include:{sender:{include:{sendingDomain:true}}}});for(const job of jobs){const healthScope=job.automationExecutionId?{workspaceId:job.workspaceId,queuedAt:{gte:new Date(Date.now()-86400000)},job:{automationExecutionId:{not:null}}}:{jobId:job.id};const group=await this.db.campaignRecipient.groupBy({by:['state'],where:healthScope,_count:true});const counts=Object.fromEntries(group.map(g=>[g.state,g._count]));const settings=await this.setup.settings(job.workspaceId);
+    // M6: after a platform reactivation only outcomes from the new window count; L7: thresholds are capped by the platform ceilings.
+    const since=healthSince(settings),limits=effectiveThresholds(settings);
+    const attempts=await this.db.campaignRecipient.count({where:{...healthScope,attemptCount:{gt:0},...(since?{OR:[{processedAt:null},{processedAt:{gte:since}}]}:{})}});const complaints=await this.db.campaignRecipient.count({where:{...healthScope,complainedAt:since?{gte:since}:{not:null}}});/* Final-review M6: a bounce counts in the window only if its message was also processed in it, so late bounces from sends before the reactivation cannot inflate the ratio. */const bounced=since?await this.db.campaignRecipient.count({where:{...healthScope,bouncedAt:{gte:since},processedAt:{gte:since}}}):(counts.BOUNCED||0);
+    if(complaints>=limits.complaintLimit||attempts>=limits.bounceMinimum&&bounced*100/Math.max(1,attempts)>=limits.bouncePercent){/* Final-review L5: the suspension and its audit commit together. */await this.db.$transaction(tx=>platformSuspend(tx,job.workspaceId,'UNHEALTHY_LIST',{jobId:job.id,complaints,bounced,attempts,windowStartedAt:since?since.toISOString():null}));await this.setup.pause(job.workspaceId,'UNHEALTHY_LIST');}}}
+  // Final-review M1: safeguards() runs inside tick() before prepare and claim, so it does no DNS work.
+  // Domain re-verification for running jobs happens in the background refresh (refreshDispatchEvidence).
+  async tick(){if(this.ticking||this.stopping)return;this.ticking=true;try{if(Date.now()-this.maintenanceAt>2000){this.maintenanceAt=Date.now();await this.recover();await this.finalize();await this.safeguards();this.startEvidenceRefresh();}await this.prepare();const slots=Math.max(0,Math.min(16,numberSetting('SENDING_WORKERS',4,1,16))-this.active.size);for(let i=0;i<slots;i++){const key=randomUUID();const work=(async()=>{for(let n=0;n<100&&!this.stopping;n++){const r=await this.claim();if(!r)break;await this.process(r);}})().catch(()=>this.reportWorkerFailure()).finally(()=>this.active.delete(key));this.active.set(key,work);}}finally{this.ticking=false;}}
 
   private async previewReadiness(w:string,c:any,actor:string){
     const errors:string[]=[];

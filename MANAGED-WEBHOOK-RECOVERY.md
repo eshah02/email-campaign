@@ -26,7 +26,7 @@ Seventeen files only; no frontend, protected dashboard/shared file, schema, migr
 | `backend/src/sending/domain-onboarding.service.ts` | Validate HTTPS endpoint before setting an in-flight checkpoint; inventory provider webhooks before ordinary creation; retain uncertainty fencing. |
 | `backend/src/sending/managed-provider.ts` | Allow bounded GET-only webhook inventory pagination on the fixed Resend origin. |
 | `backend/src/sending/managed-webhook-recovery.ts` | Administrative, plan-bound recovery; read-only preview, strict resource/ownership guards, durable audited reservation, single create or validated adoption, atomic encrypted checkpoint completion. |
-| `backend/scripts/recover-managed-webhook.cjs` | Default-read-only, roots/domain-scoped production operator tool; explicit apply/creation/evidence options; separate no-send test. Never loads `.env`, starts workers or prints secrets. |
+| `backend/scripts/recover-managed-webhook.cjs` | Default-read-only production operator tool, scoped to one workspace and domain by a recorded platform-admin approval (`--approval-id`; no customer identifier is compiled in); explicit apply/creation/evidence options; separate no-send test. Never loads `.env`, starts workers or prints secrets. |
 | `backend/test/managed-webhook-recovery.test.cjs` | Inventory completeness, pagination, failures, HTTPS and provider-operation restrictions. |
 | `backend/test/managed-webhook-recovery-postgres.cjs` | New isolated PostgreSQL recovery, concurrency, rollback, encryption preservation, ambiguity and retest cases. |
 | `backend/test/domain-onboarding-postgres.cjs` | Extend the mock for read-only webhook inventory; existing assertions retained. |
@@ -125,15 +125,17 @@ The next proposed recovery action requires operator approval: one controlled loc
 3. Run only default read-only preflight **inside the active backend environment**, using its existing credentials (not a locally copied URL):
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --approval-id <approval-uuid>
    ```
+
+   Phase 7C review: the recovery scope is not compiled into the application, and it no longer comes from an operator-written file. Before running the CLI, a platform administrator (a user in `PLATFORM_ADMIN_USER_IDS`) records the approval through the authenticated API: `POST /api/platform/sending/recovery-approvals` with `workspaceId`, `domain`, `providerDomainId`, `ticket` and a required `reason`. The API checks that the workspace's managed binding matches that domain and provider domain ID, writes a `PlatformAuditEvent` (`sending.platform.managed_webhook_recovery_approved`) with the approver and time taken from the session and the server clock, and returns `approvalId` and `expiresAt` (7 days). The CLI loads that row read-only and refuses to continue unless the approver is still a platform administrator in the CLI's environment, the approval is not older than 7 days or more than 60 s in the future (a small clock-skew tolerance), the workspace name still matches, and `--workspace-id` and `--domain` match the approval exactly. `--scope-file` is no longer accepted. Residual risk: anyone with direct write access to the production database could insert such a row; that access is the production trust boundary (application-role separation is still pending).
 
    Review exact verified provider domain ID `1138d725-66ed-4d8e-94b4-ae38a625e4b7`, existing relay preservation, plan digest, endpoint and inventory result. Verify active environment/release separately. The CLI validates internal Railway host/database and read-only database identity, but does not independently prove deployment provenance.
 4. If no matching hook exists, obtain historical evidence proving the old create request was never submitted (sanitized provider/server evidence with a change-ticket reference). An empty list and generic error alone are insufficient. If the outcome remains ambiguous, stop and ask provider support to resolve it; do not manufacture evidence or clear the fence manually.
 5. Obtain **separate explicit approvals** for the exact plan's database reservation/checkpoint/audit changes and the one external webhook creation. No approval is implied by code review or deployment. Only after both approvals and a fresh matching plan:
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com --apply --approved-plan <reviewed-digest> --allow-one-webhook-create --no-prior-create-evidence <reviewed-evidence-ticket>
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --approval-id <approval-uuid> --apply --approved-plan <reviewed-digest> --allow-one-webhook-create --no-prior-create-evidence <reviewed-evidence-ticket>
    ```
 
    If the preflight instead finds one valid existing hook, separately approve its adoption/checkpoint change; omit creation/evidence flags. Never create a second hook to replace an uncertain one. Never delete either provider domain, an API key, relay or webhook as part of this recovery.
@@ -141,7 +143,7 @@ The next proposed recovery action requires operator approval: one controlled loc
 7. Separately approve a no-send connection test (it writes a connection-test/audit record, so it is **not read-only**):
 
    ```powershell
-   node scripts/recover-managed-webhook.cjs --workspace roots --domain marketing.rootsmultimedia.com --test-connection
+   node scripts/recover-managed-webhook.cjs --workspace-id <reviewed-workspace-uuid> --domain marketing.rootsmultimedia.com --approval-id <approval-uuid> --test-connection
    ```
 
    Require `CONNECTED`, correct enabled HTTPS endpoint and exact subscriptions: `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.delivery_delayed`, `email.failed`, `email.suppressed`. Signing secret stays encrypted/server-only; normal Svix checks remain mandatory. This test sends no messages and grants no sender confirmation, campaign approval, consent or quota exemption.

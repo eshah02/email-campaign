@@ -27,6 +27,8 @@ const guidance:Record<string,string>={
   PUBLIC_HTTPS_UNSUBSCRIBE_ORIGIN_REQUIRED:'Configure SENDING_PUBLIC_BASE_URL as the public HTTPS EmailGenZ origin; unsubscribe links must be reachable.',
   PLATFORM_SUSPENDED:'A platform sending suspension must be reviewed by an authorized administrator before sending.',
   WORKSPACE_SUSPENDED:'Review workspace sending health and remediate the suspension before an administrator clears it.',
+  PLATFORM_APPROVAL_REQUIRED:'This workspace is awaiting EmailGenZ approval before it can send campaigns through Resend.',
+  DISPATCH_GATE_STOPPED:'A safety check stopped this message just before submission. Nothing was sent; it stays queued.',
   APPROVAL_INVALIDATED:'Approve the current revision again; the saved approval no longer matches.',
   APPROVER_AUTHORIZATION_REVOKED:'An active Owner, Admin or Campaign Manager must approve this revision.',
   DISPATCH_AUTHORIZATION_REVOKED:'An active Owner, Admin or Campaign Manager must dispatch this campaign.',

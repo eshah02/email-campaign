@@ -1,8 +1,24 @@
-import { decryptCredentials } from './security';
+import { sharedWebhook, WebhookSecretError, type SharedWebhook } from './managed-webhook-secret';
 import { resendSignature } from './resend-campaign';
 import { receiveResend } from './resend-events';
 import { providerUuid } from './managed-provider';
 import { criticalResendEvent, resendEventName, safeEventId, unmatchedEvent, UNAVAILABLE, webhookLog, webhookReject, type WebhookContext } from './webhook-log';
+
+// M3: signature pre-check for the managed route, run before any rate-limit accounting. It uses the
+// shared webhook secret cached for SECRET_CACHE_MS (the outcome of a failed load is cached too), so
+// a flood of unsigned requests causes at most one database read per cache period, and a genuine,
+// validly signed Resend event is admitted even while junk traffic has used up the unauthenticated
+// budget. It only decides admission: receiveManagedResend() still verifies the signature against a
+// fresh read and repeats every tenant check. A false result just means "treat as unauthenticated".
+const SECRET_CACHE_MS=30000;let cached:{at:number;value:SharedWebhook|null}|null=null;
+export function resetManagedSecretCache(){cached=null;}
+export async function managedSignatureValid(db:any,raw:unknown,headers:Record<string,any>,now=Date.now()):Promise<boolean>{
+  if(!Buffer.isBuffer(raw)||raw.length>262144)return false;
+  if(!cached||now-cached.at>SECRET_CACHE_MS||now<cached.at){let value:SharedWebhook|null=null;try{value=await sharedWebhook(db)}catch{value=null}cached={at:now,value};}
+  const source=cached.value;if(!source)return false;
+  const id=String(headers['svix-id']||''),timestamp=String(headers['svix-timestamp']||''),signature=String(headers['svix-signature']||'');
+  return source.secrets.some(secret=>resendSignature(secret,id,timestamp,signature,raw));
+}
 
 // One account-level endpoint avoids a webhook per customer. Authentication is
 // completed before using recipient tags to resolve a tenant. The existing event
@@ -15,11 +31,13 @@ export async function receiveManagedResend(db:any,delivery:any,raw:Buffer,header
   // bounces/complaints for mail already submitted must still be processed.
   // Storage/configuration faults are retryable (503), never reported as a
   // signature failure, and never read tenant data before authentication.
-  let source:any;try{source=await db.managedSendingDomain.findFirst({where:{providerWebhookId:{not:null}},orderBy:{createdAt:'asc'}})}catch(e){webhookReject(ctx,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
-  if(!source)webhookReject(ctx,'SHARED_WEBHOOK_NOT_CONFIGURED',403,'Invalid webhook signature');
-  let secret:string|undefined;try{secret=decryptCredentials(source.workspaceId,'managed-domain:'+source.domain,source.encryptedSetup||'').webhookSecret}catch{webhookReject(ctx,'WEBHOOK_SECRET_UNAVAILABLE',503,UNAVAILABLE)}
-  if(typeof secret!=='string'||!secret)webhookReject(ctx,'WEBHOOK_SECRET_UNAVAILABLE',503,UNAVAILABLE);
-  if(!resendSignature(secret!,String(headers['svix-id']||''),String(headers['svix-timestamp']||''),String(headers['svix-signature']||''),raw))webhookReject(ctx,'SIGNATURE_INVALID',403,'Invalid webhook signature');
+  // Phase 7C (K-S4): the secret comes from one dedicated source (managed-webhook-secret.ts),
+  // never from "the oldest binding row". Configuration faults are 503 (retryable).
+  let source!:SharedWebhook;try{source=await sharedWebhook(db)}catch(e){
+    if(e instanceof WebhookSecretError&&e.code==='NOT_CONFIGURED')webhookReject(ctx,'SHARED_WEBHOOK_NOT_CONFIGURED',403,'Invalid webhook signature');
+    webhookReject(ctx,e instanceof WebhookSecretError?'WEBHOOK_SECRET_'+e.code:'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
+  const id=String(headers['svix-id']||''),timestamp=String(headers['svix-timestamp']||''),signature=String(headers['svix-signature']||'');
+  if(!source.secrets.some(secret=>resendSignature(secret,id,timestamp,signature,raw)))webhookReject(ctx,'SIGNATURE_INVALID',403,'Invalid webhook signature');
   let event:any;try{event=JSON.parse(raw.toString('utf8'))}catch{webhookReject(ctx,'JSON_INVALID',400,'Invalid webhook JSON')}
   const signed:WebhookContext={...ctx,eventType:resendEventName(event?.type),critical:criticalResendEvent(event?.type)};
   const tags=event?.data?.tags;
@@ -32,7 +50,7 @@ export async function receiveManagedResend(db:any,delivery:any,raw:Buffer,header
   // Tenant binding remains exact: same workspace, same relay and same shared
   // webhook. A recipient row exists only for a submitted campaign message.
   const tenant:WebhookContext={...signed,workspaceId:r.workspaceId,relayId:r.job.relayId};
-  let binding:any;try{binding=await db.managedSendingDomain.findFirst({where:{workspaceId:r.workspaceId,relayId:r.job.relayId,providerWebhookId:source.providerWebhookId}})}catch(e){webhookReject(tenant,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
+  let binding:any;try{binding=await db.managedSendingDomain.findFirst({where:{workspaceId:r.workspaceId,relayId:r.job.relayId,providerWebhookId:source.webhookId}})}catch(e){webhookReject(tenant,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
   if(!binding)return unmatchedEvent(tenant,'BINDING_NOT_FOUND');
   return receiveResend(db,delivery,r.job.relayId,raw,headers,'resend-managed');
 }
