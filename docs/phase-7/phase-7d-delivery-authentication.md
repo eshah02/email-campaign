@@ -168,3 +168,22 @@ Phase 7D never reads or writes campaign status. The duplicate is a data-hygiene 
 
 ### 8.5 Repeated soft bounces
 Recorded as outstanding work (section 6). It was not implemented in Phase 7D.
+
+### 8.6 Final test results (code at `046a77c`)
+| Run | Result |
+|---|---|
+| Backend `tsc`, build | pass |
+| Backend unit `npm test` | 403 / 403 pass |
+| GitHub CI, PostgreSQL integration: full runner, Linux | 15 / 15 suites, 218 / 218 tests pass |
+| Local full runner (Windows), run 1 | 14 / 15 suites; `sending-integration` 13 / 17 |
+| Local full runner (Windows), run 2 | 14 / 15 suites; `sending-integration` 13 / 17 |
+| Local `sending-integration` alone | 17 / 17 pass |
+| Local full runner, final code with the sweep throttle line removed (A/B) | 15 / 15 suites, 218 / 218 tests pass |
+| Frontend | no frontend change since `bef9492` (`tsc`, build, Playwright 58 / 58 and 89 / 89 at `bef9492`) |
+
+**About the local `sending-integration` failures**
+- **Cause:** both failures are the same Prisma `P1001` (database unreachable) on the client side, on the first `/delivery` request of the dispatch test. The other three failures cascade from it. PostgreSQL logged no connection-limit or server error; it shows only the client dropping the connection.
+- **Not port exhaustion:** loopback `TIME_WAIT` stayed at 17 or below throughout the A/B run.
+- **Not caused by the sweep throttle:** the failing request runs before any manual `tick()`. The only earlier tick is the single maintenance pass at startup, and on it the throttle always lets the first sweep through. So the database work up to the failure is identical with or without the throttle.
+- **Pre-existing:** this is the same Windows-only `P1001` flake seen in Phase 7C (the reason for `connect_timeout=30`).
+- **Result:** the suite passes alone, in the A/B full run and in CI on the final commit.
