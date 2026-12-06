@@ -26,7 +26,7 @@ Not done, by decision: **K-S10** (`CANCELLED` / `CANCELED` enum). It needs its o
 `backend/src/sending/outbound-headers.ts` defines the header name in one place. `outboundMessage()` and `outboundHeaders()` remove it (case-insensitive) just before a message leaves EmailGenZ. The Resend adapter reads it with `recipientContext()` for its own envelope binding. Tags, `List-Unsubscribe` and every other header are unchanged.
 
 ### 2.2 Resend soft bounces
-In `resend-events.ts`, an `email.bounced` event whose `bounce.type` is exactly `Transient` is recorded as `FAILED` with reason `PROVIDER_SOFT_BOUNCE`. It does not set `bouncedAt` and does not add a suppression. `Permanent`, `Undetermined` or a missing class stay hard bounces (conservative). The event details store `bounceType`, `bounceSubType` and `softBounce`. Analytics reports a verified `softBounce` event as `SOFT_BOUNCE` instead of `REJECTED`.
+In `resend-events.ts`, an `email.bounced` event whose `bounce.type` is exactly `Transient` is recorded as `FAILED` with reason `PROVIDER_SOFT_BOUNCE`. It does not set `bouncedAt` and does not add a suppression. `Permanent`, `Undetermined` or a missing class stay hard bounces (conservative). The event details store `bounceType`, `bounceSubType` and `softBounce`. In analytics, a verified Resend Transient bounce counts as `SOFT_BOUNCE`, not as `REJECTED`. Soft-bounce `DEFERRED` events from SendGrid (4.x) and signed webhooks keep their existing `DEFERRED` and `SOFT_BOUNCE` facts (see section 8).
 
 ### 2.3 Automatic re-check of pending domains (K-D5)
 After the existing evidence refresh, `SendingService.recheckPendingDomains()` re-checks up to 5 pending domains per cycle. A domain qualifies if it is not disabled, has a challenge, was created in the last 48 hours, has an unexpired reservation and was not checked in the last 10 minutes. Each domain is throttled to one check per 10 minutes and the work shares the existing 30-second refresh budget. It reads DNS only, so it also runs while sending is on hold. It uses the same `verifyDomain` code as the Check button, so a domain becomes VERIFIED only through its ownership record. Background checks write no audit event, as before.
@@ -70,16 +70,16 @@ All runs used isolated disposable PostgreSQL clusters (port 55432) and mocked pr
 
 | Run | Result |
 |---|---|
-| Backend `npm test` (unit, incl. new `delivery-authentication.test.cjs`, 12 tests) | 400 / 400 pass |
+| Backend `npm test` (unit, incl. new `delivery-authentication.test.cjs`, 15 tests) | see section 8 |
 | Isolated `resend-campaign-postgres` (+ Transient/Permanent bounce test) | 15 / 15 pass |
 | Isolated `domain-setup-postgres` (+ received-message endpoint test) | 12 / 12 pass |
 | Isolated `domain-authentication-postgres` | 8 / 8 pass |
-| Full isolated runner (15 suites, 21 migrations / 87 tables) | 15 / 15 suites, 218 / 218 tests pass |
+| Full isolated runner (15 suites, 21 migrations / 87 tables) | see section 8 (re-run on the final code) |
 | Frontend `tsc --noEmit`, `next build` | pass |
 | Playwright dispatch (+ 1 new test) | 58 / 58 pass |
 | Playwright UI | 89 / 89 pass |
 
-The full runner ran before a final one-line change (the pending-domain sweep runs at most once a minute); after it the backend was rebuilt, type-checked and the unit suite re-run (400 / 400). The analytics `SOFT_BOUNCE` mapping is a one-line change that is type-checked and not covered by a dedicated test.
+The frontend and Playwright results are from `bef9492`; the review corrections in section 8 changed no frontend code.
 
 ## 5. Real delivery: still BLOCKED (external)
 
@@ -98,7 +98,7 @@ None is available in this phase, so no real email was sent and **no production v
 
 ## 6. Limitations
 - The received-message result is evidence supplied by the user. A workspace could paste edited headers, so it is used only for troubleshooting and never for a security decision.
-- There is no threshold that suppresses an address after repeated soft bounces.
+- **Outstanding work, not in Phase 7D:** an address that soft-bounces repeatedly is never suppressed. A future change could suppress after N soft bounces in a time window (for example 3 in 30 days), with its own review and tests. Until then each soft bounce only fails that message, and hard bounces, complaints and provider suppressions still suppress immediately.
 - Automatic re-check covers pending domains for 48 hours after creation; after that the Check button remains.
 - Advisories follow the published DNS only; they cannot see which key the provider actually signs with.
 
@@ -108,7 +108,63 @@ None is available in this phase, so no real email was sent and **no production v
 |---|---|
 | Implemented | Yes |
 | Locally verified | Yes (section 4) |
-| CI verified | See the PR |
+| CI verified | See the PR (all GitHub Actions jobs; the Vercel preview fails for a configuration reason, section 8.3) |
 | Merged | No (needs owner approval) |
 | Deployed | No (needs owner approval) |
 | Production verified | No (blocked, section 5) |
+
+## 8. Final review corrections (PR #8)
+
+### 8.1 Pending-domain re-check scheduling (verified)
+- Per domain, at most one check every 10 minutes. Two layers enforce this:
+  - the query selects only rows whose `lastCheckedAt` is null or older than 10 minutes;
+  - an in-memory throttle keys on the domain.
+
+  Every `verifyDomain` outcome writes `lastCheckedAt`, including the DNS-unavailable path, so a failing domain moves to the back of the queue and cannot starve others.
+- At most 5 domains per cycle: `take: 5`, ordered by `lastCheckedAt` with never-checked domains first, inside the existing 30-second refresh budget.
+- Only domains created in the last 48 hours qualify, and only while they are PENDING, enabled and holding an unexpired reservation.
+- The sweep runs from the maintenance loop at most once a minute, so a domain is re-checked every 10 to 11 minutes.
+
+No defect was found. The unit tests now assert the exact query (10-minute filter, reservation filter, ordering, batch size, 48-hour window) and the once-a-minute sweep.
+
+### 8.2 Soft-bounce analytics (defect found and fixed)
+`bef9492` introduced a regression. Its change mapped *every* verified `softBounce` event to `SOFT_BOUNCE`, so SendGrid 4.x and signed `soft_bounce` events, which are stored as `DEFERRED`, stopped producing their `DEFERRED` fact. The original code already added `SOFT_BOUNCE` for those events alongside `DEFERRED`.
+
+The corrected rule:
+- **Verified `FAILED` + `softBounce`** (Resend Transient): `SOFT_BOUNCE` only, not `REJECTED`, not `HARD_BOUNCE`.
+- **Soft-bounce `DEFERRED`:** `DEFERRED` and `SOFT_BOUNCE`, as before Phase 7D.
+- **Unverified sources:** never counted.
+
+The new regression tests in `delivery-authentication.test.cjs` run the real projection, including the recipient counters and the hourly aggregate. They fail against the `bef9492` code.
+
+### 8.3 Vercel preview failure (diagnosed; configuration, not code)
+**Evidence**
+- Every branch preview fails 6 to 12 seconds after it starts. This was observed on `010bd3c`, `cca1480`, `f965667`, `3d4efbb`, `ca53d76` and `bef9492`.
+- The production deployment of `2e99aab` succeeded in 38 seconds. Its tree is identical to `ca53d76`, whose preview failed.
+- So the same code builds in Production and fails in Preview: the cause is the Preview deployment configuration.
+- `frontend/next.config.ts` calls `apiOrigin()` (`frontend/lib/server/api-origin.cjs`). On Vercel (`VERCEL` set), this throws when `API_PROXY_ORIGIN` is missing or is not a public HTTPS origin.
+- Reproduced locally:
+  - `VERCEL=1 next build` without `API_PROXY_ORIGIN` fails in seconds at "Failed to load next.config.ts … API_PROXY_ORIGIN is required on Vercel".
+  - With a non-HTTPS value, it fails with "must be an HTTPS origin".
+
+**Conclusion**
+The most likely root cause is that `API_PROXY_ORIGIN` is set only for the Production environment in the Vercel project, not for Preview. This is the intended fail-closed check, so it is not a Phase 7D defect.
+
+**Not confirmed**
+The Vercel build log was not read. That needs Vercel access, which this session does not have: `npx vercel inspect dpl_FEnCKKPipkDBpkh9zxxKdQd8Cftd --logs`.
+
+**Fix (owner decision; Vercel configuration change, not made)**
+Either:
+- set `API_PROXY_ORIGIN` for Preview, ideally to a non-production API, because previews would otherwise proxy to the production backend; or
+- turn off preview deployments for this project.
+
+### 8.4 K-S10 assessment (does not block Phase 7D)
+`CampaignStatus` contains both `CANCELLED` and `CANCELED`. Every place that decides whether a cancelled campaign may act accepts both spellings:
+- the dispatch guard (`sending.service.ts`, `CAMPAIGN_CANCELLED`);
+- the campaign service;
+- the campaigns dashboard.
+
+Phase 7D never reads or writes campaign status. The duplicate is a data-hygiene issue that needs its own reviewed migration and data check. It stays open and was not implemented.
+
+### 8.5 Repeated soft bounces
+Recorded as outstanding work (section 6). It was not implemented in Phase 7D.
