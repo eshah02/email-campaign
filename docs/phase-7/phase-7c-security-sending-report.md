@@ -656,7 +656,8 @@ A file proves only that someone wrote JSON in the right shape. The approval now 
 | Backend unit tests | **388 passed**, 0 failed, 0 skipped (378 before; the new tests are in `phase7c-review.test.cjs`, and `managed-webhook-recovery-cli.test.cjs` was rewritten for `--approval-id`) |
 | Migration check | Pass: no drift, 21 migrations, 87 tables. No schema change in this round |
 | Full isolated runner (final) | **15 / 15 suites, 216 passed, 0 failed, 0 skipped**, 1,076 s of suite time; `sending-controls-postgres` 18/18, `phase7c-review-postgres` 7/7, `sending-integration` 17/17 including the 10k load test (10,000 captured, 470,261 ms) |
-| Frontend | No frontend source changed in this round (`git status` shows only the untracked build-info file), so the frontend checks were not rerun; CI runs them on the final commit |
+| Frontend | No frontend source changed in this round (`git status` shows only the untracked build-info file), so the frontend checks were not rerun locally; CI ran them (below) |
+| GitHub Actions on `3d4efbb` | [Run 47629981657](https://github.com/eshah02/email-campaign/actions/runs/47629981657) (`pull_request`): all 4 jobs passed. Backend 388/388 (80 s); Database: migration check and drills, 87 tables (81 s); PostgreSQL integration 15/15 suites, 216 passed, 0 failed, 0 skipped, `sending-integration` 17/17 including the 10k load test (662 s); Frontend Playwright 89 + 57 (241 s). The documentation-only commit that records this result follows `3d4efbb` |
 
 **Failures on the way, all recorded:**
 1. Unit test, M1 refresh throttle: the test's expectation was wrong. Shifting the test clock 5 minutes also made the "fresh" domain stale, and the code correctly checked it. The expectation was corrected to both domains (the assertion was not loosened: it lists exactly which domains are checked, in order).
