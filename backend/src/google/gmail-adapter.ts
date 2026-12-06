@@ -5,6 +5,7 @@ import type { SendMailOptions } from 'nodemailer';
 import { GoogleApi, GoogleFailure, googleLiveEnabled } from './google-api';
 import { GoogleService } from './google.service';
 import { mailbox } from '../sending/security';
+import { outboundMessage } from '../sending/outbound-headers';
 import type { RelayResult } from '../sending/relay-adapter';
 export function gmailFailure(status: number, body: any, retryAfterMs = 0): RelayResult {
     const reason = String(body?.error?.errors?.[0]?.reason || body?.error?.status || '');
@@ -38,7 +39,7 @@ export class GmailAdapter {
             const access = await this.google.accessToken(c.workspaceId, relay.id), transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows', disableFileAccess: true, disableUrlAccess: true });
             let mime: Buffer;
             try {
-                const rendered = await transport.sendMail({ ...message, disableFileAccess: true, disableUrlAccess: true });
+                const rendered = await transport.sendMail({ ...outboundMessage(message), disableFileAccess: true, disableUrlAccess: true });
                 mime = Buffer.isBuffer(rendered.message) ? rendered.message : Buffer.from(String(rendered.message));
             }
             finally {

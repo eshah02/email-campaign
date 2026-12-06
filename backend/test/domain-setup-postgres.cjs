@@ -190,6 +190,18 @@ test('phase 7B guided domain setup uses isolated PostgreSQL, a mocked provider a
    assert.equal((await req('owner',sp+'/onboarding/'+pending.id)).status,404,'disabled domains stay out of guided setup');
   });
 
+  await t.test('Phase 7D: received test-message headers are evaluated, summarised without raw headers, tenant-scoped and kept across DNS checks',async()=>{
+   const before=await db.sendingDomain.findUniqueOrThrow({where:{id:d.id}}),route=sp+'/domains/'+d.id+'/received-message-check';
+   const headers=['Authentication-Results: mx.mailbox.example; dkim=pass header.d='+d.domain+'; spf=pass smtp.mailfrom=bounces.provider.example; dmarc=pass header.from='+d.domain,'From: News <news@'+d.domain+'>','To: owner@mailbox.example','Subject: private subject line','','private body'].join(String.fromCharCode(13,10));
+   assert.equal((await req('other','/workspaces/'+other+'/sending/domains/'+d.id+'/received-message-check','POST',{headers})).status,404);
+   assert.equal((await req('other',route,'POST',{headers})).status,403);
+   const r=await good('owner',route,'POST',{headers});assert.equal(r.verdict,'PASS');assert.equal(r.source,'USER_SUPPLIED_HEADERS');
+   const after=await db.sendingDomain.findUniqueOrThrow({where:{id:d.id}});assert.equal(after.status,before.status);assert.equal(after.dnsVerifiedAt?.getTime(),before.dnsVerifiedAt?.getTime());assert.equal(after.dnsEvidence.receivedMessage.verdict,'PASS');assert.ok(!JSON.stringify(after.dnsEvidence).includes('private'));
+   assert.ok(await db.auditEvent.findFirst({where:{workspaceId:ws,action:'sending.domain-received-message-checked'}}));
+   assert.equal((await req('owner',route,'POST',{headers})).status,429);
+   await db.sendRateBucket.updateMany({where:{key:{startsWith:'received-message-check:'}},data:{resetAt:new Date(0)}});assert.equal((await req('owner',route,'POST',{headers:'not headers'})).status,400);assert.equal((await req('owner',route,'POST',{headers,extra:1})).status,400);
+   await setup.verifyDomain(ws,d.id,undefined,false);assert.equal((await db.sendingDomain.findUniqueOrThrow({where:{id:d.id}})).dnsEvidence.receivedMessage.verdict,'PASS');
+  });
   await t.test('holds and sending configuration untouched by every setup read and check',async()=>{
    assert.equal(process.env.CAMPAIGN_SENDING_SUSPENDED,'true');assert.equal(await holdRow(),holdsBefore.row);
    assert.equal(await db.campaignRecipient.count(),0);assert.equal(await db.campaignSendJob.count(),0);

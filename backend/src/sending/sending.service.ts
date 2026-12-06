@@ -18,6 +18,7 @@ import { dispatchBlocked, dispatchIssues } from './dispatch-readiness';
 import { domainReadiness } from './domain-authentication';
 import { resendCampaignEnabled } from './resend-campaign';
 import { deliveryState } from './delivery-state';
+import { RECIPIENT_CONTEXT_HEADER } from './outbound-headers';
 import { evaluateShadowAuthorization, reportShadowResume, senderAuthorizationIssues, senderGrantsEnforced, settleShadowEvaluations } from './sender-authorization';
 
 type Tx=Prisma.TransactionClient;
@@ -54,7 +55,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   // tenant DNS server can never hold up preparing or claiming recipients for other tenants.
   // Dispatch decisions keep using the last saved domain status until a refresh completes.
   private evidenceRefresh:Promise<unknown>|null=null;
-  private startEvidenceRefresh(){if(this.evidenceRefresh||this.stopping)return;this.evidenceRefresh=this.refreshDispatchEvidence().catch(()=>undefined).finally(()=>{this.evidenceRefresh=null;});}
+  private startEvidenceRefresh(){if(this.evidenceRefresh||this.stopping)return;this.evidenceRefresh=this.refreshDispatchEvidence().catch(()=>undefined).then(()=>this.stopping||!this.refreshDue('pending-sweep',Date.now(),60000)?0:this.recheckPendingDomains()).catch(()=>undefined).finally(()=>{this.evidenceRefresh=null;});}
   static readonly REFRESH_BUDGET_MS=30000;
   async refreshDispatchEvidence(now=Date.now()){
     const budgetEnds=Date.now()+SendingService.REFRESH_BUDGET_MS;
@@ -74,6 +75,24 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       if(r.mode==='RESEND'&&r.workspaceId===job.workspaceId&&r.enabled&&r.status==='CONNECTED'&&r.testedVersion===r.version&&(old(r.lastSuccessAt)||old(proof?.checkedAt))&&this.refreshDue('relay:'+r.id,now)){try{await this.setup.refreshConnection(job.workspaceId,r.id);refreshed++;}catch{}}
     }
     return refreshed;
+  }
+  // Phase 7D (K-D5): DNS changes take time to propagate, so a domain waiting for its ownership record is
+  // re-checked automatically instead of only when the user clicks Check: every 10 minutes for 48 hours
+  // after it was added, at most PENDING_RECHECK_BATCH domains per cycle, inside the refresh budget. Only
+  // PENDING domains qualify: FAILED (a wrong record), disabled and lapsed reservations need the user. The
+  // check is the same DNS-only verification as the button (no provider API calls, nothing is sent), so
+  // it also runs while sending is on hold. It never marks a domain verified on anything but its own
+  // ownership record.
+  static readonly PENDING_RECHECK_WINDOW_MS=48*3600000;static readonly PENDING_RECHECK_INTERVAL_MS=600000;static readonly PENDING_RECHECK_BATCH=5;
+  async recheckPendingDomains(now=Date.now()){
+    const budgetEnds=Date.now()+SendingService.REFRESH_BUDGET_MS,stale=new Date(now-SendingService.PENDING_RECHECK_INTERVAL_MS);
+    const domains=await this.db.sendingDomain.findMany({where:{status:'PENDING',disabledAt:null,challengeHash:{not:null},createdAt:{gte:new Date(now-SendingService.PENDING_RECHECK_WINDOW_MS)},
+      AND:[{OR:[{lastCheckedAt:null},{lastCheckedAt:{lt:stale}}]},{OR:[{reservationExpiresAt:null},{reservationExpiresAt:{gt:new Date(now)}}]}]},
+      orderBy:{lastCheckedAt:{sort:'asc',nulls:'first'}},take:SendingService.PENDING_RECHECK_BATCH,select:{id:true,workspaceId:true}});
+    let checked=0;
+    for(const d of domains){if(Date.now()>=budgetEnds||this.stopping)break;if(!this.refreshDue('pending:'+d.id,now,SendingService.PENDING_RECHECK_INTERVAL_MS))continue;
+      try{await this.setup.verifyDomain(d.workspaceId,d.id,undefined,false);checked++;}catch{}}
+    return checked;
   }
   private async lock(tx:Tx,w:string,id:string){await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;return this.campaigns.get(w,id,tx);}
   async current(w:string,id:string){return this.db.campaignSendJob.findFirst({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN'},orderBy:{createdAt:'desc'},include:LIVE_INCLUDE});}
@@ -237,7 +256,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     let html=rendered.html.replaceAll('https://unsubscribe.invalid/',escapeHtml(url)).replace('</body>',`<p style="text-align:center;font:12px Arial;color:#64748b">${escapeHtml(snap.sender.name)} · ${escapeHtml(snap.sender.postalAddress)}</p></body>`);
     let text=rendered.plainText.replace('[Unsubscribe URL will be resolved by the future delivery engine]',url)+'\n\n'+snap.sender.name+' · '+snap.sender.postalAddress;
     ({html,text}=await this.tracking.apply(r,html,text));
-    const dispatch=(onSubmit:()=>Promise<void>)=>this.providers.deliver(r.job.relay,{from:{name:snap.sender.name,address:snap.sender.email},to:r.email,replyTo:snap.sender.replyTo||snap.sender.email,subject,html,text,messageId:'<'+r.messageId+'>',envelope:{from:snap.sender.email,to:[r.email]},headers:{'List-Unsubscribe':'<'+url+'>','List-Unsubscribe-Post':'List-Unsubscribe=One-Click','X-CampaignOS-Recipient-ID':r.id},disableFileAccess:true,disableUrlAccess:true},onSubmit);
+    const dispatch=(onSubmit:()=>Promise<void>)=>this.providers.deliver(r.job.relay,{from:{name:snap.sender.name,address:snap.sender.email},to:r.email,replyTo:snap.sender.replyTo||snap.sender.email,subject,html,text,messageId:'<'+r.messageId+'>',envelope:{from:snap.sender.email,to:[r.email]},headers:{'List-Unsubscribe':'<'+url+'>','List-Unsubscribe-Post':'List-Unsubscribe=One-Click',[RECIPIENT_CONTEXT_HEADER]:r.id},disableFileAccess:true,disableUrlAccess:true},onSubmit);
     const automation=r.job.automationExecutionId?await this.db.automationExecution.findUnique({where:{id:r.job.automationExecutionId},select:{enrollment:{select:{workflowId:true}}}}):null;
     const experiment=r.job.experimentVariantId?await this.db.experimentVariant.findUnique({where:{id:r.job.experimentVariantId},select:{experimentId:true}}):null;
     if(r.job.mode==='CAPTURE'&&experiment)return this.db.$transaction(async lockTx=>{await lockTx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'experiment:'+experiment.experimentId}))`;const e=await lockTx.experiment.findUniqueOrThrow({where:{id:experiment.experimentId}});if(!['RUNNING','SCHEDULED'].includes(e.status))fail('Experiment stopped before capture',409);return dispatch(async()=>{});});

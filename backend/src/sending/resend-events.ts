@@ -18,8 +18,14 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
   let event:any;try{event=JSON.parse(raw.toString('utf8'))}catch{webhookReject(tenant,'JSON_INVALID',400,'Invalid webhook JSON')}
   const types:Record<string,string>={'email.sent':'ACCEPTED_BY_PROVIDER','email.delivered':'DELIVERED','email.bounced':'BOUNCED','email.complained':'COMPLAINED','email.delivery_delayed':'DEFERRED','email.failed':'FAILED','email.suppressed':'SUPPRESSED'};
   const signed:WebhookContext={...tenant,eventType:resendEventName(event?.type),critical:criticalResendEvent(event?.type)};
-  const type=types[event?.type];if(!type){webhookLog('info',signed,'EVENT_TYPE_IGNORED',{status:200});return {processed:0,duplicates:0,ignored:1}}
+  let type=types[event?.type];if(!type){webhookLog('info',signed,'EVENT_TYPE_IGNORED',{status:200});return {processed:0,duplicates:0,ignored:1}}
   const data=event.data,occurredAt=new Date(event.created_at);
+  // Phase 7D: Resend reports the bounce class. Only an explicit Transient bounce (mailbox full, message
+  // too large, temporary rejection) is a soft bounce: the message failed, but the address is not
+  // suppressed and it does not count as a hard bounce. Permanent and Undetermined bounces, or a
+  // missing class, stay hard bounces (conservative: they suppress the address).
+  const bounceType=type==='BOUNCED'&&typeof data?.bounce?.type==='string'?String(data.bounce.type).slice(0,40):null,softBounce=bounceType==='Transient';
+  if(softBounce)type='FAILED';
   if(!data||!Array.isArray(data.to)||data.to.length!==1||typeof data.to[0]!=='string'||!(/^[a-f0-9-]{36}$/i.test(data.email_id||''))||Number.isNaN(occurredAt.getTime())||occurredAt.getTime()>Date.now()+300000)webhookReject(signed,'EVENT_INVALID',400,'Invalid delivery event');
   // Authentication mail and sender confirmations have distinct tags and never
   // mutate campaign records, even when the provider account is shared.
@@ -54,9 +60,9 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
     // erase complaint, bounce, unsubscribe or suppression history.
     const state=current.complainedAt||type==='COMPLAINED'?'COMPLAINED':current.bouncedAt||type==='BOUNCED'?'BOUNCED':current.unsubscribedAt?'UNSUBSCRIBED':current.state==='SUPPRESSED'||type==='SUPPRESSED'?'SUPPRESSED':current.deliveredAt||type==='DELIVERED'?'DELIVERED':current.state==='FAILED'||type==='FAILED'?'FAILED':'ACCEPTED_BY_PROVIDER';
     if(current.state!=='SENDING')update.state=state;
-    update.reason=type==='DEFERRED'?'PROVIDER_DELIVERY_DEFERRED_NO_RESUBMISSION':type;
+    update.reason=type==='DEFERRED'?'PROVIDER_DELIVERY_DEFERRED_NO_RESUBMISSION':softBounce?'PROVIDER_SOFT_BOUNCE':type;
     await tx.campaignRecipient.update({where:{id:recipient.id},data:update});
-    await tx.deliveryEvent.create({data:{workspaceId:recipient.workspaceId,campaignId:(await tx.campaignSendJob.findUniqueOrThrow({where:{id:recipient.jobId}})).campaignId,recipientId:recipient.id,contactId:recipient.contactId,contactWorkspaceId:recipient.contactId?recipient.workspaceId:null,eventType:type,occurredAt,providerEventId,details:{source:'resend',providerMessageId:data.email_id}}});
+    await tx.deliveryEvent.create({data:{workspaceId:recipient.workspaceId,campaignId:(await tx.campaignSendJob.findUniqueOrThrow({where:{id:recipient.jobId}})).campaignId,recipientId:recipient.id,contactId:recipient.contactId,contactWorkspaceId:recipient.contactId?recipient.workspaceId:null,eventType:type,occurredAt,providerEventId,details:{source:'resend',providerMessageId:data.email_id,...(bounceType?{bounceType,bounceSubType:typeof data.bounce?.subType==='string'?String(data.bounce.subType).slice(0,60):null,softBounce}:{})}}});
     if(['BOUNCED','COMPLAINED','SUPPRESSED'].includes(type))await delivery.suppress(tx,recipient.workspaceId,recipient.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'manual','signed-resend-event',recipient.contactId);
     if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await complaintThresholdReached(tx,recipient.workspaceId,setting))await platformSuspend(tx,recipient.workspaceId,'COMPLAINT_THRESHOLD',{source:'resend-webhook'})}
     return true;

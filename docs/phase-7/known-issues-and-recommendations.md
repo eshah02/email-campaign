@@ -6,6 +6,8 @@
 
 > **Phase 7C update (2026-12-05).** K-S1 to K-S7, K-D1 to K-D4, K-T1 and K-T2 have been fixed on branch `phase-7c/security-sending-fixes`. That work was done and tested locally and in isolated environments only, and none of it has been deployed. See [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md) for details, test results and the follow-up items still open. K-D5 and K-S8 to K-S10 are still open. Live delivery and authentication remain **BLOCKED** until the Phase 7D live test. The tables below are the original Phase 7A audit and are kept unchanged as the record.
 
+> **Phase 7D update (2026-12-06).** K-S8 (the internal recipient header is no longer sent), K-S9 (DKIM key-size and DMARC guidance shown as non-blocking advisories) and K-D5 (pending domains are re-checked automatically every 10 minutes for 48 hours) are implemented on branch `phase-7d/delivery-authentication`. That work is tested locally and in isolated environments only; it is not merged or deployed. K-S10 is unchanged. See [phase-7d-delivery-authentication.md](phase-7d-delivery-authentication.md).
+
 > **Phase 7C review findings (updated 2026-12-06).** An independent review of the Phase 7C branch raised findings outside the Phase 7A audit. Their status (details in [phase-7c-security-sending-report.md](phase-7c-security-sending-report.md) §13 to §16):
 >
 > | ID | Finding | Status |
