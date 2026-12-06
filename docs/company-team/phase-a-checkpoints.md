@@ -1,0 +1,48 @@
+# Company Campaign Sending — Phase A developer checkpoints
+
+Branch: `company/phase-a` (never merged to `main` without owner approval).
+Every database operation in this phase ran against **disposable local PostgreSQL clusters only**: the
+isolated runner on port 55432, a fresh cluster each run, stopped afterwards. Production, staging and
+local port 5432 were never touched. No email was sent, and no provider, DNS or production setting was changed.
+
+Checkpoint procedure (roadmap §3.2): builds → `npm test` → `company-module-postgres` (plus touched
+suites) through the isolated runner → Playwright smoke test with mocked APIs → self-review → docs.
+
+---
+
+## A1 — Foundation
+
+### Delivered
+| Area | What was built |
+|---|---|
+| Migration A | `20261208120000_company_campaign_sending` (additive only): `WorkspaceKind` enum and `Workspace.kind` (default `INDIVIDUAL`); `Campaign` and `Segment` `ownerUserId` and `visibility` (default `COMPANY`, so existing rows behave as before); new tables `CompanyProfile`, `CompanySendingPolicy`, `CompanyMemberSettings`, `CompanyEntitlementGrant`, `CompanyInvitationTerms`, `CampaignAssignment`. CHECK constraints on visibility, assignment role, grant source and grant window. |
+| Backfill | **Not needed.** Every new column has a default that keeps current behaviour, and new tables start empty. No backfill script was written, so none can be run by mistake. |
+| Switch | `COMPANY_MODULE_ENABLED` (off unless exactly `true`; documented in `backend/campaign.env.example`). Off: the context reports `enabled:false`, and every other `/api/company` route returns 503 `COMPANY_MODULE_DISABLED`. |
+| Entitlements | `src/company/entitlement.ts`: resolves the newest unrevoked, unexpired grant; feature keys `company.access`, `company.domains`, `company.identities`, `company.employees`, `company.sending`, `company.reports`; `requireFeature` → 403 `COMPANY_PLAN_REQUIRED`. Preview limits: 3 domains, 90 days, 25 people by default. Members see a summary only, never the staff reason or the grant id. |
+| Access | `src/company/company-access.ts`: company context (role mapping Owner=OWNER, Admin=ADMIN, Employee=EDITOR); `requireAdmin` and `requireOwner`; visibility `where` helpers for campaigns (own + assigned), lists (own + shared) and sender addresses (granted). A non-member, a suspended member, an individual workspace and a malformed id all get the same 404. |
+| Legacy-route guard | `src/company/legacy-guard.ts` + `AuthGuard`: **every** `/api/workspaces/:id/...` route returns 404 `COMPANY_WORKSPACE_ROUTE` for a company workspace, for every role (stricter than "employees only" in the roadmap; admins also work only through `/api/company`, so the plan gates cannot be bypassed). The kind never changes, so lookups are cached (at most 5,000 entries). Individual workspaces are unchanged. |
+| API | `GET /api/company/context`, `POST /api/company` (at most 5 owned companies; 10 creations per hour per user), `GET /api/company/:c`, `PATCH /api/company/:c/profile` (admin only; optimistic `version`). Staff only: `GET`/`POST /api/platform/company-grants` and `POST /api/platform/company-grants/:id/revoke` (reason required; one active grant per company; 1–90 days; workspace `AuditEvent` + `PlatformAuditEvent`, both written in the same transaction). |
+| Audit actions | `company.created`, `company.profile.updated` (changed field names only), `company.preview.granted`, `company.preview.revoked`. |
+| `GET /api/workspaces` | Now includes `workspace.kind`. The regular workspace switcher hides company workspaces. |
+| UI | A new sidebar group "COMPANY" with the **Company Campaign Sending** tab, shown to everyone (main menu unchanged at 7 sections). Module shell with these states: coming soon (switch off), landing, three-step create-company wizard, locked (no Company Plan, with separate admin and employee wording), company switcher, Overview with a setup checklist, Company settings (read-only for employees), and Early access (staff) for granting and revoking. A user whose only memberships are companies reaches the module from the create-workspace screen. |
+| Copy | All API text is in `backend/src/company/copy.ts` and all UI text in `frontend/components/company/copy.ts` (to be compiled into the Phase A copy file). |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend `npm run build` | Pass |
+| Frontend `tsc --noEmit` and `next build` | Pass |
+| Backend `npm test` | 412/412 pass (403 existing + 9 new in `company-foundation.test.cjs`) |
+| `company-module-postgres` (isolated runner) | 7/7 subtests pass |
+| Full isolated runner (all 16 suites; migration count 22, public tables 93) | All pass. The first full run hit the known Windows P1001 flake in `sending-integration` (13/17: one lost connection, then two dependent failures). Re-run alone: 17/17. `company-module-postgres`, which the stopped run had not reached, was re-run after the final build: 7/7. |
+| Playwright `playwright.company.config.ts` (new, mocked APIs) | 5/5 pass |
+| Playwright UI regression (`playwright.ui.config.ts`) | 89/89 pass. One fixture line was added to `ui-followup.spec.ts`: its strict route list rejected the new `/api/company/context` call once the drawer's last button became the company tab. |
+| Playwright dispatch and auth (`playwright.dispatch.config.ts`) | 58/58 pass |
+| Playwright default config (`analytics`, `audience`, `campaigns`, …) | Not run: these need a live seeded backend on :4011, which is outside the mocked-API checkpoint. Unchanged from before. |
+
+### Self-review notes
+- Authorization: every company route resolves membership first; profile writes are admin-only; staff routes check `PLATFORM_ADMIN_USER_IDS` and are rate-limited; writes use `protectOrigin` (a foreign Origin gets 403; a missing Origin is allowed, as on every existing route).
+- No secrets in responses or logs. Grant reasons are visible to staff only.
+- Backward compatibility: additive migration; existing rows keep `visibility='COMPANY'` and `ownerUserId=null`; the individual-workspace API and UI behave as before (verified by the regression suites).
+- Known and accepted: the legacy guard's 404 tells an authenticated non-member that an id belongs to a company. Ids are random UUIDs; previously a non-member got a 403 for any existing workspace, so this reveals no more than before.
+- Isolated runner: assertions updated to 22 migrations and 93 public tables; the `company_module_<ts>` schema was added to the disposable-database guard allowlist.

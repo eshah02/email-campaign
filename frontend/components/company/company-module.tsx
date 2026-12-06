@@ -1,0 +1,241 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { Icon } from '../ui/primitives';
+import { companyApi, errorText, send } from './company-api';
+import { copy } from './copy';
+
+export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
+export type CompanySummary = { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; isAdmin: boolean; createdAt: string; access: CompanyAccess };
+type Context = { enabled: boolean; isPlatformStaff: boolean; companies: CompanySummary[] };
+type Detail = {
+  company: { id: string; name: string; createdAt: string };
+  profile: { legalName: string; website: string; postalAddress?: string; defaultReplyTo?: string; version?: number } | null;
+  me: { role: CompanySummary['role']; isAdmin: boolean; isOwner: boolean };
+  access: CompanyAccess;
+  counts?: { members: number; admins: number; domains: number };
+};
+type Grant = { id: string; companyId: string; companyName: string; reason: string; expiresAt: string; active: boolean; revokedAt: string | null; revokeReason: string | null };
+
+const STORAGE_KEY = 'emailgenz.company.active';
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+
+export function CompanyModule({ onExit }: { onExit?: () => void }) {
+  const [context, setContext] = useState<Context | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [activeId, setActiveId] = useState('');
+  const [wizard, setWizard] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async (prefer?: string) => {
+    setLoadError('');
+    try {
+      const result = await companyApi<Context>('/company/context');
+      setContext(result);
+      const stored = prefer || (typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_KEY) || '' : '');
+      setActiveId(result.companies.some(c => c.id === stored) ? stored : result.companies[0]?.id || '');
+    } catch (e) { setLoadError(errorText(e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (activeId) window.localStorage.setItem(STORAGE_KEY, activeId); }, [activeId]);
+
+  const active = useMemo(() => context?.companies.find(c => c.id === activeId) || null, [context, activeId]);
+
+  if (loadError) return <section className="panel company-panel" role="alert"><p>{loadError}</p><button className="button button-secondary" onClick={() => load()}>{copy.retry}</button></section>;
+  if (!context) return <div className="company-loading" role="status">{copy.loading}</div>;
+  if (!context.enabled) return <ComingSoon onExit={onExit} />;
+
+  if (wizard || !context.companies.length) {
+    if (!wizard) return <Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} />;
+    return <CreateCompanyWizard onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
+  }
+
+  return <section className="company-module" aria-labelledby="company-title">
+    {notice && <div className="flash-message flash-success" role="status">{notice}<button aria-label={copy.close} onClick={() => setNotice('')}><Icon name="close" /></button></div>}
+    <div className="company-topline">
+      {context.companies.length > 1 ? <label className="company-switcher">{copy.switcher.label}<select aria-label={copy.switcher.choose} value={activeId} onChange={e => setActiveId(e.target.value)}>{context.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label> : <span />}
+      <button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button>
+    </div>
+    {active && <CompanyHome key={active.id} summary={active} staff={context.isPlatformStaff} onChanged={() => load(active.id)} />}
+  </section>;
+}
+
+function ComingSoon({ onExit }: { onExit?: () => void }) {
+  return <section className="panel company-panel company-hero" aria-labelledby="company-title">
+    <p className="eyebrow">{copy.comingSoon.eyebrow}</p>
+    <h2 id="company-title">{copy.comingSoon.title}</h2>
+    <p>{copy.comingSoon.body}</p>
+    <p className="muted">{copy.comingSoon.note}</p>
+    {onExit && <button className="button button-secondary" onClick={onExit}>{copy.backToWorkspace}</button>}
+  </section>;
+}
+
+function Landing({ onStart, staff }: { onStart: () => void; staff: boolean }) {
+  return <section className="panel company-panel company-hero" aria-labelledby="company-title">
+    <p className="eyebrow">{copy.landing.eyebrow}</p>
+    <h2 id="company-title">{copy.landing.title}</h2>
+    <p>{copy.landing.body}</p>
+    <ul className="company-points">{copy.landing.points.map(point => <li key={point}><Icon name="check" /><span>{point}</span></li>)}</ul>
+    <button className="button button-primary" onClick={onStart}>{copy.landing.start}</button>
+    <p className="muted company-note">{copy.landing.planNote}</p>
+    {staff && <StaffGrants />}
+  </section>;
+}
+
+function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: React.ReactNode }) {
+  return <div className="company-field"><label htmlFor={id}>{label}</label>{children}{help && <small id={id + '-help'}>{help}</small>}</div>;
+}
+
+export function CreateCompanyWizard({ onCancel, onCreated }: { onCancel: () => void; onCreated: (id: string, name: string) => void }) {
+  const [step, setStep] = useState(1);
+  const [form, setForm] = useState({ name: '', legalName: '', website: '', postalAddress: '', defaultReplyTo: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [key]: e.target.value }));
+  const total = copy.wizard.steps.length;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError('');
+    if (step < total) { setStep(step + 1); return; }
+    setBusy(true);
+    try {
+      const body = Object.fromEntries(Object.entries(form).filter(([, v]) => v.trim()));
+      const result = await companyApi<{ company: CompanySummary }>('/company', send('POST', body));
+      onCreated(result.company.id, result.company.name);
+    } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  }
+
+  return <section className="panel company-panel company-wizard" aria-labelledby="company-wizard-title">
+    <p className="eyebrow">{copy.wizard.stepOf(step, total)}</p>
+    <h2 id="company-wizard-title">{copy.wizard.title}</h2>
+    <ol className="company-steps" aria-label={copy.wizard.title}>{copy.wizard.steps.map((label, i) => <li key={label} aria-current={i + 1 === step ? 'step' : undefined} className={i + 1 < step ? 'done' : i + 1 === step ? 'current' : ''}>{label}</li>)}</ol>
+    <form className="form-stack" onSubmit={submit} noValidate={step < total}>
+      {step === 1 && <Field id="company-name" label={copy.wizard.nameLabel} help={copy.wizard.nameHelp}><input id="company-name" autoFocus required maxLength={80} value={form.name} onChange={set('name')} aria-describedby="company-name-help" /></Field>}
+      {step === 2 && <>
+        <Field id="company-legal" label={copy.wizard.legalNameLabel} help={copy.wizard.legalNameHelp}><input id="company-legal" maxLength={120} value={form.legalName} onChange={set('legalName')} aria-describedby="company-legal-help" /></Field>
+        <Field id="company-website" label={copy.wizard.websiteLabel} help={copy.wizard.websiteHelp}><input id="company-website" type="url" maxLength={200} value={form.website} onChange={set('website')} aria-describedby="company-website-help" /></Field>
+        <Field id="company-address" label={copy.wizard.addressLabel} help={copy.wizard.addressHelp}><textarea id="company-address" rows={3} maxLength={300} value={form.postalAddress} onChange={set('postalAddress')} aria-describedby="company-address-help" /></Field>
+        <Field id="company-reply" label={copy.wizard.replyToLabel} help={copy.wizard.replyToHelp}><input id="company-reply" type="email" maxLength={254} value={form.defaultReplyTo} onChange={set('defaultReplyTo')} aria-describedby="company-reply-help" /></Field>
+      </>}
+      {step === 3 && <div className="company-review"><p>{copy.wizard.reviewIntro}</p><dl>
+        <dt>{copy.wizard.nameLabel}</dt><dd>{form.name}</dd>
+        <dt>{copy.settings.legalName}</dt><dd>{form.legalName || form.name}</dd>
+        <dt>{copy.settings.website}</dt><dd>{form.website || copy.wizard.notProvided}</dd>
+        <dt>{copy.settings.address}</dt><dd>{form.postalAddress || copy.wizard.notProvided}</dd>
+        <dt>{copy.settings.replyTo}</dt><dd>{form.defaultReplyTo || copy.wizard.notProvided}</dd>
+      </dl></div>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="company-actions">
+        {step > 1 ? <button type="button" className="button button-secondary" onClick={() => { setError(''); setStep(step - 1); }}>{copy.wizard.back}</button> : <button type="button" className="button button-secondary" onClick={onCancel}>{copy.cancel}</button>}
+        <button className="button button-primary" disabled={busy || (step === 1 && !form.name.trim())}>{step < total ? copy.wizard.next : busy ? copy.wizard.creating : copy.wizard.create}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+function AccessBadge({ access }: { access: CompanyAccess }) {
+  const label = !access.active ? copy.access.none : access.source === 'PLAN' ? copy.access.plan : copy.access.preview;
+  return <span className={`badge ${access.active ? 'badge-subscribed' : 'badge-pending'}`}>{label}</span>;
+}
+
+function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; staff: boolean; onChanged: () => void }) {
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [error, setError] = useState('');
+  const [view, setView] = useState<'overview' | 'settings' | 'staff'>('overview');
+  const load = useCallback(async () => { setError(''); try { setDetail(await companyApi<Detail>(`/company/${summary.id}`)); } catch (e) { setError(errorText(e)); } }, [summary.id]);
+  useEffect(() => { load(); }, [load]);
+  if (error) return <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section>;
+  if (!detail) return <div className="company-loading" role="status">{copy.loading}</div>;
+  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
+  return <>
+    <header className="company-header">
+      <div><h2 id="company-title">{detail.company.name}</h2><p className="muted">{copy.roles[detail.me.role]} · <AccessBadge access={detail.access} />{detail.access.active && detail.access.expiresAt ? <> · {copy.access.until(formatDate(detail.access.expiresAt))}</> : null}</p></div>
+    </header>
+    <nav className="company-tabs" aria-label={detail.company.name}>{views.map(v => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>)}</nav>
+    {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
+    {view === 'overview' && <Overview detail={detail} />}
+    {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
+    {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}
+  </>;
+}
+
+function Overview({ detail }: { detail: Detail }) {
+  return <div className="company-grid">
+    <section className="panel company-panel"><h3>{copy.overview.welcome(detail.company.name)}</h3><p>{detail.me.isAdmin ? copy.overview.adminIntro : copy.overview.employeeIntro}</p>
+      {detail.me.isAdmin && <><h4>{copy.overview.checklistTitle}</h4><ol className="company-checklist">{copy.overview.checklist.map((item, i) => <li key={item.title} className={i === 0 ? 'done' : ''}><strong>{item.title}</strong><span>{item.detail}</span></li>)}</ol></>}
+    </section>
+    <section className="panel company-panel company-facts"><dl>
+      <dt>{copy.overview.yourRole}</dt><dd>{copy.roles[detail.me.role]}</dd>
+      {detail.counts && <><dt>{copy.overview.people}</dt><dd>{detail.counts.members}</dd><dt>{copy.overview.admins}</dt><dd>{detail.counts.admins}</dd><dt>{copy.overview.domains}</dt><dd>{detail.counts.domains}</dd></>}
+      {detail.access.active && detail.access.maxDomains ? <><dt>{copy.access.preview}</dt><dd>{copy.access.domains(detail.access.maxDomains)}{detail.access.maxEmployees ? <><br />{copy.access.people(detail.access.maxEmployees)}</> : null}</dd></> : null}
+    </dl></section>
+  </div>;
+}
+
+function Settings({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
+  const p = detail.profile;
+  const [form, setForm] = useState({ name: detail.company.name, legalName: p?.legalName || '', website: p?.website || '', postalAddress: p?.postalAddress || '', defaultReplyTo: p?.defaultReplyTo || '' });
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ error?: string; ok?: string }>({});
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [key]: e.target.value }));
+  const editable = detail.me.isAdmin;
+  async function save(e: FormEvent) {
+    e.preventDefault(); setBusy(true); setMessage({});
+    try { await companyApi(`/company/${detail.company.id}/profile`, send('PATCH', { ...form, version: p?.version })); setMessage({ ok: copy.saved }); onSaved(); }
+    catch (err) { setMessage({ error: errorText(err) }); } finally { setBusy(false); }
+  }
+  return <section className="panel company-panel" aria-labelledby="company-settings-title">
+    <h3 id="company-settings-title">{copy.settings.title}</h3><p className="muted">{editable ? copy.settings.intro : copy.settings.readOnly}</p>
+    <form className="form-stack company-settings" onSubmit={save}>
+      <Field id="cs-name" label={copy.settings.name}><input id="cs-name" required maxLength={80} value={form.name} onChange={set('name')} disabled={!editable} /></Field>
+      <Field id="cs-legal" label={copy.settings.legalName}><input id="cs-legal" required maxLength={120} value={form.legalName} onChange={set('legalName')} disabled={!editable} /></Field>
+      <Field id="cs-website" label={copy.settings.website} help={copy.wizard.websiteHelp}><input id="cs-website" type="url" maxLength={200} value={form.website} onChange={set('website')} disabled={!editable} aria-describedby="cs-website-help" /></Field>
+      {editable && <>
+        <Field id="cs-address" label={copy.settings.address} help={copy.wizard.addressHelp}><textarea id="cs-address" rows={3} maxLength={300} value={form.postalAddress} onChange={set('postalAddress')} aria-describedby="cs-address-help" /></Field>
+        <Field id="cs-reply" label={copy.settings.replyTo} help={copy.wizard.replyToHelp}><input id="cs-reply" type="email" maxLength={254} value={form.defaultReplyTo} onChange={set('defaultReplyTo')} aria-describedby="cs-reply-help" /></Field>
+      </>}
+      {message.error && <p className="form-error" role="alert">{message.error}</p>}
+      {message.ok && <p className="form-success" role="status">{message.ok}</p>}
+      {editable && <div className="company-actions"><button className="button button-primary" disabled={busy}>{busy ? copy.saving : copy.save}</button></div>}
+    </form>
+  </section>;
+}
+
+function StaffGrants({ companyId, onChanged }: { companyId?: string; onChanged?: () => void }) {
+  const [grants, setGrants] = useState<Grant[] | null>(null);
+  const [form, setForm] = useState({ companyId: companyId || '', reason: '', days: '30' });
+  const [ending, setEnding] = useState<{ id: string; reason: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ error?: string; ok?: string }>({});
+  const load = useCallback(async () => { try { setGrants((await companyApi<{ grants: Grant[] }>('/platform/company-grants' + (companyId ? `?companyId=${encodeURIComponent(companyId)}` : ''))).grants); } catch (e) { setMessage({ error: errorText(e) }); } }, [companyId]);
+  useEffect(() => { load(); }, [load]);
+  async function give(e: FormEvent) {
+    e.preventDefault(); setBusy(true); setMessage({});
+    try { await companyApi('/platform/company-grants', send('POST', { companyId: form.companyId.trim(), reason: form.reason, days: Number(form.days) })); setMessage({ ok: copy.staff.given }); setForm(f => ({ ...f, reason: '' })); await load(); onChanged?.(); }
+    catch (err) { setMessage({ error: errorText(err) }); } finally { setBusy(false); }
+  }
+  async function end(e: FormEvent) {
+    e.preventDefault(); if (!ending) return; setBusy(true); setMessage({});
+    try { await companyApi(`/platform/company-grants/${ending.id}/revoke`, send('POST', { reason: ending.reason })); setEnding(null); setMessage({ ok: copy.staff.ended_notice }); await load(); onChanged?.(); }
+    catch (err) { setMessage({ error: errorText(err) }); } finally { setBusy(false); }
+  }
+  return <section className="panel company-panel company-staff" aria-labelledby="company-staff-title">
+    <h3 id="company-staff-title">{copy.staff.title}</h3><p className="muted">{copy.staff.intro}</p>
+    <form className="form-stack" onSubmit={give}>
+      {!companyId && <Field id="sg-company" label={copy.staff.companyId}><input id="sg-company" required value={form.companyId} onChange={e => setForm(f => ({ ...f, companyId: e.target.value }))} /></Field>}
+      <Field id="sg-reason" label={copy.staff.reason} help={copy.staff.reasonHelp}><input id="sg-reason" required minLength={5} maxLength={500} value={form.reason} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))} aria-describedby="sg-reason-help" /></Field>
+      <Field id="sg-days" label={copy.staff.days}><input id="sg-days" type="number" min={1} max={90} required value={form.days} onChange={e => setForm(f => ({ ...f, days: e.target.value }))} /></Field>
+      <div className="company-actions"><button className="button button-primary" disabled={busy}>{busy ? copy.staff.giving : copy.staff.give}</button></div>
+    </form>
+    {message.error && <p className="form-error" role="alert">{message.error}</p>}
+    {message.ok && <p className="form-success" role="status">{message.ok}</p>}
+    <h4>{copy.staff.list}</h4>
+    {grants && !grants.length && <p className="muted">{copy.staff.none}</p>}
+    {grants && grants.length > 0 && <ul className="company-grants">{grants.map(g => <li key={g.id}>
+      <div><strong>{g.companyName}</strong> <span className={`badge ${g.active ? 'badge-subscribed' : 'badge-unsubscribed'}`}>{g.active ? copy.staff.active : copy.staff.ended}</span><br /><small>{g.reason} · {copy.staff.expires} {formatDate(g.expiresAt)}{g.revokeReason ? ` · ${g.revokeReason}` : ''}</small></div>
+      {g.active && (ending?.id === g.id
+        ? <form className="company-inline" onSubmit={end}><label htmlFor={'end-' + g.id} className="sr-only">{copy.staff.endReason}</label><input id={'end-' + g.id} required minLength={5} maxLength={500} placeholder={copy.staff.endReason} value={ending.reason} onChange={e => setEnding({ id: g.id, reason: e.target.value })} /><button className="button button-danger" disabled={busy}>{copy.staff.end}</button><button type="button" className="button button-ghost" onClick={() => setEnding(null)}>{copy.cancel}</button></form>
+        : <button className="button button-secondary" onClick={() => setEnding({ id: g.id, reason: '' })}>{copy.staff.end}</button>)}
+    </li>)}</ul>}
+  </section>;
+}

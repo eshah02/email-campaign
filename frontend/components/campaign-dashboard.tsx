@@ -21,9 +21,11 @@ const AutomationDashboard=dynamic(()=>import('./automation/automation-dashboard'
 import { AnalyticsDashboard } from './analytics/analytics-dashboard';
 import { SendingDashboard } from './sending/sending-dashboard';
 import { MemberAdmin } from './members/member-admin';
+import { CompanyModule } from './company/company-module';
+import { copy as companyCopy } from './company/copy';
 
 type User = { id: string; email: string; displayName: string | null };
-type Membership = { role: string; workspace: { id: string; name: string; slug: string } };
+type Membership = { role: string; workspace: { id: string; name: string; slug: string; kind?: 'INDIVIDUAL' | 'COMPANY' } };
 type Member = { id: string; role: string; status: string; user: User };
 type ContactTag = { tag: { id: string; name: string; color: string } };
 type Contact = {
@@ -56,7 +58,7 @@ const pageTitles: Record<string, string> = {
   contacts: 'Contacts', segments: 'Audience segments', 'advanced-audiences': 'Audience intelligence', tags: 'Tags', verification: 'Email verification', imports: 'Import history',
   campaigns: 'Campaigns', experiments: 'Experiments', optimization: 'Optimization', automations: 'Automations',
   analytics: 'Analytics', deliverability: 'Deliverability center', alerts: 'Health alerts', reputation: 'Sender reputation', suppressions: 'Suppression list',
-  contributors: 'Contributors', settings: 'Workspace settings',
+  contributors: 'Contributors', settings: 'Workspace settings', company: 'Company Campaign Sending',
 };
 const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[] = [
   { id: 'overview', label: 'Overview', icon: 'grid', tabs: [{ id: 'overview', label: 'Overview' }] },
@@ -69,7 +71,7 @@ const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[
 ];
 const sectionFor = (page: string) => sections.find(section => section.tabs.some(tab => tab.id === page));
 // Every page id is deep-linkable; '#audience' is a friendly alias for its default tab.
-const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings']);
+const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings', 'company']);
 const routeAliases: Record<string, string> = { audience: 'contacts' };
 
 export default function CampaignDashboard() {
@@ -162,7 +164,8 @@ export default function CampaignDashboard() {
   useEffect(()=>{if(googleReturn?.workspace&&workspaces.some(m=>m.workspace.id===googleReturn.workspace))setActive(googleReturn.workspace);},[googleReturn,workspaces]);
   useEffect(()=>{if(postmasterWorkspace&&workspaces.some(m=>m.workspace.id===postmasterWorkspace))setActive(postmasterWorkspace);},[postmasterWorkspace,workspaces]);
   const refreshWorkspaces = useCallback(async () => {
-    const result = await api<Membership[]>('/workspaces');
+    // Company workspaces are operated only from the Company Campaign Sending tab.
+    const result = (await api<Membership[]>('/workspaces')).filter(item => item.workspace.kind !== 'COMPANY');
     setWorkspaces(result);
     setActive(current => result.some(item => item.workspace.id === current) ? current : (result[0]?.workspace.id || ''));
   }, []);
@@ -409,6 +412,11 @@ export default function CampaignDashboard() {
   if (!loaded) return <div className="auth-loading"><BrandLogo variant="icon" size="xl" label=""/><p>Loading {BRAND.name}…</p></div>;
   if (!user) return <AuthPortal onAuthenticated={async account => { setUser(account); await refreshWorkspaces(); }}/>;
 
+  if (!workspace && page === 'company') return <main className="company-standalone">
+    <div className="company-standalone-bar"><BrandLogo variant="horizontal" size="md"/><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
+    <CompanyModule onExit={() => changePage('overview')}/>
+  </main>;
+
   if (!workspace) return <main className="auth-screen">
     <div className="auth-brand"><BrandLogo variant="full" size="lg"/></div>
     <section className="auth-card">
@@ -416,7 +424,9 @@ export default function CampaignDashboard() {
       <p className="eyebrow">ONE TEAM, ONE AUDIENCE</p><h1>Create a workspace</h1>
       <p className="muted">Create a workspace or accept an invitation to get started.</p>
       <form className="form-stack" onSubmit={createWorkspace}><label>Workspace name<input required value={workspaceName} onChange={event => setWorkspaceName(event.target.value)} maxLength={80} /></label><button className="button button-primary" disabled={formBusy}>Create workspace</button></form>
-      <div className="auth-divider"><span>or join an existing workspace</span></div>
+      <div className="auth-divider"><span>or send campaigns as a company</span></div>
+      <button className="button button-secondary" onClick={() => changePage('company')}>{companyCopy.tab}</button>
+      <div className="auth-divider"><span>or accept an invitation</span></div>
       <form className="form-stack" onSubmit={acceptInvitation}><label>Invitation token<input required value={acceptToken} onChange={event => setAcceptToken(event.target.value)} /></label><button className="button button-secondary" disabled={formBusy}>Accept invitation</button></form>
       {error && <p className="form-error" role="alert">{error}</p>}
     </section>
@@ -436,6 +446,10 @@ export default function CampaignDashboard() {
         {!collapsed && <span className="side-label nav-label">MENU</span>}
         {sections.map(item => { const current = section?.id === item.id; return <button key={item.id} title={collapsed ? item.label : undefined} aria-current={current ? 'page' : undefined} className={`nav-link ${current ? 'active' : ''}`} onClick={() => { if (current) setMobileNav(false); else changePage(item.tabs[0].id); }}><Icon name={item.icon} />{!collapsed && <span>{item.label}</span>}{item.id === 'audience' && !collapsed && summary?.contacts ? <span className="nav-count">{summary.contacts.toLocaleString()}</span> : null}</button>; })}
       </nav>
+      <nav className="side-nav side-company" aria-label="Company">
+        {!collapsed && <span className="side-label nav-label">{companyCopy.tabGroup}</span>}
+        <button title={collapsed ? companyCopy.tab : undefined} aria-current={page === 'company' ? 'page' : undefined} className={`nav-link ${page === 'company' ? 'active' : ''}`} onClick={() => changePage('company')}><Icon name="mail" />{!collapsed && <span>{companyCopy.tab}</span>}</button>
+      </nav>
       <div className="sidebar-bottom">
         <button className={`nav-link ${page === 'contributors' ? 'active' : ''}`} onClick={() => changePage('contributors')} title={collapsed ? 'Contributors' : undefined}><Icon name="users" />{!collapsed && <span>Contributors</span>}</button>
         <button className={`nav-link ${page === 'settings' ? 'active' : ''}`} onClick={() => changePage('settings')} title={collapsed ? 'Workspace settings' : undefined}><Icon name="settings" />{!collapsed && <span>Workspace settings</span>}</button>
@@ -452,9 +466,10 @@ export default function CampaignDashboard() {
       {(error || notice) && <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label="Dismiss message" onClick={() => { setError(''); setNotice(''); }}><Icon name="close" /></button></div>}
       <main className="page-content">
         {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
-        <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage sending identities, provider connections, and delivery health.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
+        {page === 'company' && <CompanyModule onExit={() => changePage('overview')}/>}
+        {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage sending identities, provider connections, and delivery health.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
           {page === 'contacts' && canEdit && <button className="button button-primary" onClick={() => { setEditing(null); setModal('contact'); }}><Icon name="plus" />Add contact</button>}
-        </div>
+        </div>}
 
         {page === 'advanced-audiences' && <AudienceStudio key={active} workspaceId={active} role={workspace.role}/>}
         {page === 'experiments' && <ExperimentStudio key={active} workspaceId={active} role={workspace.role}/>}

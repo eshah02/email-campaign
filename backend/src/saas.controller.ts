@@ -75,7 +75,7 @@ export class SaaSController {
   @Get('workspaces')
   async workspaces(@Req() req: Request) {
     const {sub}=session(req);
-    return this.db.membership.findMany({where:{userId:sub,status:'ACTIVE'},select:{role:true,workspace:{select:{id:true,name:true,slug:true,createdAt:true}}},orderBy:{joinedAt:'asc'}});
+    return this.db.membership.findMany({where:{userId:sub,status:'ACTIVE'},select:{role:true,workspace:{select:{id:true,name:true,slug:true,kind:true,createdAt:true}}},orderBy:{joinedAt:'asc'}});
   }
 
   @Post('workspaces')

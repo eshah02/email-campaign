@@ -15,6 +15,11 @@ enum WorkspaceRole {
   ANALYST
 }
 
+enum WorkspaceKind {
+  INDIVIDUAL
+  COMPANY
+}
+
 enum MemberStatus {
   INVITED
   ACTIVE
@@ -213,6 +218,14 @@ model AuthSecurityEvent {
 
 model Workspace {
   authPolicy WorkspaceAuthPolicy?
+  // Company Campaign Sending: COMPANY workspaces are operated only through /api/company.
+  kind WorkspaceKind @default(INDIVIDUAL)
+  companyProfile CompanyProfile?
+  companyPolicy CompanySendingPolicy?
+  companyEntitlementGrants CompanyEntitlementGrant[]
+  companyMemberSettings CompanyMemberSettings[]
+  companyInvitationTerms CompanyInvitationTerms[]
+  campaignAssignments CampaignAssignment[]
   experiments Experiment[]
   id              String              @id @default(uuid())
   name            String
@@ -273,6 +286,8 @@ model Membership {
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   senderGrants SenderGrant[]
+  companySettings CompanyMemberSettings?
+  campaignAssignments CampaignAssignment[]
   @@unique([workspaceId, userId])
   @@index([userId, status])
 }
@@ -287,6 +302,7 @@ model Invitation {
   acceptedAt  DateTime?
   createdAt   DateTime      @default(now())
   workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  companyTerms CompanyInvitationTerms?
   @@index([workspaceId, email])
 }
 
@@ -365,6 +381,9 @@ model Segment {
   name         String
   description  String?
   filterJson   Json? // validated server-side against allowlisted contact fields
+  // Company Campaign Sending: recipient list ownership (null = workspace-wide, as before).
+  ownerUserId  String?
+  visibility   String @default("COMPANY")
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @default(now()) @updatedAt
   workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -372,6 +391,7 @@ model Segment {
   campaigns    Campaign[]
   @@unique([workspaceId, name])
   @@unique([id, workspaceId])
+  @@index([workspaceId, ownerUserId])
 }
 
 model Tag {
@@ -487,6 +507,10 @@ model Campaign {
   workspaceId    String
   name           String
   subject        String
+  // Company Campaign Sending: owner and visibility (PRIVATE or COMPANY). Existing rows keep COMPANY.
+  ownerUserId    String?
+  visibility     String @default("COMPANY")
+  assignments    CampaignAssignment[]
   htmlBody       String         @default("")
   status         CampaignStatus @default(DRAFT)
   senderAddressId String?
@@ -525,6 +549,7 @@ model Campaign {
   @@unique([id, workspaceId])
   @@index([workspaceId, status])
   @@index([workspaceId, deletedAt, updatedAt, id])
+  @@index([workspaceId, ownerUserId])
 }
 
 model CampaignContent {
@@ -1668,4 +1693,114 @@ model SenderGrant {
   @@unique([id,workspaceId])
   @@index([workspaceId,userId,revokedAt])
   @@index([workspaceId,senderAddressId,revokedAt])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Company Campaign Sending (Phase A). All rows are scoped to a COMPANY workspace.
+// ---------------------------------------------------------------------------------------------
+model CompanyProfile {
+  workspaceId    String    @id
+  legalName      String
+  website        String    @default("")
+  postalAddress  String    @default("")
+  defaultReplyTo String    @default("")
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CompanySendingPolicy {
+  workspaceId             String    @id
+  defaultCanSend          Boolean   @default(false)
+  defaultRequiresApproval Boolean   @default(true)
+  defaultCanSchedule      Boolean   @default(true)
+  defaultCanImport        Boolean   @default(true)
+  defaultDailyQuota       Int?
+  defaultMonthlyQuota     Int?
+  companyDailyLimit       Int?
+  companyMonthlyLimit     Int?
+  version                 Int       @default(1)
+  updatedBy               String?
+  updatedAt               DateTime  @updatedAt
+  workspace               Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CompanyMemberSettings {
+  workspaceId         String
+  userId              String
+  canSend             Boolean    @default(false)
+  requiresApproval    Boolean    @default(true)
+  canSchedule         Boolean    @default(true)
+  canImportRecipients Boolean    @default(true)
+  dailyQuota          Int?
+  monthlyQuota        Int?
+  version             Int        @default(1)
+  updatedBy           String?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
+  workspace           Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  membership          Membership @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+}
+
+// Access source for company functionality. INTERNAL_PREVIEW grants are issued by platform
+// administrators for development, testing and pilots. PLAN is reserved for Phase D. Never a Subscription.
+model CompanyEntitlementGrant {
+  id               String    @id @default(uuid())
+  workspaceId      String
+  source           String    @default("INTERNAL_PREVIEW")
+  features         String[]  @default([])
+  maxEmployees     Int?
+  maxDomains       Int?
+  dailySendLimit   Int?
+  monthlySendLimit Int?
+  grantedBy        String
+  reason           String
+  startsAt         DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedBy        String?
+  revokeReason     String?
+  createdAt        DateTime  @default(now())
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, revokedAt, expiresAt])
+}
+
+// Permissions and shared addresses applied when a company invitation is accepted.
+model CompanyInvitationTerms {
+  invitationId        String     @id
+  workspaceId         String
+  canSend             Boolean    @default(false)
+  requiresApproval    Boolean    @default(true)
+  canSchedule         Boolean    @default(true)
+  canImportRecipients Boolean    @default(true)
+  dailyQuota          Int?
+  monthlyQuota        Int?
+  identityIds         String[]   @default([])
+  createdBy           String
+  createdAt           DateTime   @default(now())
+  invitation          Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  workspace           Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model CampaignAssignment {
+  id          String     @id @default(uuid())
+  workspaceId String
+  campaignId  String
+  userId      String
+  role        String     @default("COLLABORATOR")
+  assignedBy  String
+  createdAt   DateTime   @default(now())
+  removedAt   DateTime?
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  campaign    Campaign   @relation(fields: [campaignId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  membership  Membership @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Cascade)
+
+  @@unique([campaignId, userId])
+  @@index([workspaceId, userId, removedAt])
 }
