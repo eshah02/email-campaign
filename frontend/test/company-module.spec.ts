@@ -405,6 +405,39 @@ test('Campaigns: an admin approves from the waiting list; a blocked send is expl
  expect(s.errors).toEqual([]);
 });
 
+test('Campaigns: scheduling while sending is paused saves the schedule without an error; it is confirmed after sending resumes',async({page})=>{
+ let paused=true;
+ let current=CAMPAIGN({status:'APPROVED',statusText:'Approved, ready to send',subject:'Winter is here',senderAddressId:'a1',segmentId:'l1',version:2,sendingPaused:true,schedule:null,rights:{...RIGHTS,canSchedule:true,canSend:true}});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/approvals')return {json:{items:[]}};
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:{...current,sendingPaused:paused}};
+   if(p===b+'/campaigns/c1/schedule'){current={...current,status:'SCHEDULED',statusText:'Scheduled',version:3,scheduledAt:'2026-12-20T09:00:00Z',schedule:{armed:false,overdue:false}};return {json:{...current,sendingPaused:paused}};}
+   if(p===b+'/campaigns/c1/send'){if(paused)return {status:400,json:{code:'SEND_BLOCKED',message:'paused'}};current={...current,version:4,schedule:{armed:true,overdue:false}};return {json:{...current,sendingPaused:false}};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Winter news'}).first().click();
+ await page.getByLabel('Send on').fill('2026-12-20T09:00');await page.getByRole('button',{name:'Schedule',exact:true}).click();
+ await expect(page.locator('.flash-error')).toHaveCount(0);
+ await expect(page.getByText('Campaign scheduled. Sending is paused on EmailGenZ right now')).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'This campaign is scheduled, but it will not go out until sending resumes'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Confirm schedule'})).toHaveCount(0);
+ expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,'')),'no attempt to start delivery while paused').toEqual(['/campaigns/c1/schedule']);
+ // Sending resumes: the saved schedule is confirmed with one click.
+ paused=false;await page.reload();await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByText('Sending has resumed. Confirm the schedule')).toBeVisible();
+ await page.getByRole('button',{name:'Confirm schedule'}).click();
+ await expect(page.getByText('Schedule confirmed. The campaign will go out at the scheduled time.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Confirm schedule'})).toHaveCount(0);
+ expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,''))).toEqual(['/campaigns/c1/schedule','/campaigns/c1/send']);
+ expect(s.writes[1].body).toEqual({version:3,scheduled:true});
+ expect(s.errors).toEqual([]);
+});
+
 test('Recipient lists: an admin creates a list of chosen people and shares it; lists show who can receive',async({page})=>{
  let lists:any[]=[];
  const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],

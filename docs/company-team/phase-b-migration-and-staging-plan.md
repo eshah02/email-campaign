@@ -105,14 +105,19 @@ Production had **no backup of any kind** when last inspected (2026-11-29, [backu
 
 Staging is the `staging` environment of the Railway project (seen with `railway environment list`). Staging deploys and migrations are **not** authorised by the Phase B approval.
 
+> **Staging readiness review (2026-12-07):** see [staging-readiness-report.md](staging-readiness-report.md). It records read-only evidence that staging has its own database, secrets and origins, and no provider keys (§3 there). It also lists blockers B1–B7 found in this review, which are reflected below. Most important: staging currently deploys from `main`, its app has never built, and domain connection cannot finish without decision D1.
+
 **Prerequisites**
 - P1. The owner manually confirms that Railway **PR Environments** are off. That check is pending; no new PRs are opened until then.
-- P2. The owner chooses how the branch reaches staging, for example a one-off `railway up` from the branch checkout, or a dedicated staging branch. Production must stay on `main`.
-- P3. Confirm that staging uses its own database, and not production's.
-- P4. Staging variables: `COMPANY_MODULE_ENABLED=true` (staging only), `CAMPAIGN_SENDING_SUSPENDED=true` (unchanged), no real provider sending keys unless approved. `PLATFORM_ADMIN_USER_IDS` lists only the testers.
+- P2. The owner chooses how the branch reaches staging, for example a one-off `railway up` from the branch checkout, or a dedicated staging branch. Production must stay on `main`. **Finding:** the staging app service currently follows `main` too (same commit and time as production). A merge to `main` deploys both (readiness report B1).
+- P2a. Fix the staging app service: root directory `backend`, start command `node dist/main.js`. All 7 recent builds failed at the repository root (B2). Add a staging-only Railway domain (B4).
+- P2b. Staging frontend whose `API_PROXY_ORIGIN` is the staging domain, **never production** (B5).
+- P2c. Decide how a test domain reaches *Connected* without a real provider (D1).
+- P3. Confirm that staging uses its own database, and not production's. **Verified read-only on 2026-12-07** (readiness report §3.1). Re-run `scripts/ops/staging-env-check.cjs` before deploying; it must print SAFE.
+- P4. Staging variables: `COMPANY_MODULE_ENABLED=true` (staging only), `CAMPAIGN_SENDING_SUSPENDED=true` (unchanged), `SENDER_CONFIRMATION_DURING_SUSPENSION=false` (unchanged), `COMPANY_STAFF_SENDER_CONFIRMATION=true` (staging only, **never production**), no real provider sending keys unless approved. `PLATFORM_ADMIN_USER_IDS` lists only the moderators.
 
 **Steps**
-- S1. Back up the staging database (Layer C script against staging), or confirm that it is disposable.
+- S1. Back up the staging database (Layer C script against staging) **and run the restore test**: readiness report §4, steps R1–R5. Not done; no evidence yet.
 - S2. Record `_prisma_migrations`, `Contact` row count and size, and the deployed commit.
 - S3. Deploy the branch commit to staging. `prisma migrate deploy` applies `20261208120000`, `20261209120000`, then `20261210120000`.
 - S4. Watch the migration: duration, and `pg_locks` on `Contact` from a second read-only session. This confirms §1.1.
@@ -140,6 +145,9 @@ Staging is the `staging` environment of the Railway project (seen with `railway 
 | V12 | Workspace "require an authenticator" policy on the company | Members without an authenticator are refused on company screens. |
 | V13 | Phone-size check of the Contacts and Lists screens | No sideways scrolling. |
 | V14 | Turn the module off again | Company routes report the module is unavailable. Legacy screens are unchanged. |
+| V15 | Schedule a campaign while sending is paused | Saved with the "sending is paused" explanation; no error; **no delivery job** (`CampaignSendJob` count unchanged) |
+| V16 | Platform staff confirm a shared and a personal address (`POST /api/platform/company-addresses/:id/confirm`) | Both *Ready*; no email sent; entries in the company activity and the platform audit log. With `COMPANY_STAFF_SENDER_CONFIRMATION` unset, refused. |
+| V17 | Re-run the isolation checks (readiness report §3.6) after deployment | `staging-env-check` SAFE; production deployment, variables and holds unchanged |
 
 ## 5. Production *(out of scope for Phase B)*
 

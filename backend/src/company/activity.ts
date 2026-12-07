@@ -20,6 +20,7 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.sending.allowed': a => `${a} allowed company sending.`,
   'company.address.created': (a, m) => `${a} created the address ${m?.email ?? ''}.`.replace(' .', '.'),
   'company.address.confirmation_sent': (a, m, n) => `${a} sent a confirmation email to ${n.address(m?.senderId)}.`,
+  'company.address.staff_confirmed': (_a, m, n) => `EmailGenZ staff confirmed ${n.address(m?.senderId)} for testing, without a confirmation email.`,
   'company.address.assigned': (a, m, n) => `${a} gave ${n.person(m?.userId)} access to ${n.address(m?.senderId)}.`,
   'company.address.unassigned': (a, m, n) => `${a} removed ${n.person(m?.userId)}’s access to ${n.address(m?.senderId)}.`,
   'company.address.disabled': (a, m, n) => `${a} turned off ${n.address(m?.senderId)}.`,

@@ -128,10 +128,16 @@ export class CompanyCampaignsService {
     const full: any = await this.campaigns.get(c.workspaceId, row.id);
     const settings = await this.settings(c);
     const name = await this.names([row.ownerUserId, ...row.assignments.map((a: any) => a.userId)]);
-    const [approvals, job] = await Promise.all([
+    const [approvals, job, control] = await Promise.all([
       this.db.campaignApproval.findMany({ where: { workspaceId: c.workspaceId, campaignId: row.id }, orderBy: { createdAt: 'desc' }, take: 10 }),
       this.db.campaignSendJob.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, dispatchScope: 'CAMPAIGN' }, orderBy: { createdAt: 'desc' }, select: { state: true, reason: true, total: true, dueAt: true } }),
+      this.db.platformSendingControl.findUnique({ where: { id: 'global' }, select: { suspended: true } }),
     ]);
+    // Staging readiness: while sending is suspended a schedule can be saved but not armed. The editor
+    // says so instead of failing, and offers to confirm (arm) the saved schedule once sending resumes.
+    const sendingPaused = process.env.CAMPAIGN_SENDING_SUSPENDED === 'true' || !!control?.suspended;
+    const scheduleArmed = full.status === 'SCHEDULED' && !!job && ACTIVE_JOBS.includes(job.state);
+    const scheduleOverdue = full.status === 'SCHEDULED' && !scheduleArmed && !!full.scheduledAt && new Date(full.scheduledAt) <= new Date();
     const people = await this.names(approvals.flatMap((a: any) => [a.requestedBy, a.reviewedBy]));
     // Phase B (O1): explain an approval cancelled because contacts were moved to the list owner.
     const cancelledEvent = full.status === 'DRAFT' ? await this.db.auditEvent.findFirst({ where: { workspaceId: c.workspaceId, action: 'company.campaign.approval_cancelled', metadata: { path: ['campaignId'], equals: row.id } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }) : null;
@@ -145,6 +151,7 @@ export class CompanyCampaignsService {
       collaborators: row.assignments.map((a: any) => name(a.userId)).filter(Boolean),
       approvals: approvals.map((a: any) => ({ status: a.status, requestedBy: people(a.requestedBy), reviewedBy: people(a.reviewedBy), comments: a.comments, createdAt: a.createdAt, reviewedAt: a.reviewedAt })),
       delivery: job ? { state: job.state, total: job.total } : null,
+      sendingPaused, schedule: full.status === 'SCHEDULED' ? { armed: scheduleArmed, overdue: scheduleOverdue } : null,
       rights: this.rights(c, row, settings),
     };
   }

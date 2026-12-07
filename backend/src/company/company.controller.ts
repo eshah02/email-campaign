@@ -118,4 +118,6 @@ export class CompanyController {
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }
   @Post('platform/company-grants') async grant(@Req() req: Request, @Body() b: unknown) { return this.company.grant(await this.staff(req, true), b); }
   @Post('platform/company-grants/:id/revoke') async revoke(@Req() req: Request, @Param('id') id: string, @Body() b: unknown) { return this.company.revokeGrant(await this.staff(req, true), id, b); }
+  // Staging only, off by default (COMPANY_STAFF_SENDER_CONFIRMATION): staff record a sender confirmation without an email.
+  @Post('platform/company-addresses/:id/confirm') async staffAddressConfirm(@Req() req: Request, @Param('id') id: string, @Body() b: unknown) { return this.addresses.staffConfirm(await this.staff(req, true), id, b); }
 }

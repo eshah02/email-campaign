@@ -13,7 +13,7 @@ Before the session the moderator: creates the company, connects the domain, invi
 | E4 | "Make a list of only the people from the market stall, called 'Market'." | Manual list with those contacts (or import into the list) | List kinds |
 | E5 | "Write an email to the 'Market' list telling them about this Saturday's offer, sent from your address." | Campaign with subject, message, sender and list saved | Editor fields; personal fields like {{first_name}} |
 | E6 | "Get the campaign ready to go out." | Asks for approval; understands it must be approved | Why it can't be sent directly |
-| E7 | "Once it is approved (moderator approves), arrange for it to go out on Saturday at 9:00." | Uses schedule; reads the paused-sending explanation and can say what it means | Time zone, the paused message |
+| E7 | "Once it is approved (moderator approves), arrange for it to go out on Saturday at 9:00." | Uses schedule; sees "Campaign scheduled. Sending is paused…" and can say in their own words that it will not go out yet | Time zone, the paused-scheduling message |
 | E8 | "How many more emails can you send today, and is anything waiting for you?" | Finds the dashboard limits and campaigns needing attention | — |
 | E9 | "Can you see your colleague Sam's contacts?" | Says no, and why | Privacy understood |
 

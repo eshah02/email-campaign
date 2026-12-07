@@ -1,6 +1,6 @@
 # Company Campaign Sending: Phase B Report (Comprehensive Testing)
 
-**Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
+**Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
 No staging or production change was made, no migration was applied outside disposable test databases, no real email was sent, and sending holds are unchanged.
 
 ## 1. Verdict
@@ -8,7 +8,7 @@ No staging or production change was made, no migration was applied outside dispo
 | Question | Verdict |
 |---|---|
 | **Phase B (comprehensive testing)** | **CONDITIONAL.** Testing is complete. Every defect found was fixed and retested, owner decisions O1 and O4 are implemented and tested, and all suites pass. Moderated usability sessions are **prepared but not held**: usability is **not** yet validated. |
-| Ready for staging verification | **Plan ready; awaiting your explicit approval.** It also needs the pre-staging confirmations in §12.3 (backup and restore, isolated data and sending credentials, no route to production). |
+| Ready for staging verification | **Not yet.** Isolation is verified read-only, but blockers B1–B7 and decision D1 in [staging-readiness-report.md](staging-readiness-report.md) remain, and the encrypted backup and restore test has **not** been done. Awaiting your explicit approval. |
 | Ready for production | **NOT READY.** It still needs staging verification, a production backup with a restore test, a moderated usability session with real non-technical users, and the owner's production checklist. |
 
 Ten product defects were found and fixed (§4). The most serious: an **admin could attach an employee's private list to a campaign**, and the sending engine would have accepted it. Next most serious: **concurrent contact adds returned server errors**. Neither was caught by the Phase A tests, which shows why Phase B was needed.
@@ -167,7 +167,7 @@ Full plan: [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging
 | # | Item | Type | Proposed handling |
 |---|---|---|---|
 | O1 | Contacts moved to a member after a campaign was approved | **Resolved (owner decision: approved with change).** See §12.1. | Done |
-| O2 | Member removal: the transfer of contacts, campaigns and lists is now one transaction (O1 work), but the membership is still removed in a separate step first. Campaign create is two writes. (Audit findings 9 and 10.) | Low, robustness | Join both into one transaction in Phase C |
+| O2 | **Phase C issue (owner decision, revision 3).** Member removal: the transfer of contacts, campaigns and lists is now one transaction (O1 work), but the membership is still removed in a separate step first. Campaign create is two writes. (Audit findings 9 and 10.) | Low, robustness | Join both into one transaction in Phase C |
 | O3 | 10,000-row imports take about 19 s in one request; other adds by the same member wait | Performance | Progress text, then a background import job |
 | O4 | List names | **Resolved (owner decision: approved).** Per-owner names, shared names unique among shared lists. See §12.2. | Done |
 | O5 | No sessions with real non-technical users | Process | **Prepared** (§12.3). Needs staging approval, then 3 to 5 sessions. |
@@ -175,6 +175,11 @@ Full plan: [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging
 | O7 | Railway PR Environments setting not yet checked | Owner action | Manual check. No new PRs until then. GitHub shows Railway deployments only for `main` commits and none for any PR #11 commit. |
 | O8 | Staging verification | Needs approval | Plan ready |
 | O9 | Production backups absent (2026-11-29) | Needs approval | Before any production migration |
+| O10 | Staging deploys from `main` like production; the staging app has never built (wrong root directory); it has no public domain | Infrastructure, owner action | Readiness report B1, B2, B4 |
+| O11 | A test domain cannot reach *Connected* in staging without a provider | **Owner decision D1** | Recommended: a staff-only, switch-gated staging tool with no provider (not built) |
+| O12 | Staging frontend and its API origin (Vercel) cannot be inspected from here | Owner check | Readiness report B5 |
+| O13 | Encrypted staging backup and restore test | **Not done** | Readiness report §4 |
+| O14 | Staff sender confirmation skips proof of mailbox control | Accepted for staging only | Two server switches, staff-only, audited. The production release checklist must confirm the switch is absent. |
 
 ## 12. Revision 2: owner decisions O1 and O4, and usability preparation
 
@@ -235,3 +240,20 @@ Decisions for you are listed in the kit, §7: test domain, sender confirmation e
 - This report.
 
 **CI:** run 47836619888, all four jobs pass (§3a).
+
+## 14. Revision 3: staging readiness preparation
+
+Owner decisions recorded: the O1 and O4 implementations are accepted; O2 (one transaction for membership removal and ownership transfer) is an explicit **Phase C** issue; Phase B stays **CONDITIONAL** until the usability sessions are held and reviewed; production stays **NOT READY**.
+
+| Item | Result |
+|---|---|
+| Plan review | Seven blockers and five decisions found. See [staging-readiness-report.md](staging-readiness-report.md) §2 and §6, and the updated plan §3–§4 (P2a–P2c, V15–V17). |
+| Isolation checklist | Database, API, credentials, provider, secrets and network checked read-only; evidence in the readiness report §3. `staging-env-check`: **SAFE, 27/27**. Two items need the owner: the staging database contents, and the Vercel staging API origin. |
+| Encrypted backup and restore test | **Not done.** Procedure R1–R5 documented (readiness report §4). |
+| Sending | Still suspended. No email sent. No variable or hold changed. |
+| Scheduling while paused | Fixed: the schedule is saved with a plain explanation, no delivery is created, and *Confirm schedule* arms it after sending resumes. Tests B12 and Playwright. |
+| Platform-staff sender confirmation | Built: staff-only, off by default, requires the sending hold, no email, audited. Test B11. |
+| Moderator-assisted DNS | Documented in the usability kit. Reaching *Connected* depends on D1. |
+| Usability sessions | **Prepared, not held.** |
+
+Code: `addresses.service.ts` (`staffConfirm`), `company.controller.ts` (staff route), `campaigns.service.ts` (`sendingPaused`, `schedule`), `copy.ts`, `activity.ts`, `campaigns.tsx`, frontend `copy.ts`, `company.css`, and `scripts/ops/staging-env-check.cjs` (`--staging-service`). Tests: `company-phase-b-postgres.cjs` B11 and B12, `company-module.spec.ts` (paused scheduling).

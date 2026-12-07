@@ -3,7 +3,7 @@
 // fails if staging could deliver real email, reuse a production secret or origin, or let
 // the public register. Prints rule results and variable NAMES only, never values.
 //
-//   node scripts/ops/staging-env-check.cjs --project <railway project id> [--staging staging] [--production production] [--service email-campaign]
+//   node scripts/ops/staging-env-check.cjs --project <railway project id> [--staging staging] [--production production] [--service email-campaign] [--staging-service email-campaign-staging]
 //   node scripts/ops/staging-env-check.cjs --staging-file s.json --production-file p.json   (tests)
 //
 // Variables are read with the Railway CLI into memory only.
@@ -78,13 +78,13 @@ function main(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], v = argv[++i];
     if (a === '--project') o.project = v; else if (a === '--staging') o.staging = v; else if (a === '--production') o.production = v;
-    else if (a === '--service') o.service = v; else if (a === '--staging-file') o.stagingFile = v; else if (a === '--production-file') o.productionFile = v;
+    else if (a === '--service') o.service = v; else if (a === '--staging-service') o.stagingService = v; else if (a === '--staging-file') o.stagingFile = v; else if (a === '--production-file') o.productionFile = v;
     else throw Error(`Unknown argument ${a}`);
   }
   if (o.staging === o.production) throw Error('staging and production must be different environments');
   let staging, production;
   if (o.stagingFile) { staging = JSON.parse(fs.readFileSync(o.stagingFile, 'utf8')); production = JSON.parse(fs.readFileSync(o.productionFile, 'utf8')); }
-  else { if (!o.project) throw Error('--project is required'); const cli = railwayCli(); staging = readRailway(cli, o.project, o.staging, o.service); production = readRailway(cli, o.project, o.production, o.service); }
+  else { if (!o.project) throw Error('--project is required'); const cli = railwayCli(); staging = readRailway(cli, o.project, o.staging, o.stagingService || o.service); production = readRailway(cli, o.project, o.production, o.service); }
   const results = evaluate(staging, production);
   for (const r of results) console.log(`${r.status.padEnd(4)} ${r.rule}${r.detail ? ' — ' + r.detail : ''}`);
   const failed = results.filter(r => r.status === 'FAIL').length;

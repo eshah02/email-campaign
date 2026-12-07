@@ -9,7 +9,7 @@ type Person = { userId: string; name: string };
 type Rights = { canEdit: boolean; canManage: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
 type Row = { id: string; name: string; subject: string; status: string; statusText: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; updatedAt: string; canEdit: boolean };
 type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person | null; comments: string; createdAt: string };
-type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
+type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; sendingPaused?: boolean; schedule?: { armed: boolean; overdue: boolean } | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
 type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string; mine?: boolean; visibility?: string; ownerName?: string | null }[]; people: Person[] };
 type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
 type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canAddContacts: boolean };
@@ -92,12 +92,17 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
     try { fill(await fn()); setNotice(done); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
   }
   const save = (ev: FormEvent) => { ev.preventDefault(); run('save', () => companyApi<Detail>(url, send('PATCH', { ...form, senderAddressId: form.senderAddressId || null, segmentId: form.segmentId || null, version: d.version })), e.saved); };
-  const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), e.done[action]); };
+  const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), e.done[extra.scheduled === true ? 'send_scheduled' : action]); };
   const sendBack = () => { const comments = window.prompt(e.sendBackPrompt); if (comments?.trim()) act('reject', { comments: comments.trim() }); };
   async function schedule() {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     setBusy('schedule'); setError(''); setNotice('');
-    try { const s = await companyApi<Detail>(`${url}/schedule`, send('POST', { version: d!.version, localDateTime: when, timezone: zone })); fill(await companyApi<Detail>(`${url}/send`, send('POST', { version: s.version, scheduled: true }))); setNotice(e.done.schedule); }
+    try {
+      const s = await companyApi<Detail>(`${url}/schedule`, send('POST', { version: d!.version, localDateTime: when, timezone: zone }));
+      // While sending is paused the saved schedule cannot be confirmed yet; say so instead of failing.
+      if (s.sendingPaused) { fill(s); setNotice(e.scheduledWhilePaused); }
+      else { fill(await companyApi<Detail>(`${url}/send`, send('POST', { version: s.version, scheduled: true }))); setNotice(e.done.schedule); }
+    }
     catch (err) { setError(errorText(err)); await load(); } finally { setBusy(''); }
   }
   const editable = r.canEdit && ['DRAFT', 'CHANGES_REQUESTED', 'IN_REVIEW', 'APPROVED'].includes(d.status);
@@ -135,12 +140,14 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
         {waiting && r.canApprove && <button className="button button-primary" disabled={!!busy} onClick={() => act('approve')}>{e.approve}</button>}
         {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={!!busy} onClick={sendBack}>{e.sendBack}</button>}
         {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={!!busy} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
+        {d.status === 'SCHEDULED' && r.canSchedule && d.schedule && !d.schedule.armed && !d.schedule.overdue && !d.sendingPaused && <button className="button button-primary" disabled={!!busy} onClick={() => act('send', { scheduled: true })}>{e.confirmSchedule}</button>}
         {d.status === 'SCHEDULED' && r.canSchedule && <button className="button button-secondary" disabled={!!busy} onClick={() => act('unschedule')}>{e.unschedule}</button>}
         {['SENDING', 'READY_TO_SEND'].includes(d.status) && r.canEdit && <button className="button button-secondary" disabled={!!busy} onClick={() => act('pause')}>{e.pause}</button>}
         {d.status === 'PAUSED' && r.canSend && <button className="button button-secondary" disabled={!!busy} onClick={() => act('resume')}>{e.resume}</button>}
         {r.canEdit && !['CANCELLED', 'COMPLETED'].includes(d.status) && <button className="button button-ghost" disabled={!!busy} onClick={() => act('cancel', {}, e.cancelConfirm)}>{e.cancel}</button>}
       </div>
       {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{e.askApprovalHelp}</small></p>}
+      {d.status === 'SCHEDULED' && d.schedule && !d.schedule.armed && <p className="company-schedule-note" role="status">{d.schedule.overdue ? e.scheduleOverdue : d.sendingPaused ? e.scheduleWaitingPaused : e.scheduleNeedsConfirm}</p>}
       {d.status === 'APPROVED' && r.canSchedule && <div className="company-inline">
         <label htmlFor="ce-when">{e.scheduleAt}</label>
         <input id="ce-when" type="datetime-local" value={when} onChange={ev => setWhen(ev.target.value)} aria-describedby="ce-when-help" />

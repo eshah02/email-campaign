@@ -156,6 +156,45 @@ export class CompanyAddressesService {
     return this.one(c, s.id);
   }
 
+  /**
+   * Staging only (usability sessions): an EmailGenZ staff member records the mailbox confirmation of a
+   * company sender address instead of a confirmation email, so no email leaves the server. It is off
+   * unless COMPANY_STAFF_SENDER_CONFIRMATION=true AND campaign sending is suspended on this server
+   * (CAMPAIGN_SENDING_SUSPENDED=true). It writes the same fields the emailed confirmation writes, bound
+   * to the current relay version and classification, and is audited for the company and the platform.
+   */
+  async staffConfirm(actor: string, id: unknown, input: unknown) {
+    if (process.env.COMPANY_STAFF_SENDER_CONFIRMATION !== 'true') bad(companyCopy.staffConfirmationOff, 403, 'STAFF_CONFIRMATION_OFF');
+    if (process.env.CAMPAIGN_SENDING_SUSPENDED !== 'true') bad(companyCopy.staffConfirmationNeedsHold, 409, 'SENDING_SUSPENSION_REQUIRED');
+    const senderId = uuid(id, companyCopy.addressNotFound);
+    const b = body(input, ['reason']);
+    const reason = text(b.reason, companyCopy.staffConfirmationReason, 500, { required: true });
+    if (reason.length < 10) bad(companyCopy.staffConfirmationReason);
+    return this.db.$transaction(async (tx: any) => {
+      const s = await tx.senderAddress.findUnique({ where: { id: senderId }, include: { relay: true, sendingDomain: true, workspace: { select: { kind: true, name: true } } } });
+      if (!s) bad(companyCopy.addressNotFound, 404);
+      if (s.workspace?.kind !== 'COMPANY') bad(companyCopy.staffConfirmationNotCompany, 409, 'NOT_A_COMPANY');
+      if (addressStatus(s) === 'READY') bad(companyCopy.staffConfirmationDone, 409, 'ALREADY_CONFIRMED');
+      const type = effectiveMailboxType(s), address = s.email.trim().toLowerCase();
+      if (s.disabledAt || !type || !s.relay || !s.sendingDomain || s.relay.mode === 'GMAIL' || s.relay.mode === 'CAPTURE' || s.sendingDomain.status !== 'VERIFIED' || s.sendingDomain.disabledAt) bad(companyCopy.staffConfirmationNotReady, 409, 'ADDRESS_NOT_READY');
+      if (type === 'PERSONAL') {
+        const owner = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: s.workspaceId, userId: s.assignedUserId } } });
+        if (!owner || owner.status !== 'ACTIVE') bad(companyCopy.staffConfirmationOwnerInactive, 409, 'OWNER_INACTIVE');
+      }
+      const now = new Date();
+      // Conditional on the state that was checked, so a concurrent change cannot be confirmed.
+      const updated = await tx.senderAddress.updateMany({
+        where: { id: s.id, version: s.version, disabledAt: null, relayId: s.relayId, mailboxType: type, classifiedEmail: address, assignedUserId: type === 'PERSONAL' ? s.assignedUserId : null },
+        data: { verifiedAt: now, verificationStatus: 'MAILBOX_CONFIRMED', confirmedRelayVersion: s.relay.version, confirmationHash: null, confirmationExpiresAt: null, confirmationUserId: null, version: { increment: 1 }, ownerConfirmedByUserId: type === 'PERSONAL' ? s.assignedUserId : null, ownerConfirmedEmail: address, ownerConfirmedAt: now },
+      });
+      if (!updated.count) bad(companyCopy.staffConfirmationNotReady, 409, 'ADDRESS_CHANGED');
+      const meta = { senderId: s.id, email: address, kind: type, ownerUserId: type === 'PERSONAL' ? s.assignedUserId : null, relayVersion: s.relay.version, reason, method: 'platform_staff' };
+      await tx.auditEvent.create({ data: { workspaceId: s.workspaceId, actorUserId: actor, action: 'company.address.staff_confirmed', metadata: { ...meta, platformAdministrator: true } } });
+      await tx.platformAuditEvent.create({ data: { actorUserId: actor, action: 'company.address.staff_confirmed', metadata: { ...meta, workspaceId: s.workspaceId, companyName: s.workspace.name } } });
+      return { confirmed: true, senderId: s.id, email: address, kind: type, confirmedAt: now };
+    });
+  }
+
   private async one(c: CompanyContext, id: string) {
     const all: any = await this.list(c);
     return all.addresses.find((a: any) => a.id === id);

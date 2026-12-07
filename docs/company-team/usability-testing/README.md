@@ -43,7 +43,9 @@ Admin script: [tasks-admin.md](tasks-admin.md). Employee script: [tasks-employee
 | Scheduling | — | E7 |
 | Reading reports and activity | A9 | E8 (my dashboard) |
 
-**Sending stays paused** on the platform. Sending and scheduling end with the "EmailGenZ has paused all sending" explanation. That is the expected result; the question is whether the participant understands it. Whether scheduling should be shown in a capture-only mode instead is an open owner decision (§7).
+**Sending stays paused** on the platform. *Schedule* saves the schedule and explains that it will not go out until sending resumes (no error, no delivery). *Send now* ends with the "EmailGenZ has paused all sending" explanation. That is the expected result; the question is whether the participant understands it.
+
+**Moderator assistance (owner decision, revision 3):** DNS records are published by the moderator while the participant follows the steps, and sender addresses are confirmed by platform staff (no confirmation email is sent in staging). See [../staging-readiness-report.md](../staging-readiness-report.md) §5.
 
 ## 5. Measures
 
@@ -65,22 +67,21 @@ Sessions need the **staging** environment with the company module turned on. The
 | Requirement | How it will be checked | Status |
 |---|---|---|
 | Staging deployment plan presented | [phase-b-migration-and-staging-plan.md](../phase-b-migration-and-staging-plan.md) §3–§4 | Prepared, **awaiting approval** |
-| Backup and restore process confirmed | Layer C backup of the staging database plus a restore test into a disposable database (`scripts/ops/db-backup.cjs`, [backup-and-restore.md](../../operations/backup-and-restore.md)). The manifest is shown to the owner. | Not run (needs approval) |
-| Staging uses isolated data | Owner confirms in Railway that the staging `DATABASE_URL` points at the staging Postgres service, not production. Read-only check: database name and `_prisma_migrations` differ from production. | To confirm with the owner |
-| Isolated sending credentials | Staging uses its **own** provider key (a separate Resend API key restricted to a test domain), or none. Production keys are never copied to staging. Owner confirms the variable *names* present, without values. | To confirm with the owner |
-| No access to production by accident | Staging `API_PROXY_ORIGIN` / frontend points at the **staging** API. Staging has no production database URL, webhook secret or provider key. `CAMPAIGN_SENDING_SUSPENDED=true`. The frontend preview build cannot reach the production API (see Phase B report O6). | To confirm with the owner |
+| Backup and restore process confirmed | Encrypted backup of the staging database plus a restore test into a disposable database ([staging-readiness-report.md](../staging-readiness-report.md) §4, steps R1–R5). The manifest is shown to the owner. | **Not done** |
+| Staging uses isolated data | Read-only check on 2026-12-07: staging has its own Postgres service, volume, host and password; the staging app is bound only to it (readiness report §3.1). | **Verified**; contents to record at S2 |
+| Isolated sending credentials | Staging has **no** provider key, no account email key and all sending switches off; every secret differs from production (§3.3–§3.4). `staging-env-check`: SAFE 27/27. | **Verified** |
+| No access to production by accident | Separate database and secrets; Railway isolates each environment's network. The staging frontend's API origin (Vercel) must be checked by the owner (B5). | **Verified except the frontend (owner)** |
 | Test accounts | One owner account per admin participant, created by the moderator before the session. Test mailboxes the moderator controls (for invitations and sender confirmation). | Prepared on approval |
-| Test domain | A domain the moderator controls (for example a spare `.click` domain), so participants can add DNS records in a real DNS panel. Or the moderator adds them while the participant reads the steps. | Owner decision |
+| Test domain | A domain the moderator controls. **Moderator-assisted DNS**: the participant reads the steps and copies the records; the moderator publishes them. Reaching *Connected* needs owner decision D1. | **Blocked on D1** |
 | Test files | [test-data/](test-data/): clean and messy CSV files and an Excel file | **Ready** |
 | Explicit owner approval | Before any staging deployment or change | **Pending** |
 
 ## 7. Open decisions for the owner
 
-1. Approve the staging deployment (plan in the migration and staging document).
-2. Test domain: a real spare domain with participants editing DNS, or the moderator doing the DNS part.
-3. Sender confirmation emails in staging: these send a real email through the staging provider key (`SENDER_CONFIRMATION_DURING_SUSPENSION`). Allow with an isolated test key, or confirm addresses manually through platform staff.
-4. Scheduling task: keep the sending hold (participants see the paused message), or show a capture-only mode. Capture-only is a sending-configuration change and needs separate approval.
-5. Thank-you payment and recruitment channel.
+1. Approve the staging deployment (plan in the migration and staging document; blockers in the [staging readiness report](../staging-readiness-report.md)).
+2. ~~Test domain: participants editing DNS, or the moderator doing it~~ **Decided: moderator-assisted DNS.** Still open: **D1**, how the test domain reaches *Connected* without a real provider.
+3. ~~Sender confirmation emails in staging~~ **Decided: platform-staff confirmation**, no email (`COMPANY_STAFF_SENDER_CONFIRMATION=true` in staging only).
+4. ~~Scheduling task~~ **Decided: keep the hold.** Scheduling now saves cleanly while paused.
 
 ## 8. After the sessions
 

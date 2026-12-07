@@ -355,6 +355,11 @@ editor.schedule = Schedule
 editor.scheduleAt = Send on
 editor.scheduleHelp = Times are in your time zone ({zone}).   [template]
 editor.unschedule = Remove schedule
+editor.confirmSchedule = Confirm schedule
+editor.scheduledWhilePaused = Campaign scheduled. Sending is paused on EmailGenZ right now, so it will not go out until sending resumes and the schedule is confirmed.
+editor.scheduleWaitingPaused = Sending is paused on EmailGenZ right now. This campaign is scheduled, but it will not go out until sending resumes and someone confirms the schedule.
+editor.scheduleNeedsConfirm = Sending has resumed. Confirm the schedule so the campaign goes out at the scheduled time.
+editor.scheduleOverdue = The scheduled time passed before the schedule was confirmed, so nothing was sent. Remove the schedule and choose a new time.
 editor.pause = Pause
 editor.resume = Resume
 editor.cancel = Cancel campaign
@@ -367,6 +372,7 @@ editor.done.approve = Campaign approved.
 editor.done.reject = Changes requested.
 editor.done.send = Campaign sent for delivery.
 editor.done.schedule = Campaign scheduled.
+editor.done.send_scheduled = Schedule confirmed. The campaign will go out at the scheduled time.
 editor.done.unschedule = Schedule removed.
 editor.done.pause = Campaign paused.
 editor.done.resume = Campaign resumed.
@@ -623,6 +629,13 @@ addressNotAssigned = This person does not have this address.
 addressExists = This address already exists in your company. Find it in the list instead of creating it again.
 addressAlreadyOff = This address is already turned off.
 addressAlreadyOn = This address is already turned on.
+staffConfirmationOff = Staff confirmation of sender addresses is turned off on this server.
+staffConfirmationNeedsHold = Staff confirmation is only available while campaign sending is suspended on this server.
+staffConfirmationNotCompany = Staff confirmation is only available for company sender addresses.
+staffConfirmationReason = Explain why you are confirming this address (at least 10 characters).
+staffConfirmationNotReady = This address cannot be confirmed yet. Its domain must be connected and the address must be turned on and classified as shared or personal.
+staffConfirmationOwnerInactive = The person this personal address belongs to is no longer an active member of the company.
+staffConfirmationDone = This address is already confirmed.
 personNotFound = We could not find this person in your company.
 cannotChangeSelf = You cannot change your own access. Ask another admin or the company owner.
 ownerManagesAdmins = Only the company owner can change or remove admins.
@@ -914,43 +927,44 @@ agreement record = Agreement confirmed by a company member when ${how === 'impor
 7 = company.sending.allowed = ${a} allowed company sending.
 8 = company.address.created = ${a} created the address ${m?.email ?? ''}.
 9 = company.address.confirmation_sent = ${a} sent a confirmation email to ${n.address(m?.senderId)}.
-10 = company.address.assigned = ${a} gave ${n.person(m?.userId)} access to ${n.address(m?.senderId)}.
-11 = company.address.unassigned = ${a} removed ${n.person(m?.userId)}’s access to ${n.address(m?.senderId)}.
-12 = company.address.disabled = ${a} turned off ${n.address(m?.senderId)}.
-13 = company.address.enabled = ${a} turned on ${n.address(m?.senderId)}.
-14 = company.employee.invited = ${a} invited someone to join as ${role(m?.role)}.
-15 = company.employee.invitation_cancelled = ${a} cancelled an invitation.
-16 = company.employee.joined = ${a} joined the company as ${role(m?.role)}.
-17 = company.employee.addresses_applied = ${a} received ${m?.granted ?? 0} address(es) from their invitation; ${m.skipped} could no longer be given.
-18 = company.employee.permissions_changed = ${a} changed ${n.person(m?.userId)}’s sending permissions.
-19 = company.employee.role_changed = ${a} made ${n.person(m?.userId)} ${role(m?.to)}.
-20 = company.employee.suspended = ${a} suspended ${n.person(m?.userId)}.
-21 = company.employee.reactivated = ${a} reactivated ${n.person(m?.userId)}.
-22 = company.employee.removed = ${a} removed ${n.person(m?.userId)} and moved their campaigns, lists and contacts to ${n.person(m?.reassignedTo)}.
-23 = company.policy.updated = ${a} changed the company sending rules.
-24 = company.campaign.created = ${a} started a new campaign.
-25 = company.campaign.visibility_changed = ${a} shared a campaign with the whole company.
-26 = company.campaign.collaborator_added = ${a} added ${n.person(m?.userId)} to a campaign.
-27 = company.campaign.collaborator_removed = ${a} removed ${n.person(m?.userId)} from a campaign.
-28 = company.campaign.request_approval = ${a} asked for approval of ${campaign(m)}.
-29 = company.campaign.approve = ${a} approved ${campaign(m)}.
-30 = company.campaign.approval_cancelled = ${a} moved contacts to ${n.person(m?.toUserId)}, so the approval of ${campaign(m)} was cancelled. It must be checked and approved again.
-31 = company.campaign.reject = ${a} asked for changes to ${campaign(m)}.
-32 = company.campaign.schedule = ${a} scheduled ${campaign(m)}.
-33 = company.campaign.unschedule = ${a} removed the schedule from ${campaign(m)}.
-34 = company.campaign.send = ${a} sent ${campaign(m)}.
-35 = company.campaign.pause = ${a} paused ${campaign(m)}.
-36 = company.campaign.resume = ${a} resumed ${campaign(m)}.
-37 = company.campaign.cancel = ${a} cancelled ${campaign(m)}.
-38 = company.list.created = ${a} created the recipient list “${m.name}”.
-39 = company.list.contacts_added = ${a} added ${count(m?.count)} to ${m?.name ? 
-40 = company.list.contacts_removed = ${a} removed ${count(m?.count)} from ${m?.name ? 
-41 = company.contact.added = ${a} added a contact.
-42 = company.contact.removed = ${a} deleted a contact.
-43 = company.contact.imported = ${a} imported a file and added ${count(m?.added)}.
-44 = company.suppression.added = ${a} added an address to the company do-not-email list.
-45 = company.suppression.removed = ${a} took an address off the company do-not-email list.
-46 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
+10 = company.address.staff_confirmed = EmailGenZ staff confirmed ${n.address(m?.senderId)} for testing, without a confirmation email.
+11 = company.address.assigned = ${a} gave ${n.person(m?.userId)} access to ${n.address(m?.senderId)}.
+12 = company.address.unassigned = ${a} removed ${n.person(m?.userId)}’s access to ${n.address(m?.senderId)}.
+13 = company.address.disabled = ${a} turned off ${n.address(m?.senderId)}.
+14 = company.address.enabled = ${a} turned on ${n.address(m?.senderId)}.
+15 = company.employee.invited = ${a} invited someone to join as ${role(m?.role)}.
+16 = company.employee.invitation_cancelled = ${a} cancelled an invitation.
+17 = company.employee.joined = ${a} joined the company as ${role(m?.role)}.
+18 = company.employee.addresses_applied = ${a} received ${m?.granted ?? 0} address(es) from their invitation; ${m.skipped} could no longer be given.
+19 = company.employee.permissions_changed = ${a} changed ${n.person(m?.userId)}’s sending permissions.
+20 = company.employee.role_changed = ${a} made ${n.person(m?.userId)} ${role(m?.to)}.
+21 = company.employee.suspended = ${a} suspended ${n.person(m?.userId)}.
+22 = company.employee.reactivated = ${a} reactivated ${n.person(m?.userId)}.
+23 = company.employee.removed = ${a} removed ${n.person(m?.userId)} and moved their campaigns, lists and contacts to ${n.person(m?.reassignedTo)}.
+24 = company.policy.updated = ${a} changed the company sending rules.
+25 = company.campaign.created = ${a} started a new campaign.
+26 = company.campaign.visibility_changed = ${a} shared a campaign with the whole company.
+27 = company.campaign.collaborator_added = ${a} added ${n.person(m?.userId)} to a campaign.
+28 = company.campaign.collaborator_removed = ${a} removed ${n.person(m?.userId)} from a campaign.
+29 = company.campaign.request_approval = ${a} asked for approval of ${campaign(m)}.
+30 = company.campaign.approve = ${a} approved ${campaign(m)}.
+31 = company.campaign.approval_cancelled = ${a} moved contacts to ${n.person(m?.toUserId)}, so the approval of ${campaign(m)} was cancelled. It must be checked and approved again.
+32 = company.campaign.reject = ${a} asked for changes to ${campaign(m)}.
+33 = company.campaign.schedule = ${a} scheduled ${campaign(m)}.
+34 = company.campaign.unschedule = ${a} removed the schedule from ${campaign(m)}.
+35 = company.campaign.send = ${a} sent ${campaign(m)}.
+36 = company.campaign.pause = ${a} paused ${campaign(m)}.
+37 = company.campaign.resume = ${a} resumed ${campaign(m)}.
+38 = company.campaign.cancel = ${a} cancelled ${campaign(m)}.
+39 = company.list.created = ${a} created the recipient list “${m.name}”.
+40 = company.list.contacts_added = ${a} added ${count(m?.count)} to ${m?.name ? 
+41 = company.list.contacts_removed = ${a} removed ${count(m?.count)} from ${m?.name ? 
+42 = company.contact.added = ${a} added a contact.
+43 = company.contact.removed = ${a} deleted a contact.
+44 = company.contact.imported = ${a} imported a file and added ${count(m?.added)}.
+45 = company.suppression.added = ${a} added an address to the company do-not-email list.
+46 = company.suppression.removed = ${a} took an address off the company do-not-email list.
+47 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
 
 === Plain-language safety net (plain-errors.ts) ===
 

@@ -359,5 +359,79 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    assert.deepEqual([messy.res.added,messy.res.alreadyThere,messy.res.repeated,messy.res.invalid],[3,1,1,2],JSON.stringify(messy.res));
    const xl=await go('market-signups.xlsx');assert.equal(xl.res.added,5);
   });
+  await t.test('B11 staging: platform-staff sender confirmation is off by default, staff-only, needs the sending hold, sends no email and is audited',async()=>{
+   await resetLimits();
+   const dp=cp+'/domains',ap=cp+'/addresses',staffPath=id=>'/platform/company-addresses/'+id+'/confirm',why={reason:'Usability session 1, moderator confirmed'};
+   await good('owner',cp+'/sending-permission','POST',{confirm:true});
+   let d=await good('owner',dp,'POST',{domain:'mail.pb.example.test'});owned=true;providerVerified=true;
+   for(let i=0;i<6&&!d.usable;i++){await resetLimits();d=await good('owner',dp+'/'+d.id+'/check','POST');}
+   assert.equal(d.usable,true,JSON.stringify(d.technical));
+   const shared=await good('owner',ap,'POST',{localPart:'hello',domainId:d.id,displayName:'Phase B',kind:'SHARED',sharedReason:'Marketing team inbox for tests'});
+   const personal=await good('owner',ap,'POST',{localPart:'eve',domainId:d.id,kind:'PERSONAL',ownerUserId:ids.emp1});
+   const sentBefore=confirmations.length;
+   delete process.env.COMPANY_STAFF_SENDER_CONFIRMATION;
+   status(await request('staff',staffPath(shared.id),'POST',why),403,'STAFF_CONFIRMATION_OFF','off unless the server enables it');
+   process.env.COMPANY_STAFF_SENDER_CONFIRMATION='true';
+   try{
+    for(const a of ['owner','admin','emp1','outsider'])status(await request(a,staffPath(shared.id),'POST',why),403,'PLATFORM_ADMIN_REQUIRED','company people cannot use the staff route: '+a);
+    await resetLimits();
+    status(await request('staff',staffPath(shared.id),'POST',{reason:'short'}),400,undefined,'a reason is required');
+    status(await request('staff',staffPath(shared.id),'POST',{...why,email:'x@example.test'}),400,undefined,'unknown fields are refused');
+    status(await request('staff',staffPath('not-a-uuid'),'POST',why),404);
+    process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+    try{status(await request('staff',staffPath(shared.id),'POST',why),409,'SENDING_SUSPENSION_REQUIRED','only while sending is suspended');}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+    const lone=await db.senderAddress.create({data:{workspaceId:individual.id,email:'solo@example.test'}});
+    status(await request('staff',staffPath(lone.id),'POST',why),409,'NOT_A_COMPANY','individual workspaces are never confirmed this way');
+    const off=await good('owner',ap,'POST',{localPart:'old',domainId:d.id,kind:'SHARED',sharedReason:'Old team inbox, turned off'});await good('owner',ap+'/'+off.id+'/disable','POST');
+    await resetLimits();status(await request('staff',staffPath(off.id),'POST',why),409,'ADDRESS_NOT_READY','a turned-off address is not confirmed');
+    // Shared and personal addresses: the same fields as the emailed confirmation, and no email.
+    const r1=await good('staff',staffPath(shared.id),'POST',why);assert.equal(r1.kind,'SHARED');
+    const r2=await good('staff',staffPath(personal.id),'POST',why);assert.equal(r2.kind,'PERSONAL');
+    assert.equal(confirmations.length,sentBefore,'no confirmation email was sent');
+    status(await request('staff',staffPath(shared.id),'POST',why),409,'ALREADY_CONFIRMED');
+    const list=(await good('owner',ap)).addresses;for(const id of [shared.id,personal.id])assert.equal(list.find(a=>a.id===id).status,'READY');
+    for(const id of [shared.id,personal.id]){const s=await db.senderAddress.findUniqueOrThrow({where:{id},include:{relay:true}});assert.equal(s.verificationStatus,'MAILBOX_CONFIRMED');assert.equal(s.confirmedRelayVersion,s.relay.version,'bound to the current connection version');assert.equal(s.confirmationHash,null);}
+    assert.equal((await db.senderAddress.findUniqueOrThrow({where:{id:personal.id}})).ownerConfirmedByUserId,ids.emp1);
+    // The engine accepts both for the people they are given to.
+    await good('owner',ap+'/'+shared.id+'/assign','POST',{userId:ids.emp1});await good('owner',ap+'/'+shared.id+'/assign','POST',{userId:ids.owner});await good('owner',ap+'/'+personal.id+'/assign','POST',{userId:ids.emp1});
+    const {senderAuthorizationIssues}=require('../dist/sending/sender-authorization');
+    for(const s of [shared,personal]){const row=await db.senderAddress.findUniqueOrThrow({where:{id:s.id}});assert.deepEqual(await senderAuthorizationIssues(db,{workspaceId:company.id,senderId:s.id,relayId:row.relayId,actorUserId:ids.emp1,mode:'RESEND',sender:{email:s.email}}),[],s.email);}
+    // Audited for the company and for EmailGenZ, with the reason.
+    assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.address.staff_confirmed',actorUserId:ids.staff}}),2);
+    const pa=await db.platformAuditEvent.findMany({where:{action:'company.address.staff_confirmed'}});assert.equal(pa.length,2);assert.ok(pa.every(e=>e.metadata.reason===why.reason&&e.metadata.workspaceId===company.id));
+    const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);assert.ok(feed.some(x=>/^EmailGenZ staff confirmed .* for testing, without a confirmation email\.$/.test(x)),feed.slice(0,6).join('\n'));
+   }finally{delete process.env.COMPANY_STAFF_SENDER_CONFIRMATION;}
+  });
+
+  await t.test('B12 staging: scheduling while sending is paused saves the schedule, creates no delivery, and can be confirmed only after sending resumes',async()=>{
+   await resetLimits();
+   const addr=(await good('owner',cp+'/addresses')).addresses.find(a=>a.email==='hello@mail.pb.example.test');assert.equal(addr.status,'READY');
+   await good('owner',cp+'/contacts','POST',{email:'winter-reader@example.test',...ok});const list=await good('owner',cp+'/lists','POST',{name:'Owner winter',kind:'ALL'});
+   let c=await good('owner',cp+'/campaigns','POST',{name:'Paused schedule'});
+   c=await good('owner',cp+'/campaigns/'+c.id,'PATCH',{subject:'Winter news',heading:'Hello',message:'Our winter update.',senderAddressId:addr.id,segmentId:list.id,version:c.version});
+   c=await good('owner',cp+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});
+   if(c.status!=='APPROVED')c=await good('owner',cp+'/campaigns/'+c.id+'/approve','POST',{version:c.version});
+   assert.equal(c.status,'APPROVED');assert.equal(c.sendingPaused,true,'the hold is reported to the editor');assert.equal(c.schedule,null);
+   const when=new Date(Date.now()+3*86400000).toISOString().slice(0,16);
+   c=await good('owner',cp+'/campaigns/'+c.id+'/schedule','POST',{version:c.version,localDateTime:when,timezone:'UTC'});
+   assert.equal(c.status,'SCHEDULED','the schedule is saved while sending is paused');assert.deepEqual(c.schedule,{armed:false,overdue:false});assert.equal(c.sendingPaused,true);
+   const arm=await request('owner',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version,scheduled:true});
+   assert.ok(arm.status>=400&&arm.status<500,'confirming the schedule is refused while paused: '+arm.status+' '+JSON.stringify(arm.data));
+   assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0,'no delivery is created while paused');
+   assert.equal(await db.campaignRecipient.count({where:{workspaceId:company.id}}),0,'no recipients are prepared');
+   // The platform switch alone also counts as paused.
+   process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+   try{
+    await db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended:true,reason:'Phase B test'},update:{suspended:true}});
+    assert.equal((await good('owner',cp+'/campaigns/'+c.id)).sendingPaused,true,'the platform switch also pauses');
+    await db.platformSendingControl.update({where:{id:'global'},data:{suspended:false}});
+    const resumed=await good('owner',cp+'/campaigns/'+c.id);assert.equal(resumed.sendingPaused,false);assert.deepEqual(resumed.schedule,{armed:false,overdue:false},'after resuming, the saved schedule waits for confirmation');
+    // Overdue: the time passed before anyone confirmed; nothing was sent and the editor says so.
+    await db.campaign.update({where:{id:c.id},data:{scheduledAt:new Date(Date.now()-60000)}});
+    assert.deepEqual((await good('owner',cp+'/campaigns/'+c.id)).schedule,{armed:false,overdue:true});
+    assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0);
+   }finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';await db.platformSendingControl.deleteMany({where:{id:'global'}});}
+   assert.equal((await good('owner',cp+'/campaigns/'+c.id)).sendingPaused,true);
+  });
  }finally{await app.close();}
 });
