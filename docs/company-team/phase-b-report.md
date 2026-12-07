@@ -36,7 +36,7 @@ Ten product defects were found and fixed (§4). The most serious: an **admin cou
 | Playwright: UI | **89 / 89** | 89 | 89 |
 | Playwright: dispatch | **58 / 58** | 58 | 58 |
 | Frontend typecheck and production build | pass | pass | pass |
-| GitHub CI on PR #11 | Revision 2: see §3a | run 47836619888: all pass | pass |
+| GitHub CI on PR #11 | **Run 47852357635: Backend, Frontend, Database, PostgreSQL integration all pass** | run 47836619888: all pass | pass |
 
 Failures seen during Phase B and how each was resolved:
 
@@ -54,7 +54,7 @@ Failures seen during Phase B and how each was resolved:
 
 ### 3a. CI
 
-Revision 2: recorded after the push. Revision 1: run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. GitHub shows **no deployment** for this commit. PR #11 is still a draft and not merged.
+Revision 2: run 47852357635 on commit f8eedee: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. No deployment for this commit; PR #11 still a draft and not merged. Revision 1: run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. GitHub shows **no deployment** for this commit. PR #11 is still a draft and not merged.
 
 ## 4. Defects found and fixed
 
