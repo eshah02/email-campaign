@@ -6,6 +6,7 @@ import { CampaignService } from '../campaigns/campaign.service';
 import { makeBlock, starterDocument } from '../campaigns/email-document';
 import { SendingService } from '../sending/sending.service';
 import { addressStatus } from './addresses.service';
+import { companyListAllowed } from '../sending/company-rules';
 import { compileRules } from '../audience/rules';
 import { consentWhere } from '../audience/audience.service';
 import { campaignVisibility, listVisibility, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
@@ -154,7 +155,8 @@ export class CompanyCampaignsService {
     const myGrants = new Set((await this.db.senderGrant.findMany({ where: { workspaceId: c.workspaceId, userId: c.userId, revokedAt: null }, select: { senderAddressId: true } })).map((g: any) => g.senderAddressId));
     return {
       addresses: senders.filter((s: any) => addressStatus(s) === 'READY').map((s: any) => ({ id: s.id, email: s.email, displayName: s.displayName, mine: myGrants.has(s.id) })),
-      lists: lists.map((l: any) => ({ id: l.id, name: l.name, mine: l.ownerUserId === c.userId, visibility: l.visibility })),
+      // Only lists a campaign can use: your own, and lists an active admin shares with the company.
+      lists: lists.filter((l: any) => l.ownerUserId === c.userId || (l.visibility === 'COMPANY' && members.some((m: any) => m.userId === l.ownerUserId && (m.role === 'OWNER' || m.role === 'ADMIN')))).map((l: any) => ({ id: l.id, name: l.name, mine: l.ownerUserId === c.userId, visibility: l.visibility })),
       people: members.filter((m: any) => m.userId !== c.userId).map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email })),
     };
   }
@@ -174,7 +176,12 @@ export class CompanyCampaignsService {
     } else if (b.senderAddressId !== undefined) patch.senderAddressId = null;
     if (b.segmentId !== undefined && b.segmentId !== null && b.segmentId !== '') {
       const lid = uuid(b.segmentId, companyCopy.listNotVisible, 400);
-      if (!await this.db.segment.findFirst({ where: { id: lid, ...(listVisibility(c) as any) } })) bad(companyCopy.listNotVisible, 403, 'LIST_NOT_VISIBLE');
+      // Phase B: a campaign may use its owner's own lists or lists an active admin shares (same rule as the engine).
+      // An unchanged list is kept so an admin can edit someone else's campaign without re-picking it.
+      if (lid !== row.segmentId) {
+        const seg = await this.db.segment.findFirst({ where: { id: lid, ...(listVisibility(c) as any) } });
+        if (!seg || !seg.ownerUserId || !await companyListAllowed(this.db, c.workspaceId, lid, seg.ownerUserId, row.ownerUserId)) bad(companyCopy.listNotVisible, 403, 'LIST_NOT_VISIBLE');
+      }
       patch.segmentId = lid;
     } else if (b.segmentId !== undefined) patch.segmentId = null;
     if (b.heading !== undefined || b.message !== undefined) {

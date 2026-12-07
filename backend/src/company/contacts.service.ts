@@ -17,6 +17,9 @@ export { LIST_TAG_PREFIX, PERSON_CONTACT_CAP, manualListTag, suggestMapping, tra
 // The do-not-email list (Suppression) is company-wide: one entry stops every member's campaigns.
 
 const PAGE = 50;
+// Phase B: writes for one member queue on a per-member lock. Prisma's defaults (2 s to start, 5 s to run)
+// turned a burst of adds into server errors; waiting a little longer gives every request a real answer.
+const CONTACT_TX = { maxWait: 15000, timeout: 20000 };
 const NAME_MAX = 100;
 export const CONTACT_STATUS_TEXT: Record<string, string> = {
   SUBSCRIBED: 'Can receive your emails', PENDING: 'Has not agreed yet', UNSUBSCRIBED: 'Unsubscribed',
@@ -45,9 +48,9 @@ export class CompanyContactsService {
   }
 
   /** Most contacts this person may keep. */
-  private async limit(c: CompanyContext) {
+  private async limit(c: CompanyContext, db: any = this.db) {
     if (c.isAdmin) return PERSON_CONTACT_CAP;
-    const policy = await this.db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
+    const policy = await db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
     return Math.min(PERSON_CONTACT_CAP, policy?.personContactLimit ?? PERSON_CONTACT_CAP);
   }
 
@@ -198,11 +201,11 @@ export class CompanyContactsService {
     const result = await this.db.$transaction(async (tx: any) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'company-contacts:' + c.workspaceId + ':' + c.userId}))`;
       if (await tx.contact.findUnique({ where: { workspaceId_normalizedEmail_ownerKey: { workspaceId: c.workspaceId, normalizedEmail: email!, ownerKey: c.userId } } })) bad(companyCopy.contactExists, 409, 'CONTACT_EXISTS');
-      if (await tx.contact.count({ where: { workspaceId: c.workspaceId, ownerKey: c.userId } }) + 1 > await this.limit(c)) bad(companyCopy.contactLimitReached, 409, 'CONTACT_LIMIT_REACHED');
+      if (await tx.contact.count({ where: { workspaceId: c.workspaceId, ownerKey: c.userId } }) + 1 > await this.limit(c, tx)) bad(companyCopy.contactLimitReached, 409, 'CONTACT_LIMIT_REACHED');
       const r = await this.createContacts(tx, c, [{ email: email!, firstName, lastName }], source, 'manual');
       await this.tagContacts(tx, c.workspaceId, r.created.map(x => x.id), tags);
       return r;
-    });
+    }, CONTACT_TX);
     await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.added', { contactId: result.created[0]?.id, lists: tags.length });
     return { id: result.created[0]?.id, doNotEmail: result.doNotEmail > 0, message: result.doNotEmail ? companyCopy.contactAddedButBlocked : companyCopy.contactAdded };
   }
@@ -282,12 +285,12 @@ export class CompanyContactsService {
       }
       const fresh = entries.filter(e => !existing.has(e.email));
       const count = await tx.contact.count({ where: { workspaceId: c.workspaceId, ownerKey: c.userId } });
-      const limit = await this.limit(c);
+      const limit = await this.limit(c, tx); // same connection: a second pool connection here deadlocked bursts (Phase B)
       if (count + fresh.length > limit) bad(companyCopy.importOverLimit.replace('{left}', String(Math.max(0, limit - count)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')), 409, 'CONTACT_LIMIT_REACHED');
       const made = await this.createContacts(tx, c, fresh, source, 'import');
       await this.tagContacts(tx, c.workspaceId, [...made.created.map(x => x.id), ...existing.values()], tags);
       return { added: made.created.length, alreadyThere: existing.size + (fresh.length - made.created.length), doNotEmail: made.doNotEmail };
-    }, { timeout: 60000 });
+    }, { ...CONTACT_TX, timeout: 60000 });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.imported', { added: result.added, alreadyThere: result.alreadyThere, invalid, repeated, lists: tags.length });
     return { ...result, invalid, repeated, total: parsed.rows.length, problems: problems.slice(0, 50), moreProblems: Math.max(0, problems.length - 50) };
   }
@@ -314,7 +317,7 @@ export class CompanyContactsService {
     const b = body(input, ['email']);
     let email: string;
     try { email = importEmail(b.email); } catch { bad(companyCopy.contactEmailInvalid); }
-    await this.db.$transaction((tx: any) => this.sending.suppress(tx, c.workspaceId, email!, 'manual', 'company-member'));
+    await this.db.$transaction((tx: any) => this.sending.suppress(tx, c.workspaceId, email!, 'manual', 'company-member'), CONTACT_TX);
     await this.company.audit(this.db, c.workspaceId, c.userId, 'suppression.added', {});
     return { ok: true, message: companyCopy.suppressionAdded };
   }
@@ -326,10 +329,15 @@ export class CompanyContactsService {
     const b = body(input, ['email']);
     let email: string;
     try { email = importEmail(b.email); } catch { bad(companyCopy.contactEmailInvalid); }
-    const row = await this.db.suppression.findUnique({ where: { workspaceId_normalizedEmail: { workspaceId: c.workspaceId, normalizedEmail: email! } } });
-    if (!row) bad(companyCopy.suppressionNotFound, 404);
-    if (row.reason !== 'manual') bad(companyCopy.suppressionPermanent, 409, 'SUPPRESSION_PERMANENT');
-    await this.db.suppression.delete({ where: { id: row.id } });
+    // Phase B: same per-address lock as SendingService.suppress(), and the delete repeats the reason check,
+    // so an unsubscribe, bounce or spam report arriving at the same moment is never removed.
+    await this.db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${c.workspaceId + ':' + email!}))`;
+      const row = await tx.suppression.findUnique({ where: { workspaceId_normalizedEmail: { workspaceId: c.workspaceId, normalizedEmail: email! } } });
+      if (!row) bad(companyCopy.suppressionNotFound, 404);
+      if (row.reason !== 'manual') bad(companyCopy.suppressionPermanent, 409, 'SUPPRESSION_PERMANENT');
+      if (!(await tx.suppression.deleteMany({ where: { id: row.id, reason: 'manual' } })).count) bad(companyCopy.suppressionPermanent, 409, 'SUPPRESSION_PERMANENT');
+    }, CONTACT_TX);
     await this.company.audit(this.db, c.workspaceId, c.userId, 'suppression.removed', {});
     return { ok: true, message: companyCopy.suppressionRemoved };
   }

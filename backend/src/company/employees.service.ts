@@ -204,7 +204,9 @@ export class CompanyEmployeesService {
       const policy = await this.db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
       await this.db.companyMemberSettings.create({ data: { workspaceId: c.workspaceId, userId: target.userId, canSend: policy?.defaultCanSend ?? false, requiresApproval: policy?.defaultRequiresApproval ?? true, canSchedule: policy?.defaultCanSchedule ?? true, canImportRecipients: policy?.defaultCanImport ?? true, dailyQuota: policy?.defaultDailyQuota ?? null, monthlyQuota: policy?.defaultMonthlyQuota ?? null, updatedBy: c.userId } });
     }
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: b.role });
+    // Phase B: only admins may share lists, so a demoted admin's shared lists become private.
+    const unshared = role === 'EDITOR' ? (await this.db.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId, visibility: 'COMPANY' }, data: { visibility: 'PRIVATE' } })).count : 0;
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: b.role, ...(unshared ? { listsMadePrivate: unshared } : {}) });
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
 
@@ -232,7 +234,7 @@ export class CompanyEmployeesService {
     const moved = await this.db.$transaction(async (tx: any) => {
       const contacts = await transferContacts(tx, c.workspaceId, target.userId, reassignTo);
       const campaigns = (await tx.campaign.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo } })).count;
-      const lists = (await tx.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo } })).count;
+      const lists = (await tx.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo, visibility: 'PRIVATE' } })).count; // Phase B: never share the new owner's contacts without their choice
       return { campaigns, lists, contacts };
     });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, ...moved });

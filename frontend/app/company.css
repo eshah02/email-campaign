@@ -1,5 +1,8 @@
 /* Company Campaign Sending module. Scoped to .company-* classes; uses the shared theme variables. */
 .company-module { display: grid; gap: 18px; }
+/* Phase B (phone usability): grid items may shrink, so a wide table scrolls inside its own box instead of widening the page. */
+.company-module { grid-template-columns: minmax(0, 1fr); }
+.company-module > *, .company-panel { min-width: 0; }
 .company-panel h2, .company-panel h3 { margin: 0 0 8px; }
 .company-panel h4 { margin: 18px 0 8px; font-size: 13px; }
 .company-panel p { line-height: 1.55; }
@@ -101,6 +104,8 @@
 .company-radios label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
 .company-radios label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .company-radios span { display: grid; gap: 2px; }
+/* Phase B: keep radio buttons and checkboxes at their normal size on narrow screens. */
+.company-radios input[type="radio"], .company-panel input[type="checkbox"] { width: auto; height: auto; flex: 0 0 auto; margin-top: 3px; }
 .company-radios small { color: var(--text-muted); font-size: 12px; }
 .company-hint { margin: 0; max-width: 420px; font-size: 13px; color: var(--amber-text); }
 
@@ -128,7 +133,7 @@
 .company-facts-inline { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 8px 0; }
 .company-facts-inline dt, .company-fact dt { font-size: 12px; color: var(--text-muted); }
 .company-facts-inline dd, .company-fact dd { margin: 0; font-size: 18px; font-weight: 600; }
-.company-table-wrap { overflow-x: auto; }
+.company-table-wrap { overflow-x: auto; position: relative; } /* Phase B: keeps screen-reader-only labels inside the scroll box */
 .company-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .company-table th, .company-table td { text-align: left; padding: 8px 10px; border-top: 1px solid var(--border-soft); }
 .company-table thead th { color: var(--text-muted); font-weight: 600; border-top: 0; }

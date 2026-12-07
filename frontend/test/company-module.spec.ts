@@ -471,6 +471,18 @@ test('Contacts (employee): add with agreement, import a file into a list, add pe
  expect(s.errors).toEqual([]);
 });
 
+test('Phone size (390 px): contacts and lists fit the screen; wide tables scroll inside their own box',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const state={contacts:[contact('c0','a-very-long-address-for-testing@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true}],dne:{total:3,canView:false,canRemove:false,entries:[]}};
+ await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
+ await expect(page.getByText('1 of 50,000 contacts')).toBeVisible();
+ const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);expect(overflow).toBeLessThanOrEqual(1);
+ const radio=await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Recipient lists'}).click().then(()=>page.getByRole('radio').first().boundingBox());
+ expect(radio!.width).toBeLessThan(40);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('Contacts (admin): look at everyone read-only, manage the do-not-email list; without permission employees cannot add',async({page})=>{
  const state={contacts:[contact('c1','sam@example.test',{mine:false,owner:{userId:'u2',name:'Jane'},status:'DO_NOT_EMAIL',statusText:'On the company do-not-email list',canReceive:false})],canAdd:true,lists:[],people:[{userId:'u2',name:'Jane',contacts:1}],
   dne:{total:2,canView:true,canRemove:true,matching:2,page:1,pageSize:50,entries:[{email:'sam@example.test',reason:'manual',reasonText:'Added by your company',canRemove:true,addedAt:'2026-12-05T00:00:00Z'},{email:'gone@example.test',reason:'unsubscribed',reasonText:'Unsubscribed',canRemove:false,addedAt:'2026-12-04T00:00:00Z'}]}};

@@ -73,6 +73,18 @@ export function companyListOwner(filter: any): string | null {
   return rule ? rule.value : null;
 }
 
+/** Whether a company campaign owned by `campaignOwner` may draw from list `segmentId`, frozen with the
+ *  owner rule `owner = listOwner`. Used by the engine at every dispatch step and by the campaign editor. */
+export async function companyListAllowed(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined) {
+  if (typeof segmentId !== 'string' || !segmentId) return false;
+  const seg = await tx.segment.findFirst({ where: { id: segmentId, workspaceId }, select: { ownerUserId: true, visibility: true } });
+  if (!seg || seg.ownerUserId !== listOwner) return false;
+  if (campaignOwner && listOwner === campaignOwner) return true;
+  if (seg.visibility !== 'COMPANY') return false;
+  const m = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: listOwner } } });
+  return !!m && m.status === 'ACTIVE' && (m.role === 'OWNER' || m.role === 'ADMIN');
+}
+
 /** Company dispatch rule for one dispatch step. `company` is false for individual workspaces. */
 export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): Promise<{ company: boolean; actorCanSend: boolean; approverAllowed: boolean; errors: string[] }> {
   if (!await isCompanyWorkspace(tx, job.workspaceId)) return { company: false, actorCanSend: false, approverAllowed: false, errors: [] };
@@ -80,8 +92,20 @@ export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): 
   const entitlement = await resolveEntitlement(tx, w);
   if (!entitlement.active || !entitlement.features.includes('company.sending')) errors.push('COMPANY_PLAN_REQUIRED');
   // Privacy: a company send may only draw from one member's private contacts (never the whole company).
-  if (job.snapshot && !companyListOwner(job.snapshot.audienceFilter)) errors.push('COMPANY_LIST_UNSCOPED');
+  if (job.snapshot) {
+    const listOwner = companyListOwner(job.snapshot.audienceFilter);
+    if (!listOwner) errors.push('COMPANY_LIST_UNSCOPED');
+    // Phase B: the list must still belong to the frozen owner, and be either the campaign owner's own
+    // list or a list an active admin shares with the company. Stops an admin sending to an employee's
+    // private list, a list unshared or moved after approval, and lists of a demoted or removed admin.
+    else if (!await companyListAllowed(tx, w, job.snapshot.segmentId, listOwner, job.campaign?.ownerUserId)) errors.push('COMPANY_LIST_NOT_ALLOWED');
+  }
   const actor = await settingsFor(tx, w, job.actorUserId);
+  // Phase B: a schedule armed earlier fires only while the person who armed it may still schedule.
+  if (job.campaign?.status === 'SCHEDULED' && job.actorUserId) {
+    const m = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId: job.actorUserId } } });
+    if (m?.role === 'EDITOR' && !actor?.canSchedule) errors.push('COMPANY_SCHEDULE_NOT_ALLOWED');
+  }
   const actorCanSend = !!actor?.canSend;
   const reviewer = job.approval?.reviewedBy;
   const reviewerSettings = reviewer ? await settingsFor(tx, w, reviewer) : null;

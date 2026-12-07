@@ -33,11 +33,14 @@ Migration: `20261209120000_company_contacts`. It adds a column with a constant d
 | A member reads and changes only their own contacts | Every contact query filters `ownerKey = caller`. Another member's contact id returns 404. | — |
 | Admin oversight is read-only | `GET contacts?owner=<id>\|all` is admin-only. Write routes always use `ownerKey = caller`. | — |
 | A list reaches only its owner's contacts | Lists are created only by the service, always with the owner rule first. Legacy segment routes stay closed to companies. | `compileRules` compiles `owner` to `ownerKey = <id>`. `companyDispatchRule` refuses any company send whose frozen audience has no top-level owner rule (`COMPANY_LIST_UNSCOPED`), at every dispatch step. |
-| Employees cannot share lists | `createList` / `setListVisibility`: sharing (`COMPANY`) is admin-only, and an admin may share only their own list. | — |
+| Employees cannot share lists | `createList` / `setListVisibility`: sharing (`COMPANY`) is admin-only, and an admin may share only their own list. Demoting an admin makes their shared lists private (Phase B). | Only a list owned by an **active admin** counts as shared. |
+| A campaign uses only allowed lists (Phase B) | The campaign editor accepts the campaign owner's own lists or lists an active admin shares. An admin cannot attach an employee's private list. `campaign-options` lists only those. | `companyListAllowed()` at every dispatch step: the frozen list must still exist, still belong to the frozen owner, and be the campaign owner's own list or shared by an active admin. Otherwise the result is `COMPANY_LIST_NOT_ALLOWED`. Unsharing, demoting, or moving a list stops campaigns approved earlier. |
 | Only your own lists and contacts in list membership | `listMembers` requires a manual list owned by the caller and contacts owned by the caller. | — |
 | Picking a list for a campaign | Only lists you own or admin-shared lists (`listVisibility`). Others can send to a shared admin list but never see its contacts. | Owner rule frozen into the approved revision. |
 | Company-wide do-not-email list | Any member can add an address. Only admins can see the list. Admins can remove only entries the company added (`manual`), never unsubscribes, bounces or spam reports. | `SendingService.suppress()` updates every contact with that address (all owners) and cancels queued messages. `eligible()` checks `Suppression` before every message. New contacts on the list are created already unsubscribed. |
 | Activity feed | Contact sentences never include email addresses. | — |
+| Schedules (Phase B) | Arming a schedule needs "can schedule". | A scheduled campaign stops at preparation (`COMPANY_SCHEDULE_NOT_ALLOWED`) if the employee who armed it lost "can schedule". |
+| Authenticator policy (Phase B) | The workspace "require an authenticator" policy now applies to every `/api/company/:id/...` route (auth guard). | — |
 
 ## 4. Permissions and limits
 
@@ -59,7 +62,7 @@ Rate limits per member: 300 manual adds/hour, 60 file previews/hour, 20 imports/
 
 ## 6. Removing a member
 
-When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. `transferContacts()` changes `ownerKey` for every contact the new owner does not already have, and re-points the owner rule in the moved lists. If the new owner already has an address, the removed member's copy stays in the company records, visible to admins under the former member.
+When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. Moved lists always become **private** (Phase B), so the new owner's contacts are never shared without their choice. Campaigns approved before the move must be saved and approved again: the engine refuses their frozen list (`COMPANY_LIST_NOT_ALLOWED`). `transferContacts()` changes `ownerKey` for every contact the new owner does not already have, and re-points the owner rule in the moved lists. If the new owner already has an address, the removed member's copy stays in the company records, visible to admins under the former member.
 
 ## 7. API
 
@@ -76,8 +79,11 @@ When an admin removes someone, their campaigns and lists move to the person taki
 
 ## 8. Known limitations
 
-- **List names are unique across the whole company.** This is the existing database rule on `Segment`. Two employees cannot both have a list called "Newsletter", and the refusal reveals that the name is taken (but nothing else). A per-owner uniqueness key is a candidate for Phase B.
+- **List names are unique across the whole company.** This is the existing database rule on `Segment`. Two employees cannot both have a list called "Newsletter", and the refusal reveals that the name is taken (but nothing else). Phase B recommends per-owner uniqueness (see `phase-b-report.md` §7). It needs a schema change and owner approval.
+- **Approved dynamic lists include later contacts.** An approved campaign freezes the list *rule*, not a set of people. Contacts the owner adds later, or contacts moved to them when a member is removed, are included if they match when the campaign is prepared. Per-message limits still apply. This is the engine's existing behaviour for every list.
+- **Employees learn when an address they add is on the do-not-email list.** They are told the contact cannot receive emails. They are not told who added it or why.
+- Contacts that a new owner already holds stay with the removed member, visible only in the admin view.
 - Admin oversight is view-only. Admins cannot edit or delete an employee's contacts.
 - Taking an address off the do-not-email list does not resubscribe anyone. The person must agree again.
-- Imports run inside the request (up to 10,000 rows). They are not a background job, and they have not been load-tested.
+- Imports run inside the request (up to 10,000 rows). They are not a background job. Phase B measured a 10,000-row import at about 19 seconds locally. During that time, other adds by the same member wait (up to 15 seconds) and may be told to try again.
 - Contact fields are email, first name and last name only. There are no custom fields or tags in the company screens.

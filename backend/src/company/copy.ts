@@ -128,6 +128,8 @@ export const DISPATCH_TEXT: Record<string, string> = {
   PLATFORM_SUSPENDED: 'EmailGenZ has paused all sending for now.',
   PLATFORM_APPROVAL_REQUIRED: 'EmailGenZ still needs to approve your company for sending.',
   WORKSPACE_SUSPENDED: 'Sending is paused for your company. A company admin can see why in Domains.',
+  COMPANY_LIST_NOT_ALLOWED: 'This campaign’s recipient list is no longer available to it. It was moved, made private or belongs to someone else. Choose one of your recipient lists and save again.',
+  COMPANY_SCHEDULE_NOT_ALLOWED: 'The person who scheduled this campaign is no longer allowed to schedule campaigns, so it was paused. A company admin can allow scheduling again.',
   COMPANY_LIST_UNSCOPED: 'This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.',
   COMPANY_PLAN_REQUIRED: 'Sending needs a Company Plan or early access that includes sending.',
   DISPATCH_AUTHORIZATION_REVOKED: 'You do not have permission to send campaigns. Ask a company admin.',

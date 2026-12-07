@@ -16,6 +16,9 @@ export class AuthGuard implements CanActivate {
     await this.auth.authenticate(req);
     const workspace=req.path.match(/^\/api\/workspaces\/([^/]+)(?:\/|$)/i);
     if(workspace){let id:string;try{id=decodeURIComponent(workspace[1]);}catch{deny('Invalid workspace path',400);}if(await isCompanyWorkspace(this.auth.db,id!))throw new HttpException({message:COMPANY_LEGACY_ROUTE_MESSAGE,code:'COMPANY_WORKSPACE_ROUTE'},404);const {session}=await import('./request-security');await this.auth.enforceWorkspace(session(req),id!);}
+    // Phase B: a company's "require an authenticator" policy applies to every company route too.
+    const company=req.path.match(/^\/api\/company\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i);
+    if(company){const {session}=await import('./request-security');await this.auth.enforceWorkspace(session(req),company[1].toLowerCase());}
     // New grants to Google require actual email verification, including legacy accounts.
     if(req.method==='POST'&&/^\/api\/workspaces\/[^/]+\/(?:integrations\/google(?:\/[^/]+)?\/(?:connect|reconnect)|deliverability\/postmaster\/[^/]+\/connect)$/i.test(req.path)){
       const {session}=await import('./request-security');const u=await this.auth.db.user.findUnique({where:{id:session(req).sub}});

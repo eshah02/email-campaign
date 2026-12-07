@@ -353,6 +353,7 @@ export const copy = {
     senderName: 'Sender name',
     list: 'Send to',
     chooseList: 'Choose a recipient list',
+    currentList: 'The list this campaign uses now (owned by someone else)',
     noLists: 'Create a recipient list first.',
     save: 'Save campaign',
     saved: 'Campaign saved.',
