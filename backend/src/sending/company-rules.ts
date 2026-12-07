@@ -99,6 +99,13 @@ export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): 
     // list or a list an active admin shares with the company. Stops an admin sending to an employee's
     // private list, a list unshared or moved after approval, and lists of a demoted or removed admin.
     else if (!await companyListAllowed(tx, w, job.snapshot.segmentId, listOwner, job.campaign?.ownerUserId)) errors.push('COMPANY_LIST_NOT_ALLOWED');
+    // Phase B (O1): contacts were moved to the list owner after this campaign was approved. Until its
+    // recipients are fixed (preparation finished), the campaign must be checked and approved again.
+    else if (!job.preparedAt) {
+      const seg = await tx.segment.findFirst({ where: { id: job.snapshot.segmentId, workspaceId: w }, select: { audienceChangedAt: true } });
+      const approvedAt = job.approval?.reviewedAt ?? job.approval?.createdAt ?? null;
+      if (seg?.audienceChangedAt && (!approvedAt || new Date(approvedAt) <= seg.audienceChangedAt)) errors.push('COMPANY_AUDIENCE_CHANGED');
+    }
   }
   const actor = await settingsFor(tx, w, job.actorUserId);
   // Phase B: a schedule armed earlier fires only while the person who armed it may still schedule.

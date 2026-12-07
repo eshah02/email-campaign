@@ -1,0 +1,20 @@
+# Script: Employee (about 50 minutes)
+
+Same introduction as the admin script. After each task ask the 1-to-7 ease question.
+
+Before the session the moderator: creates the company, connects the domain, invites the participant (permissions: can send, needs approval, can schedule, can add contacts, 100 per day), gives them a confirmed address, and shares one list called "Regulars".
+
+| # | Task (read aloud) | Success means | Watch for |
+|---|---|---|---|
+| E0 | "Your manager sent you an invitation by email. Join the company." | Joined; sees the company dashboard | Invitation code vs link |
+| E1 | "Which email address can you send from?" | Finds "My addresses" and the usable address | — |
+| E2 | "You collected sign-ups at a market stall. Add the people in this file to your contacts." (give `market-signups.xlsx`) | Imported with agreement and a description of how people agreed | Excel accepted? agreement wording |
+| E3 | "Add your customer Tom (tom@example.com) who signed up in the shop today. Then change his name to Thomas. Then remove the contact you added by mistake: wrong@example.com." | All three done | Agreement checkbox; finding edit/delete |
+| E4 | "Make a list of only the people from the market stall, called 'Market'." | Manual list with those contacts (or import into the list) | List kinds |
+| E5 | "Write an email to the 'Market' list telling them about this Saturday's offer, sent from your address." | Campaign with subject, message, sender and list saved | Editor fields; personal fields like {{first_name}} |
+| E6 | "Get the campaign ready to go out." | Asks for approval; understands it must be approved | Why it can't be sent directly |
+| E7 | "Once it is approved (moderator approves), arrange for it to go out on Saturday at 9:00." | Uses schedule; reads the paused-sending explanation and can say what it means | Time zone, the paused message |
+| E8 | "How many more emails can you send today, and is anything waiting for you?" | Finds the dashboard limits and campaigns needing attention | — |
+| E9 | "Can you see your colleague Sam's contacts?" | Says no, and why | Privacy understood |
+
+**End:** SUS and the two closing questions.

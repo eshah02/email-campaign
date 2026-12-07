@@ -362,6 +362,23 @@ test('Campaigns: an employee creates a private campaign, writes it, chooses an a
  expect(s.errors).toEqual([]);
 });
 
+test('Campaigns: a cancelled approval is explained, and shared lists show who shares them',async({page})=>{
+ const current=CAMPAIGN({segmentId:'l1',subject:'Winter',notice:'The approval of this campaign was cancelled because contacts were moved to the owner of its recipient list. Check who will receive it and ask for approval again.',approvals:[{status:'INVALIDATED',requestedBy:{userId:'u1',name:'Owner'},reviewedBy:{userId:'u9',name:'Ada'},comments:'',createdAt:'2026-12-06T00:00:00Z'}]});
+ const options={...OPTIONS,lists:[{id:'l1',name:'Newsletter',mine:true,visibility:'PRIVATE',ownerName:'Owner'},{id:'l2',name:'Newsletter',mine:false,visibility:'COMPANY',ownerName:'Ada Admin'}]};
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:'DRAFT',statusText:'Draft',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/campaign-options')return {json:options};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   return null;}});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByText('The approval of this campaign was cancelled because contacts were moved')).toBeVisible();
+ const picker=page.getByLabel('Send to');
+ await expect(picker.locator('option')).toHaveText(['Choose a recipient list','Newsletter','Newsletter (shared by Ada Admin)']);
+ expect(s.errors).toEqual([]);
+});
+
 test('Campaigns: an admin approves from the waiting list; a blocked send is explained in plain words',async({page})=>{
  page.on('dialog',d=>d.accept());
  let current=CAMPAIGN({status:'IN_REVIEW',statusText:'Waiting for approval',owner:{userId:'u2',name:'Jane Employee'},mine:false,subject:'Winter is here',rights:{...RIGHTS,canApprove:true,needsAdminApproval:false}});

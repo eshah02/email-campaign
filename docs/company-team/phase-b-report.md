@@ -1,14 +1,14 @@
 # Company Campaign Sending: Phase B Report (Comprehensive Testing)
 
-**Date:** 2026-12-07 · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
+**Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
 No staging or production change was made, no migration was applied outside disposable test databases, no real email was sent, and sending holds are unchanged.
 
 ## 1. Verdict
 
 | Question | Verdict |
 |---|---|
-| **Phase B (comprehensive testing)** | **CONDITIONAL.** Testing is complete. Every defect found was fixed and retested, and all suites pass. The remaining conditions are listed in §11 and need owner decisions or staging access. |
-| Ready for staging verification | **Yes, once approved.** The plan is ready ([phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging-plan.md)). |
+| **Phase B (comprehensive testing)** | **CONDITIONAL.** Testing is complete. Every defect found was fixed and retested, owner decisions O1 and O4 are implemented and tested, and all suites pass. Moderated usability sessions are **prepared but not held**: usability is **not** yet validated. |
+| Ready for staging verification | **Plan ready; awaiting your explicit approval.** It also needs the pre-staging confirmations in §12.3 (backup and restore, isolated data and sending credentials, no route to production). |
 | Ready for production | **NOT READY.** It still needs staging verification, a production backup with a restore test, a moderated usability session with real non-technical users, and the owner's production checklist. |
 
 Ten product defects were found and fixed (§4). The most serious: an **admin could attach an employee's private list to a campaign**, and the sending engine would have accepted it. Next most serious: **concurrent contact adds returned server errors**. Neither was caught by the Phase A tests, which shows why Phase B was needed.
@@ -23,20 +23,20 @@ Ten product defects were found and fixed (§4). The most serious: an **admin cou
 | **Index benchmark** (throwaway PostgreSQL 18 cluster, 100k and 1M synthetic contacts) | Lock type and duration of the contacts migration |
 | **Full regression** | Backend unit tests, all 17 isolated PostgreSQL suites, migration check, 3 Playwright suites |
 
-## 3. Test results (final run, after all fixes)
+## 3. Test results (final run of revision 2, after all fixes)
 
-| Suite | Result | Before Phase B |
-|---|---|---|
-| Backend unit tests | **437 / 437** | 437 |
-| Isolated PostgreSQL runner | **17 suites, 240 / 240** (23 migrations, 93 tables) | 16 suites, 232 |
-| · new `company-phase-b-postgres` | **8 / 8** | — |
-| · `company-module-postgres` | 14 / 14 | 14 |
-| Migration check | **pass** (no drift, no unreviewed destructive statements) | pass |
-| Playwright: company screens | **23 / 23** (new phone-size test) | 22 |
-| Playwright: UI | **89 / 89** | 89 |
-| Playwright: dispatch | **58 / 58** | 58 |
-| Frontend typecheck and production build | pass | pass |
-| GitHub CI on PR #11 (run 47836619888) | **Backend, Frontend, Database, PostgreSQL integration: all pass** | pass |
+| Suite | Revision 2 | Revision 1 | Before Phase B |
+|---|---|---|---|
+| Backend unit tests | **437 / 437** | 437 | 437 |
+| Isolated PostgreSQL runner | **17 suites, 243 / 243** (24 migrations, 93 tables) | 240 | 16 suites, 232 |
+| · `company-phase-b-postgres` | **11 / 11** (new: B8 list names, B9 reassignment approvals, B10 usability files) | 8 | — |
+| · `company-module-postgres` | 14 / 14 | 14 | 14 |
+| Migration check | **pass** (no drift, no unreviewed destructive statements) | pass | pass |
+| Playwright: company screens | **24 / 24** (new: cancelled-approval notice, shared-by labels) | 23 | 22 |
+| Playwright: UI | **89 / 89** | 89 | 89 |
+| Playwright: dispatch | **58 / 58** | 58 | 58 |
+| Frontend typecheck and production build | pass | pass | pass |
+| GitHub CI on PR #11 | Revision 2: see §3a | run 47836619888: all pass | pass |
 
 Failures seen during Phase B and how each was resolved:
 
@@ -47,10 +47,14 @@ Failures seen during Phase B and how each was resolved:
 | Phase B suite, run 1 | Dispatch-eligibility check failed | Test-created contact had no agreement record, so the engine correctly refused it | Test now adds the contact through the API |
 | Phase B suite, run 2 | 10,001-row file got 413, not 400 | Test harness used Nest's 100 KB body default; production uses 8 MB (`http-parsers.ts`) | Suite now uses the production body parsers. A full 10,000-row file is now tested end to end. |
 | Phone walkthrough | 3 company flows failed at 390 px | **Product defect PB-9** (2 flows). The third test expects the desktop sidebar, which phones hide behind "Open navigation" by design. | Fixed, and a regression test added (failed at 80 px overflow, passes after the fix) |
+| Rev. 2, company suite | Invalid list name showed a generic message instead of "Enter a list name of up to 100 characters." | **Regression** introduced by the O4 change (lists now created directly) | Fixed: specific message restored |
+| Rev. 2, unit tests | The new activity sentence did not start with the person who acted | **Copy rule violation** caught by the existing copy test | Fixed: "<Admin> moved contacts to <person>, so the approval of … was cancelled." |
+| Rev. 2, Phase B suite | Legacy segment creation refused | Test sent an empty filter, which the legacy route correctly refuses | Test corrected |
+| Rev. 2, Phase B suite | Re-approval request refused ("Add an email subject") | Test campaign had no content; normal validation | Test now has the owner review and edit before asking again |
 
 ### 3a. CI
 
-Run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. GitHub shows **no deployment** for this commit. PR #11 is still a draft and not merged.
+Revision 2: recorded after the push. Revision 1: run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. GitHub shows **no deployment** for this commit. PR #11 is still a draft and not merged.
 
 ## 4. Defects found and fixed
 
@@ -106,7 +110,7 @@ Run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, Post
 | Privacy boundaries | Lists, contacts, list membership and campaigns are private per member (§5) | Pass (B3) |
 | Formula injection | Formula-like text is stored as plain text. Company contacts have no export, and the legacy export escapes cells. | Pass (B2) |
 
-## 7. List naming recommendation
+## 7. List naming recommendation (implemented in revision 2, §12.2)
 
 **Today:** list names are unique across the whole company (the database key `Segment(workspaceId, name)`). Employee B cannot create "Newsletter" if employee A already has one, and the refusal tells B the name is in use.
 
@@ -115,7 +119,7 @@ Run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, Post
 - **Better isolation.** A refusal only ever concerns your own lists, so it reveals nothing about anyone else's. The current rule reveals that a colleague's list name exists.
 - **No ambiguity when sending.** When an admin shares a list, its name must not match another shared list. The campaign picker labels shared lists "(shared by <name>)", so a private "Newsletter" and a shared "Newsletter" can be told apart.
 - **Implementation.** Add `Segment.ownerKey TEXT NOT NULL DEFAULT ''`, the same pattern as `Contact.ownerKey`, and replace the unique key with `(workspaceId, ownerKey, name)`. Individual workspaces keep `''`, so their behaviour is unchanged. This is Prisma-native: no `NULLS NOT DISTINCT` and no schema drift. On member removal, a moved list whose name clashes with one of the new owner's lists gets " (from <former member>)" added.
-- **Needs approval:** a schema change (a third migration). It is not implemented in Phase B.
+- **Owner decision:** approved. Implemented in revision 2 (§12.2).
 
 ## 8. Sending reliability
 
@@ -162,21 +166,72 @@ Full plan: [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging
 
 | # | Item | Type | Proposed handling |
 |---|---|---|---|
-| O1 | Approved dynamic lists include contacts added or moved after approval (audit finding 5). Removal can add a former member's contacts to the new owner's approved "All my contacts" campaign. Per-message limits still apply. | Design decision | Owner decision: either accept (current engine behaviour for every list), or invalidate the new owner's approved, not-yet-started campaigns on removal. |
-| O2 | Member removal is two steps (membership, then transfer). If the transfer fails, items stay with a non-member and are visible to admins. Campaign create is also two writes. (Audit findings 9 and 10.) | Low, robustness | Make each step one transaction in Phase C. |
+| O1 | Contacts moved to a member after a campaign was approved | **Resolved (owner decision: approved with change).** See §12.1. | Done |
+| O2 | Member removal: the transfer of contacts, campaigns and lists is now one transaction (O1 work), but the membership is still removed in a separate step first. Campaign create is two writes. (Audit findings 9 and 10.) | Low, robustness | Join both into one transaction in Phase C |
 | O3 | 10,000-row imports take about 19 s in one request; other adds by the same member wait | Performance | Progress text, then a background import job |
-| O4 | List names unique company-wide (§7) | UX / schema | Approve the per-owner key (migration) |
-| O5 | No sessions with real non-technical users | Process | 3 to 5 moderated sessions in staging |
+| O4 | List names | **Resolved (owner decision: approved).** Per-owner names, shared names unique among shared lists. See §12.2. | Done |
+| O5 | No sessions with real non-technical users | Process | **Prepared** (§12.3). Needs staging approval, then 3 to 5 sessions. |
 | O6 | Vercel preview builds fail on every PR | **Infrastructure, not the app.** Reproduced locally: `next.config.ts` → `apiOrigin()` throws "API_PROXY_ORIGIN is required on Vercel" when `VERCEL` is set and the variable is missing. Production builds pass, so the variable is set for Production only. | Owner: either turn off previews for this project, or set a Preview-scoped `API_PROXY_ORIGIN` pointing at a non-production API. Never point previews at the production API. |
 | O7 | Railway PR Environments setting not yet checked | Owner action | Manual check. No new PRs until then. GitHub shows Railway deployments only for `main` commits and none for any PR #11 commit. |
 | O8 | Staging verification | Needs approval | Plan ready |
 | O9 | Production backups absent (2026-11-29) | Needs approval | Before any production migration |
 
-## 12. Documentation updated
+## 12. Revision 2: owner decisions O1 and O4, and usability preparation
+
+### 12.1 O1: approvals cancelled when contacts are reassigned
+
+| Requirement | Implementation | Test |
+|---|---|---|
+| Previously approved campaigns must not silently include transferred contacts | Removal marks every list of the new owner `audienceChangedAt = now`. The **engine** refuses any approval older than that while recipients are not fixed (`COMPANY_AUDIENCE_CHANGED`) at start, preparation and every claim. | B9: old approval refused; fresh approval passes; already-prepared recipients unaffected |
+| Cancel affected approvals | In the same transaction as the transfer (`reassignMember()`): campaigns on the new owner's lists that were waiting, approved, scheduled, or sending without prepared recipients have approvals marked `INVALIDATED`, schedules `CANCELLED`, unprepared jobs cancelled (`AUDIENCE_REASSIGNED`), and go back to Draft | B9: approved, scheduled, sending-unprepared and moved campaigns all reset; campaigns on other members' lists keep their approval |
+| Owner reviews the updated recipient list | The campaign screen explains why the approval was cancelled; the activity feed says which campaign and to whom contacts moved | B9 (API), new Playwright test (screen) |
+| Fresh admin approval where applicable | The owner edits and asks again; the normal approval rules apply (admin approval, or self-approval only where allowed) | B9: owner edits, asks again, admin approves, engine accepts |
+| Preserve campaign history and audit records | Approval, revision and schedule rows are kept (status changes only). One `company.campaign.approval_cancelled` audit record per campaign, plus counts on `company.employee.removed`. | B9 |
+| Backend and engine, not just the UI | Both, as above | B9 |
+
+Campaigns whose recipients were fixed before the move (preparation finished) keep their approval: their recipient list cannot change, and stopping them would interrupt a send without reason. That path is enforced in code (`reassignMember()` skips them; the engine rule applies only while `preparedAt` is empty). In this branch it is tested at the engine level only, because a prepared job needs a confirmed sender. It is checklist item V11 for staging.
+
+### 12.2 O4: per-owner list names
+
+| Requirement | Implementation | Test |
+|---|---|---|
+| Employees may reuse a colleague's private list name | Database key `Segment(workspaceId, ownerKey, name)` replaces `(workspaceId, name)`; lists are created in one step with their owner | B8 |
+| Admin-owned private lists follow the same rule | Same key | B8 |
+| Shared names unique among shared lists | Checked when creating a shared list or sharing one, under a per-company lock (`SHARED_LIST_NAME_TAKEN`) | B8 |
+| Data integrity | Database enforces per-owner uniqueness; 5 simultaneous creations of one name by one owner give exactly one list; individual workspaces keep one name per workspace (`ownerKey = ''`) | B8 |
+| No exposure of private list information | Refusals mention only your own lists or shared lists; creating a list with a colleague's private name succeeds; the picker never offers other people's private lists and labels shared ones "(shared by <owner>)" | B8, Playwright |
+| Removal | A moved list whose name the new owner already uses becomes "Name (from <former member>)" | B8 |
+
+Migration `20261210120000_company_list_names_reassignment` is applied only to disposable test databases (isolated runner and migration check). Lock and rollback notes: [migration plan §1a](phase-b-migration-and-staging-plan.md).
+
+### 12.3 Usability sessions: prepared, not held
+
+The kit is in [usability-testing/](usability-testing/README.md):
+- the session plan: 3 to 5 non-technical participants (2 admins, 2 to 3 employees), 60 minutes each, think-aloud, success targets;
+- word-for-word task scripts for admins (A1–A9: company, domain, sender, invitation, CSV imports, contacts, do-not-email, lists, approval, reports) and employees (E0–E9: joining, addresses, Excel import, contacts, lists, campaign, approval, scheduling, dashboard, privacy);
+- an observation sheet with SUS, a consent form, and a results template;
+- test files, checked against the real import (test B10).
+
+**No session has been held.** Usability is not claimed as validated.
+
+**Pre-staging confirmations (none done; each needs you):**
+1. Deployment plan: [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging-plan.md) §3–§4.
+2. Backup and restore: back up the staging database and run a restore test into a disposable database before deploying.
+3. Isolated data: confirm that the staging `DATABASE_URL` is the staging Postgres service.
+4. Isolated sending credentials: staging must have its own restricted provider key or none. Never copy production keys.
+5. No route to production: the staging frontend and API point only at staging; no production database URL, webhook secret or provider key is present; `CAMPAIGN_SENDING_SUSPENDED=true`.
+6. Your explicit approval.
+
+Decisions for you are listed in the kit, §7: test domain, sender confirmation emails in staging, how scheduling is shown while sending is paused, and recruitment.
+
+## 13. Documentation updated
 
 - `07-company-contacts.md`: new privacy rules (list rule, demotion, removal, schedules, authenticator) and updated limitations.
 - `phase-b-migration-and-staging-plan.md` (new).
 - `phase-a-ui-copy.txt` regenerated (3 new strings).
+- `07-company-contacts.md`: O1 approval cancellation and O4 list naming (revision 2).
+- `phase-b-migration-and-staging-plan.md` §1a: the new migration, and staging checks V11 and V11a (revision 2).
+- `usability-testing/` (new, revision 2).
 - This report.
 
 **CI:** run 47836619888, all four jobs pass (§3a).

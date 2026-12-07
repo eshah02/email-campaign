@@ -8,6 +8,7 @@ Migrations in scope (both on branch `company/phase-a`, never applied outside dis
 |---|---|---|
 | `20261208120000_company_campaign_sending` | New company tables and nullable columns (Phase A1–A7) | New tables need no lock on existing data. Nullable `ADD COLUMN` takes a short metadata-only lock. |
 | `20261209120000_company_contacts` | `Contact.ownerKey`, `CompanySendingPolicy.personContactLimit`, two new `Contact` indexes, drops the old contact unique index | Blocks writes and reads on `Contact` while it runs (see §1). |
+| `20261210120000_company_list_names_reassignment` (Phase B, owner decisions O1 and O4) | `Segment.ownerKey` and `Segment.audienceChangedAt`; fills `ownerKey` for company lists; replaces the segment name key `(workspaceId, name)` with `(workspaceId, ownerKey, name)` | Blocks reads and writes on `Segment` briefly (see §1a). |
 
 ## 1. `20261209120000_company_contacts` in detail
 
@@ -63,6 +64,23 @@ Sending is suspended on the platform, so no campaign traffic is affected. During
 - The new unique key `(workspaceId, normalizedEmail, ownerKey)` accepts exactly the rows the old `(workspaceId, normalizedEmail)` key accepted while every `ownerKey` is `''`. **The unique index build cannot fail on existing data**, because existing rows are already unique on the narrower key.
 - The application code from this branch requires the migration. The current production code does not use `ownerKey`. It does use the old index name through the Prisma compound key `workspaceId_normalizedEmail`, so **the migration and the new code must be released together.** Old code against the new schema fails on contact upserts that use the old compound key (see §2, rollback).
 
+## 1a. `20261210120000_company_list_names_reassignment`
+
+```sql
+ALTER TABLE "Segment" ADD COLUMN "audienceChangedAt" TIMESTAMP(3), ADD COLUMN "ownerKey" TEXT NOT NULL DEFAULT '';
+UPDATE "Segment" s SET "ownerKey" = s."ownerUserId" FROM "Workspace" w
+  WHERE w."id" = s."workspaceId" AND w."kind" = 'COMPANY' AND s."ownerUserId" IS NOT NULL;
+CREATE UNIQUE INDEX "Segment_workspaceId_ownerKey_name_key" ON "Segment"("workspaceId","ownerKey","name");
+DROP INDEX "Segment_workspaceId_name_key";
+```
+
+- **Locks:** same pattern as §1. One implicit transaction; ACCESS EXCLUSIVE on `Segment` until commit. `Segment` (recipient lists) is far smaller than `Contact`: one row per list, not per person. The window is expected to be well under a second.
+- **Data change:** the `UPDATE` touches only lists in COMPANY workspaces that have an owner. The company module has never run in production, so it is expected to update **0 rows** there. Check before the window with `SELECT count(*) FROM "Segment" s JOIN "Workspace" w ON w.id = s."workspaceId" WHERE w.kind = 'COMPANY';` *(read-only, Approval)*.
+- **Cannot fail on existing data:** every non-company list keeps `ownerKey = ''`, so the new key accepts exactly the rows the old key accepted. Company lists were already unique by name per workspace, so they are also unique per owner.
+- **Shared-list names** are unique among shared lists by an application check under a per-company lock. A database partial index is not used, because Prisma cannot describe it and the migration check would report drift.
+- **Rollback** (only while no two lists in one workspace share a name): `CREATE UNIQUE INDEX "Segment_workspaceId_name_key" ON "Segment"("workspaceId","name"); DROP INDEX "Segment_workspaceId_ownerKey_name_key"; ALTER TABLE "Segment" DROP COLUMN "ownerKey", DROP COLUMN "audienceChangedAt";` After per-owner names are in use, fix forward instead.
+- Tested on disposable databases only: the isolated runner applies all 24 migrations, and the migration check passes (no drift).
+
 ## 2. Backup and recovery
 
 ### 2.1 Before the window *(each Approval)*
@@ -96,7 +114,7 @@ Staging is the `staging` environment of the Railway project (seen with `railway 
 **Steps**
 - S1. Back up the staging database (Layer C script against staging), or confirm that it is disposable.
 - S2. Record `_prisma_migrations`, `Contact` row count and size, and the deployed commit.
-- S3. Deploy the branch commit to staging. `prisma migrate deploy` applies `20261208120000` then `20261209120000`.
+- S3. Deploy the branch commit to staging. `prisma migrate deploy` applies `20261208120000`, `20261209120000`, then `20261210120000`.
 - S4. Watch the migration: duration, and `pg_locks` on `Contact` from a second read-only session. This confirms §1.1.
 - S5. Confirm `_prisma_migrations` shows both migrations finished, and that `prisma migrate status` reports no drift.
 - S6. Smoke test with the module **off**: legacy workspace contacts, imports, segments and campaigns behave as before. Legacy contact upserts use `ownerKey = ''`.
@@ -117,7 +135,8 @@ Staging is the `staging` environment of the Railway project (seen with `railway 
 | V8 | Do-not-email: add (employee), view and remove manual entries (admin); a test unsubscribe cannot be removed | `SUPPRESSION_PERMANENT`. |
 | V9 | Campaign: write, request approval, approve, attempt to send | Refused with the platform hold message. **No job is created.** |
 | V10 | Demote an admin who shares a list | The list becomes private. |
-| V11 | Remove a member with reassignment | Contacts and lists move; moved lists are private. |
+| V11 | Remove a member with reassignment | Contacts and lists move; moved lists are private and renamed if the name is taken. Approved and scheduled campaigns on the new owner's lists go back to draft with an explanation. |
+| V11a | Two employees create private lists with the same name; an admin tries to share a list whose name another shared list uses | Both private lists allowed; sharing refused with a plain message |
 | V12 | Workspace "require an authenticator" policy on the company | Members without an authenticator are refused on company screens. |
 | V13 | Phone-size check of the Contacts and Lists screens | No sideways scrolling. |
 | V14 | Turn the module off again | Company routes report the module is unavailable. Legacy screens are unchanged. |

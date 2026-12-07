@@ -62,7 +62,14 @@ Rate limits per member: 300 manual adds/hour, 60 file previews/hour, 20 imports/
 
 ## 6. Removing a member
 
-When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. Moved lists always become **private** (Phase B), so the new owner's contacts are never shared without their choice. Campaigns approved before the move must be saved and approved again: the engine refuses their frozen list (`COMPANY_LIST_NOT_ALLOWED`). `transferContacts()` changes `ownerKey` for every contact the new owner does not already have, and re-points the owner rule in the moved lists. If the new owner already has an address, the removed member's copy stays in the company records, visible to admins under the former member.
+When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. Moved lists always become **private** (Phase B), so the new owner's contacts are never shared without their choice. If the new owner already has a list with the same name, the moved list is renamed "Name (from <former member>)".
+
+**Approvals after reassignment (owner decision O1).** Removal and reassignment happen in one transaction (`reassignMember()`). Every list of the new owner is marked `audienceChangedAt = now`. Every campaign using one of those lists that was waiting for approval, approved, scheduled, or sending without a prepared recipient list:
+- has its approvals marked `INVALIDATED` and its schedules `CANCELLED` (the records are kept);
+- has any unprepared send job cancelled (`AUDIENCE_REASSIGNED`);
+- goes back to **Draft**.
+
+The campaign shows "The approval of this campaign was cancelled because contacts were moved…". The activity feed and the audit log (`company.campaign.approval_cancelled`) record it. The owner must review the recipients and ask again; an admin approves afresh where approval is required. The **engine** enforces the same rule independently: while a campaign's recipients are not yet fixed, an approval given before `audienceChangedAt` is refused (`COMPANY_AUDIENCE_CHANGED`). Campaigns whose recipients were already fixed before the move keep going. Their recipient list cannot change. Campaigns frozen on a moved list's old owner are also refused (`COMPANY_LIST_NOT_ALLOWED`). `transferContacts()` changes `ownerKey` for every contact the new owner does not already have, and re-points the owner rule in the moved lists. If the new owner already has an address, the removed member's copy stays in the company records, visible to admins under the former member.
 
 ## 7. API
 
@@ -77,10 +84,16 @@ When an admin removes someone, their campaigns and lists move to the person taki
 | `GET/POST /company/:c/do-not-email`, `POST …/do-not-email/remove` | View and remove: admin. Add: any member. | Company-wide do-not-email list |
 | `GET/POST /company/:c/lists`, `POST …/lists/:id/visibility` | Member / admin | Lists with `kind`, `canReceive`, `canShare`, `canAddContacts` |
 
+## 7a. Recipient list names (owner decision O4)
+
+- Names are unique **per owner** (database key `Segment(workspaceId, ownerKey, name)`; `ownerKey` is the owner's user id for company lists and `''` elsewhere, so individual workspaces keep one name per workspace). Checks ignore letter case.
+- Names of lists **shared with the company** are unique among shared lists (checked when a list is created as shared or shared later, under a per-company lock).
+- A refusal only ever mentions your own lists ("You already have a recipient list with this name") or shared lists everyone can see. A colleague's private list name is never revealed.
+- The campaign list picker labels lists you don't own as "Name (shared by <owner>)".
+
 ## 8. Known limitations
 
-- **List names are unique across the whole company.** This is the existing database rule on `Segment`. Two employees cannot both have a list called "Newsletter", and the refusal reveals that the name is taken (but nothing else). Phase B recommends per-owner uniqueness (see `phase-b-report.md` §7). It needs a schema change and owner approval.
-- **Approved dynamic lists include later contacts.** An approved campaign freezes the list *rule*, not a set of people. Contacts the owner adds later, or contacts moved to them when a member is removed, are included if they match when the campaign is prepared. Per-message limits still apply. This is the engine's existing behaviour for every list.
+- **Approved dynamic lists include contacts the owner adds later.** An approved campaign freezes the list *rule*, not a set of people. Contacts *moved* to the owner when a member is removed do **not** slip in (owner decision O1, section 6).
 - **Employees learn when an address they add is on the do-not-email list.** They are told the contact cannot receive emails. They are not told who added it or why.
 - Contacts that a new owner already holds stay with the removed member, visible only in the admin view.
 - Admin oversight is view-only. Admins cannot edit or delete an employee's contacts.

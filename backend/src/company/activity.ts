@@ -40,6 +40,7 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.campaign.collaborator_removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} from a campaign.`,
   'company.campaign.request_approval': (a, m) => `${a} asked for approval of ${campaign(m)}.`,
   'company.campaign.approve': (a, m) => `${a} approved ${campaign(m)}.`,
+  'company.campaign.approval_cancelled': (a, m, n) => `${a} moved contacts to ${n.person(m?.toUserId)}, so the approval of ${campaign(m)} was cancelled. It must be checked and approved again.`,
   'company.campaign.reject': (a, m) => `${a} asked for changes to ${campaign(m)}.`,
   'company.campaign.schedule': (a, m) => `${a} scheduled ${campaign(m)}.`,
   'company.campaign.unschedule': (a, m) => `${a} removed the schedule from ${campaign(m)}.`,

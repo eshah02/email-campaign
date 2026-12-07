@@ -10,7 +10,7 @@ import { companyListAllowed } from '../sending/company-rules';
 import { compileRules } from '../audience/rules';
 import { consentWhere } from '../audience/audience.service';
 import { campaignVisibility, listVisibility, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
-import { LIST_TAG_PREFIX, manualListTag } from './contact-lists';
+import { LIST_TAG_PREFIX, lockListNames, manualListTag, ownerListNameTaken, sharedListNameTaken } from './contact-lists';
 import { CompanyService } from './company.service';
 import { companyCopy, dispatchText } from './copy';
 import { bad, body, uuid, version } from './validate';
@@ -133,7 +133,11 @@ export class CompanyCampaignsService {
       this.db.campaignSendJob.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, dispatchScope: 'CAMPAIGN' }, orderBy: { createdAt: 'desc' }, select: { state: true, reason: true, total: true, dueAt: true } }),
     ]);
     const people = await this.names(approvals.flatMap((a: any) => [a.requestedBy, a.reviewedBy]));
+    // Phase B (O1): explain an approval cancelled because contacts were moved to the list owner.
+    const cancelledEvent = full.status === 'DRAFT' ? await this.db.auditEvent.findFirst({ where: { workspaceId: c.workspaceId, action: 'company.campaign.approval_cancelled', metadata: { path: ['campaignId'], equals: row.id } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }) : null;
+    const notice = cancelledEvent && !approvals.some((a: any) => a.createdAt > cancelledEvent.createdAt) ? companyCopy.approvalCancelledReassigned : null;
     return {
+      notice,
       id: row.id, name: full.name, subject: full.subject, preheader: full.preheader, senderName: full.senderName, replyTo: full.replyTo,
       senderAddressId: full.senderAddressId, segmentId: full.segmentId, status: full.status, statusText: CAMPAIGN_STATUS_TEXT[full.status] || full.status,
       version: full.version, scheduledAt: full.scheduledAt, visibility: row.visibility, owner: name(row.ownerUserId), mine: row.ownerUserId === c.userId,
@@ -156,7 +160,7 @@ export class CompanyCampaignsService {
     return {
       addresses: senders.filter((s: any) => addressStatus(s) === 'READY').map((s: any) => ({ id: s.id, email: s.email, displayName: s.displayName, mine: myGrants.has(s.id) })),
       // Only lists a campaign can use: your own, and lists an active admin shares with the company.
-      lists: lists.filter((l: any) => l.ownerUserId === c.userId || (l.visibility === 'COMPANY' && members.some((m: any) => m.userId === l.ownerUserId && (m.role === 'OWNER' || m.role === 'ADMIN')))).map((l: any) => ({ id: l.id, name: l.name, mine: l.ownerUserId === c.userId, visibility: l.visibility })),
+      lists: lists.filter((l: any) => l.ownerUserId === c.userId || (l.visibility === 'COMPANY' && members.some((m: any) => m.userId === l.ownerUserId && (m.role === 'OWNER' || m.role === 'ADMIN')))).map((l: any) => { const m = members.find((x: any) => x.userId === l.ownerUserId); return { id: l.id, name: l.name, mine: l.ownerUserId === c.userId, visibility: l.visibility, ownerName: m ? (m.user.displayName || m.user.email) : null }; }),
       people: members.filter((m: any) => m.userId !== c.userId).map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email })),
     };
   }
@@ -300,9 +304,17 @@ export class CompanyCampaignsService {
     if (visibility === 'COMPANY' && !c.isAdmin) bad(companyCopy.listShareAdminOnly, 403, 'COMPANY_ADMIN_REQUIRED');
     const conditions: any[] = [{ field: 'owner', operator: 'equals', value: c.userId }, { field: 'status', operator: 'equals', value: 'SUBSCRIBED' }];
     if (kind === 'MANUAL') conditions.push({ field: 'tag', operator: 'equals', value: LIST_TAG_PREFIX + randomUUID() });
-    if (typeof b.name === 'string' && b.name.trim() && await this.db.segment.findFirst({ where: { workspaceId: c.workspaceId, name: b.name.trim() } })) bad(companyCopy.listNameTaken, 409, 'LIST_NAME_TAKEN');
-    const segment: any = await this.audience.save(c.workspaceId, c.userId, { name: b.name, description: b.description ?? '', filter: { logic: 'AND', conditions } });
-    await this.db.segment.update({ where: { id: segment.id }, data: { ownerUserId: c.userId, visibility } });
+    if (typeof b.name !== 'string' || !b.name.trim() || b.name.trim().length > 100 || typeof (b.description ?? '') !== 'string' || (b.description ?? '').length > 500) bad(companyCopy.listNameInvalid);
+    const name = (b.name as string).trim();
+    // Phase B (O4): created in one step with its owner, so names are unique per owner, not per company.
+    const segment: any = await this.db.$transaction(async (tx: any) => {
+      await lockListNames(tx, c.workspaceId);
+      if (await ownerListNameTaken(tx, c.workspaceId, c.userId, name)) bad(companyCopy.listNameTaken, 409, 'LIST_NAME_TAKEN');
+      if (visibility === 'COMPANY' && await sharedListNameTaken(tx, c.workspaceId, name)) bad(companyCopy.sharedListNameTaken, 409, 'SHARED_LIST_NAME_TAKEN');
+      const row = await tx.segment.create({ data: { workspaceId: c.workspaceId, name, description: b.description ?? '', filterJson: { logic: 'AND', conditions }, ownerUserId: c.userId, ownerKey: c.userId, visibility } });
+      await tx.auditEvent.create({ data: { workspaceId: c.workspaceId, actorUserId: c.userId, action: 'audience.segment.saved', metadata: { segmentId: row.id, filter: { logic: 'AND', conditions } } } });
+      return row;
+    });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'list.created', { listId: segment.id, name: segment.name, visibility });
     return (await this.lists(c)).lists.find((l: any) => l.id === segment.id);
   }
@@ -316,7 +328,12 @@ export class CompanyCampaignsService {
     if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
     // Sharing lets other people send to the owner's contacts, so admins may share only their own lists.
     if (b.visibility === 'COMPANY' && row.ownerUserId !== c.userId) bad(companyCopy.listShareOwnOnly, 403, 'LIST_SHARE_OWN_ONLY');
-    await this.db.segment.update({ where: { id: row.id }, data: { visibility: b.visibility } });
+    await this.db.$transaction(async (tx: any) => {
+      await lockListNames(tx, c.workspaceId);
+      // Phase B (O4): two shared lists never have the same name, so people choosing a list can tell them apart.
+      if (b.visibility === 'COMPANY' && await sharedListNameTaken(tx, c.workspaceId, row.name, row.id)) bad(companyCopy.sharedListNameTaken, 409, 'SHARED_LIST_NAME_TAKEN');
+      await tx.segment.update({ where: { id: row.id }, data: { visibility: b.visibility } });
+    });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'list.visibility_changed', { listId: row.id, visibility: b.visibility });
     return (await this.lists(c)).lists.find((l: any) => l.id === row.id);
   }

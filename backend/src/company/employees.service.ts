@@ -11,7 +11,7 @@ import { companyRole, requireAdmin, requireCompanyFeature, type CompanyContext }
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { PREVIEW_LIMITS } from './entitlement';
-import { PERSON_CONTACT_CAP, transferContacts } from './contact-lists';
+import { PERSON_CONTACT_CAP, reassignMember } from './contact-lists';
 import { bad, body, flag, uuid, version, whole } from './validate';
 
 const FLAG_KEYS = ['canSend', 'requiresApproval', 'canSchedule', 'canImportRecipients'] as const;
@@ -231,14 +231,12 @@ export class CompanyEmployeesService {
     if (!heir || heir.status !== 'ACTIVE' || reassignTo === target.userId) bad(companyCopy.reassignInvalid);
     // Membership first: if the engine refuses (for example the last owner), nothing has moved yet.
     const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }));
-    const moved = await this.db.$transaction(async (tx: any) => {
-      const contacts = await transferContacts(tx, c.workspaceId, target.userId, reassignTo);
-      const campaigns = (await tx.campaign.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo } })).count;
-      const lists = (await tx.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo, visibility: 'PRIVATE' } })).count; // Phase B: never share the new owner's contacts without their choice
-      return { campaigns, lists, contacts };
-    });
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, ...moved });
-    return { ok: true, reassignedTo: reassignTo, ...moved, removed: !!result };
+    const fromName = target.user?.displayName || target.user?.email?.split('@')[0] || 'former member';
+    const moved = await this.db.$transaction((tx: any) => reassignMember(tx, c.workspaceId, target.userId, reassignTo, fromName), { maxWait: 15000, timeout: 60000 });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed.length, approvalsCancelled: moved.cancelled.length });
+    // Phase B (O1): one audit record per campaign whose approval was cancelled, so the history explains it.
+    for (const x of moved.cancelled) await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.approval_cancelled', { campaignId: x.campaignId, campaignName: x.name, reason: 'contacts_reassigned', fromUserId: target.userId, toUserId: reassignTo, previousStatus: x.status });
+    return { ok: true, reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed, approvalsCancelled: moved.cancelled.length, removed: !!result };
   }
 
   async getPolicy(c: CompanyContext) {

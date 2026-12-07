@@ -9,8 +9,8 @@ type Person = { userId: string; name: string };
 type Rights = { canEdit: boolean; canManage: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
 type Row = { id: string; name: string; subject: string; status: string; statusText: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; updatedAt: string; canEdit: boolean };
 type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person | null; comments: string; createdAt: string };
-type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
-type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string }[]; people: Person[] };
+type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
+type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string; mine?: boolean; visibility?: string; ownerName?: string | null }[]; people: Person[] };
 type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
 type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canAddContacts: boolean };
 
@@ -109,6 +109,7 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
     <section className="panel company-panel" aria-labelledby="company-editor-title">
       <h3 id="company-editor-title">{d.name}</h3>
       <p className="muted">{e.status}: <span className={`badge ${badge(d.status)}`}>{d.statusText}</span>{d.owner ? <> · {c.ownedBy(d.owner.name)}</> : null}</p>
+      {d.notice ? <p className="form-error" role="status">{d.notice}</p> : null}
       {!r.canEdit && <p className="company-hint" role="note">{e.readOnly}</p>}
       {r.canEdit && !r.canSend && <p className="company-hint" role="note">{e.noSendPermission}</p>}
       {r.canEdit && r.canSend && r.needsAdminApproval && <p className="muted"><small>{e.needsApproval}</small></p>}
@@ -121,7 +122,7 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
           <div className="company-field"><label htmlFor="ce-message">{e.message}</label><textarea id="ce-message" rows={8} maxLength={20000} value={form.message} onChange={set('message')} aria-describedby="ce-message-help" /><small id="ce-message-help">{e.messageHelp}</small></div>
           <div className="company-two">
             <div className="company-field"><label htmlFor="ce-sender">{e.sender}</label>{opts.addresses.length ? <select id="ce-sender" value={form.senderAddressId} onChange={set('senderAddressId')} aria-describedby="ce-sender-help"><option value="">{e.chooseSender}</option>{opts.addresses.map(a => <option key={a.id} value={a.id}>{a.displayName} &lt;{a.email}&gt;</option>)}</select> : <p className="muted" id="ce-sender">{e.noSenders}</p>}<small id="ce-sender-help">{e.senderHelp}</small></div>
-            <div className="company-field"><label htmlFor="ce-list">{e.list}</label>{opts.lists.length || form.segmentId ? <select id="ce-list" value={form.segmentId} onChange={set('segmentId')}><option value="">{e.chooseList}</option>{form.segmentId && !opts.lists.some(l => l.id === form.segmentId) ? <option value={form.segmentId}>{e.currentList}</option> : null}{opts.lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select> : <p className="muted" id="ce-list">{e.noLists}</p>}</div>
+            <div className="company-field"><label htmlFor="ce-list">{e.list}</label>{opts.lists.length || form.segmentId ? <select id="ce-list" value={form.segmentId} onChange={set('segmentId')}><option value="">{e.chooseList}</option>{form.segmentId && !opts.lists.some(l => l.id === form.segmentId) ? <option value={form.segmentId}>{e.currentList}</option> : null}{opts.lists.map(l => <option key={l.id} value={l.id}>{l.mine === false && l.ownerName ? e.sharedBy(l.name, l.ownerName) : l.name}</option>)}</select> : <p className="muted" id="ce-list">{e.noLists}</p>}</div>
           </div>
         </fieldset>
         {editable && <div className="company-actions"><button className="button button-primary" disabled={!!busy}>{busy === 'save' ? copy.saving : e.save}</button></div>}

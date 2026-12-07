@@ -387,12 +387,17 @@ model Segment {
   // Company Campaign Sending: recipient list ownership (null = workspace-wide, as before).
   ownerUserId  String?
   visibility   String @default("COMPANY")
+  // Phase B (O4): '' outside company lists; the owner's user id for company lists. Names are unique per owner.
+  ownerKey     String @default("")
+  // Phase B (O1): when contacts were last moved to this list's owner (member removal). Approvals older than
+  // this are refused by the engine until the campaign is checked and approved again.
+  audienceChangedAt DateTime?
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @default(now()) @updatedAt
   workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   members      SegmentMember[]
   campaigns    Campaign[]
-  @@unique([workspaceId, name])
+  @@unique([workspaceId, ownerKey, name])
   @@unique([id, workspaceId])
   @@index([workspaceId, ownerUserId])
 }

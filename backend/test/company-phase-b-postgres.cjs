@@ -261,5 +261,103 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    }finally{await db.workspaceAuthPolicy.deleteMany({where:{workspaceId:company.id}});if(prev===undefined)delete process.env.AUTH_SECURITY_EXTENSIONS_ENABLED;else process.env.AUTH_SECURITY_EXTENSIONS_ENABLED=prev;}
    assert.equal((await request('emp1',cp+'/contacts')).status,200);
   });
+
+  await t.test('B8 (O4) list names: unique per owner; shared lists unique among shared lists; no exposure of private names',async()=>{
+   await resetLimits();
+   const mk=(a,name,extra={})=>request(a,cp+'/lists','POST',{name,kind:'ALL',...extra});
+   const n1=await mk('emp1','Newsletter');status(n1,201);const n2=await mk('emp2','Newsletter');status(n2,201,undefined,'another employee may use the same name for a private list');
+   const n3=await mk('admin','Newsletter');status(n3,201,undefined,'admin private lists follow the same rule');
+   const again=await mk('emp1','newsletter');status(again,409,'LIST_NAME_TAKEN','your own names are unique, ignoring letter case');assert.match(again.data.message,/^You already have/);
+   status(await mk('emp2','Eve list'),201,undefined,'a colleague’s private list name is never reported as taken');
+   const rows=await db.segment.findMany({where:{workspaceId:company.id,name:'Newsletter'}});assert.equal(rows.length,3);assert.deepEqual(rows.map(r=>r.ownerKey).sort(),[ids.emp1,ids.emp2,ids.admin].sort());assert.ok(rows.every(r=>r.ownerKey===r.ownerUserId));
+   await assert.rejects(db.segment.create({data:{workspaceId:company.id,name:'Newsletter',ownerKey:ids.emp1,ownerUserId:ids.emp1}}),e=>e.code==='P2002','the database enforces per-owner uniqueness');
+   // Shared names are unique among shared lists.
+   const tn=await mk('admin','Team news',{visibility:'COMPANY'});status(tn,201);
+   status(await mk('owner','team news',{visibility:'COMPANY'}),409,'SHARED_LIST_NAME_TAKEN');
+   const ownerPrivate=await mk('owner','Team news');status(ownerPrivate,201,undefined,'a private list may share a name with a shared list');
+   status(await request('owner',cp+'/lists/'+ownerPrivate.data.id+'/visibility','POST',{visibility:'COMPANY'}),409,'SHARED_LIST_NAME_TAKEN');
+   await good('admin',cp+'/lists/'+tn.data.id+'/visibility','POST',{visibility:'PRIVATE'});
+   await good('owner',cp+'/lists/'+ownerPrivate.data.id+'/visibility','POST',{visibility:'COMPANY'});
+   // The picker labels shared lists with their owner so equal names can be told apart.
+   const picked=(await good('emp1',cp+'/campaign-options')).lists;const shared=picked.find(l=>l.id===ownerPrivate.data.id);assert.equal(shared.ownerName,'Olive Owner');assert.equal(shared.mine,false);
+   assert.ok(!picked.some(l=>l.id===n2.data.id||l.id===n3.data.id),'other people’s private lists are never offered');
+   // Concurrent creation of one name by one owner: exactly one list.
+   const burst=await Promise.all(Array.from({length:5},()=>mk('emp1','Burst')));assert.equal(burst.filter(r=>r.status===201).length,1,JSON.stringify(burst.map(r=>r.status)));assert.ok(burst.filter(r=>r.status!==201).every(r=>r.status===409));
+   // Individual workspaces keep one name per workspace.
+   status(await request('owner','/workspaces/'+individual.id+'/segments','POST',{name:'Legacy list',description:'',filter:{logic:'AND',conditions:[{field:'status',operator:'equals',value:'SUBSCRIBED'}]}}),201);
+   assert.equal((await request('owner','/workspaces/'+individual.id+'/segments','POST',{name:'Legacy list',description:'',filter:{logic:'AND',conditions:[{field:'status',operator:'equals',value:'SUBSCRIBED'}]}})).status,409);
+   assert.equal((await db.segment.findFirstOrThrow({where:{workspaceId:individual.id,name:'Legacy list'}})).ownerKey,'');
+   // Removal: a moved list whose name the new owner already uses is renamed, never merged or exposed.
+   await resetLimits();const inv=await good('owner',cp+'/invitations','POST',{email:'pb-temp2@example.test'});await register(app,good,'temp2',{email:'pb-temp2@example.test',password:pw,name:'Tom Temp'});const t2=await userId('pb-temp2@example.test');await good('temp2','/invitations/accept','POST',{token:inv.developmentInviteToken});
+   const tl=await good('temp2',cp+'/lists','POST',{name:'Newsletter',kind:'ALL'});
+   await resetLimits();const removed=await good('owner',cp+'/employees/'+t2+'/remove','POST',{confirm:true,reassignTo:ids.emp2});
+   assert.deepEqual(removed.renamedLists.map(x=>[x.from,x.to]),[['Newsletter','Newsletter (from Tom Temp)']]);
+   const moved=await db.segment.findUniqueOrThrow({where:{id:tl.id}});assert.deepEqual([moved.name,moved.ownerKey,moved.ownerUserId,moved.visibility],['Newsletter (from Tom Temp)',ids.emp2,ids.emp2,'PRIVATE']);
+  });
+
+  await t.test('B9 (O1) removal with reassignment cancels affected approvals; the engine refuses older approvals; history is kept',async()=>{
+   await resetLimits();
+   const rules=require('../dist/sending/company-rules');
+   const inv=await good('owner',cp+'/invitations','POST',{email:'pb-leaver@example.test'});await register(app,good,'leaver',{email:'pb-leaver@example.test',password:pw,name:'Lee Leaver'});const leaverId=await userId('pb-leaver@example.test');await good('leaver','/invitations/accept','POST',{token:inv.developmentInviteToken});
+   await good('leaver',cp+'/contacts','POST',{email:'transfer-me@example.test',...ok});
+   const heirList=await good('emp1',cp+'/lists','POST',{name:'Eve everyone',kind:'ALL'});const otherList=await good('emp2',cp+'/lists','POST',{name:'Ed untouched',kind:'ALL'});
+   const leaverList=await good('leaver',cp+'/lists','POST',{name:'Lee list',kind:'ALL'});
+   // Approved campaigns, set up directly: the platform hold blocks real dispatch, so approvals are recorded as the engine would.
+   const approve=async(actor,ownerId,list,status='APPROVED',extra={})=>{const c=await good(actor,cp+'/campaigns','POST',{name:'O1 '+actor+' '+status+' '+list.name});const rev=await db.campaignRevision.findFirstOrThrow({where:{campaignId:c.id},orderBy:{version:'desc'}});
+    await db.campaign.update({where:{id:c.id},data:{segmentId:list.id,status,approvedAt:new Date(Date.now()-60000),approvedBy:ids.owner,...extra}});
+    const ap=await db.campaignApproval.create({data:{workspaceId:company.id,campaignId:c.id,revisionId:rev.id,requestedBy:ownerId,reviewedBy:ids.owner,status:'APPROVED',reviewedAt:new Date(Date.now()-60000)}});return {id:c.id,rev,ap};};
+   const heirApproved=await approve('emp1',ids.emp1,heirList);
+   const heirScheduled=await approve('emp1',ids.emp1,heirList,'SCHEDULED',{scheduledAt:new Date(Date.now()+86400000)});
+   await db.campaignSchedule.create({data:{workspaceId:company.id,campaignId:heirScheduled.id,revisionId:heirScheduled.rev.id,scheduledAt:new Date(Date.now()+86400000),timezone:'UTC',localDateTime:'2026-12-09T09:00',scheduledBy:ids.emp1,snapshot:{}}});
+   const leaverApproved=await approve('leaver',leaverId,leaverList);
+   const untouched=await approve('emp2',ids.emp2,otherList);
+   // Marked as sending but with no prepared job: recipients are not fixed yet, so it is affected too.
+   const prepared=await approve('emp1',ids.emp1,heirList,'SENDING');
+   const before=Date.now();
+   const removed=await good('owner',cp+'/employees/'+leaverId+'/remove','POST',{confirm:true,reassignTo:ids.emp1});
+   assert.equal(removed.contacts,1);assert.ok(removed.approvalsCancelled>=3,JSON.stringify(removed));
+   for(const x of [heirApproved,heirScheduled,leaverApproved,prepared]){
+    const c=await db.campaign.findUniqueOrThrow({where:{id:x.id}});
+    assert.equal(c.status,'DRAFT');assert.equal(c.approvedAt,null);
+    assert.equal((await db.campaignApproval.findUniqueOrThrow({where:{id:x.ap.id}})).status,'INVALIDATED','the approval record is kept, marked invalid');
+   }
+   assert.equal((await db.campaignSchedule.findFirstOrThrow({where:{campaignId:heirScheduled.id}})).status,'CANCELLED');
+   assert.equal((await db.campaign.findUniqueOrThrow({where:{id:untouched.id}})).status,'APPROVED','campaigns on other people’s lists keep their approval');
+   assert.equal((await db.campaignApproval.findUniqueOrThrow({where:{id:untouched.ap.id}})).status,'APPROVED');
+   // Audit, activity and the campaign screen explain what happened.
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.campaign.approval_cancelled',createdAt:{gte:new Date(before)}}}),removed.approvalsCancelled);
+   const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);assert.ok(feed.some(x=>/^Olive Owner moved contacts to Eve One, so the approval of the campaign “O1 emp1 APPROVED Eve everyone” was cancelled\./.test(x)),feed.slice(0,8).join('\n'));
+   const detail=await good('emp1',cp+'/campaigns/'+heirApproved.id);assert.match(detail.notice,/approval of this campaign was cancelled because contacts were moved/);
+   assert.ok(detail.approvals.some(a=>a.status==='INVALIDATED'),'history is visible');
+   // Engine: an approval older than the move is refused until recipients are fixed; a fresh approval passes.
+   const seg=await db.segment.findUniqueOrThrow({where:{id:heirList.id}});assert.ok(seg.audienceChangedAt);
+   const job=(reviewedAt,extra={})=>({workspaceId:company.id,actorUserId:ids.emp1,campaign:{ownerUserId:ids.emp1,status:'APPROVED'},approval:{reviewedAt,createdAt:reviewedAt},snapshot:{audienceFilter:seg.filterJson,segmentId:seg.id},...extra});
+   const errs=async j=>(await rules.companyDispatchRule(db,j,false)).errors;
+   assert.ok((await errs(job(new Date(before-60000)))).includes('COMPANY_AUDIENCE_CHANGED'),'an approval from before the move is refused');
+   assert.ok(!(await errs(job(new Date(Date.now()+1000)))).includes('COMPANY_AUDIENCE_CHANGED'),'a fresh approval passes');
+   assert.ok(!(await errs(job(new Date(before-60000),{preparedAt:new Date()}))).includes('COMPANY_AUDIENCE_CHANGED'),'recipients fixed before the move are not affected');
+   const otherSeg=await db.segment.findUniqueOrThrow({where:{id:otherList.id}});assert.equal(otherSeg.audienceChangedAt,null);
+   // The owner reviews and asks again; an admin approves the same version afresh.
+   let d=await good('emp1',cp+'/campaigns/'+heirApproved.id);
+   d=await good('emp1',cp+'/campaigns/'+heirApproved.id,'PATCH',{subject:'Reviewed',message:'Checked the new recipients.',segmentId:heirList.id,version:d.version});
+   const req=await request('emp1',cp+'/campaigns/'+heirApproved.id+'/request-approval','POST',{version:d.version});
+   status(req,201,undefined,'the owner can ask for approval again on the same version');
+   d=await good('owner',cp+'/campaigns/'+heirApproved.id+'/approve','POST',{version:req.data.version});assert.equal(d.status,'APPROVED','an admin gives a fresh approval');
+   assert.equal((await good('emp1',cp+'/campaigns/'+heirApproved.id)).notice,null,'the notice clears after a new request');
+   const fresh=await db.campaignApproval.findFirstOrThrow({where:{campaignId:heirApproved.id,status:'APPROVED'},orderBy:{createdAt:'desc'}});
+   assert.ok(!(await errs(job(fresh.reviewedAt))).includes('COMPANY_AUDIENCE_CHANGED'),'the fresh approval passes the engine');
+  });
+
+  await t.test('B10 usability test files import exactly as the session scripts expect',async()=>{
+   await resetLimits();
+   const fs=require('node:fs'),dir=path.join(__dirname,'../../docs/company-team/usability-testing/test-data');
+   const file=f=>({filename:f,file:fs.readFileSync(path.join(dir,f)).toString('base64')});
+   const inv=await good('owner',cp+'/invitations','POST',{email:'pb-usability@example.test'});await register(app,good,'usab',{email:'pb-usability@example.test',password:pw,name:'Usability Tester'});await good('usab','/invitations/accept','POST',{token:inv.developmentInviteToken});
+   const go=async f=>{const prev=await good('usab',cp+'/contacts/import/preview','POST',file(f));return {prev,res:await good('usab',cp+'/contacts/import','POST',{...file(f),mapping:prev.mapping,...ok})};};
+   const clean=await go('customers-clean.csv');assert.deepEqual(clean.prev.mapping,{email:'Email',firstName:'First name',lastName:'Last name'});assert.equal(clean.res.added,10);
+   const messy=await go('customers-messy.csv');assert.deepEqual(messy.prev.mapping,{email:'Customer email',firstName:'Given name',lastName:'Surname'});
+   assert.deepEqual([messy.res.added,messy.res.alreadyThere,messy.res.repeated,messy.res.invalid],[3,1,1,2],JSON.stringify(messy.res));
+   const xl=await go('market-signups.xlsx');assert.equal(xl.res.added,5);
+  });
  }finally{await app.close();}
 });

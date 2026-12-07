@@ -36,6 +36,7 @@ const guidance:Record<string,string>={
   DAILY_SUBMISSION_LIMIT_REACHED:'Wait for the configured daily allowance to reset before resuming.',
   COMPANY_LIST_NOT_ALLOWED:'This company campaign’s recipient list is no longer available to it: the list was moved, made private, or belongs to someone else. Choose one of your recipient lists and save the campaign again.',
   COMPANY_SCHEDULE_NOT_ALLOWED:'The person who scheduled this company campaign is no longer allowed to schedule campaigns. Ask a company admin.',
+  COMPANY_AUDIENCE_CHANGED:'Contacts were reassigned to the recipient list owner after this company campaign was approved. Review the recipients and approve the campaign again.',
   COMPANY_LIST_UNSCOPED:'This company campaign uses a recipient list that is not limited to one person’s contacts. Choose one of the company recipient lists and save the campaign again.',
   COMPANY_PLAN_REQUIRED:'This company needs a Company Plan or early access with sending included before it can send campaigns.',
   COMPANY_DAILY_LIMIT_REACHED:'The company has reached its daily sending limit. Resume after the limit resets.',
