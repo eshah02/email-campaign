@@ -1,6 +1,6 @@
 # Company Campaign Sending: Phase B Report (Comprehensive Testing)
 
-**Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
+**Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14; verification and CI in §15) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
 No staging or production change was made, no migration was applied outside disposable test databases, no real email was sent, and sending holds are unchanged.
 
 ## 1. Verdict
@@ -257,3 +257,65 @@ Owner decisions recorded: the O1 and O4 implementations are accepted; O2 (one tr
 | Usability sessions | **Prepared, not held.** |
 
 Code: `addresses.service.ts` (`staffConfirm`), `company.controller.ts` (staff route), `campaigns.service.ts` (`sendingPaused`, `schedule`), `copy.ts`, `activity.ts`, `campaigns.tsx`, frontend `copy.ts`, `company.css`, and `scripts/ops/staging-env-check.cjs` (`--staging-service`). Tests: `company-phase-b-postgres.cjs` B11 and B12, `company-module.spec.ts` (paused scheduling).
+
+## 15. Revision 3 verification (PR #11)
+
+**Commit:** `98b780192513b4f772aa494e0d19f3cd324cc430` pushed to `company/phase-a` (draft PR #11; open, not merged; no new PR). This section was added in a follow-up docs commit.
+
+### 15.1 Local test results (2026-12-07, Windows, on the committed code)
+
+| Suite | Result | Failed | Skipped | Exit |
+|---|---|---|---|---|
+| Backend unit (`npm test`, after build) | 437 / 437 | 0 | 0 | 0 |
+| Backend typecheck (`tsc --noEmit`) | pass | 0 | n/a | 0 |
+| PostgreSQL isolated runner (disposable PostgreSQL cluster; the original cluster was not accessed) | **17 suites, 245 / 245** | 0 | 0 | 0 |
+| Migration check (`migration-check.cjs`) | pass: 24 migrations, 93 tables, no drift, 0 blocking findings (5 existing "rewrites rows" findings reported) | 0 | n/a | 0 |
+| Frontend typecheck (`tsc --noEmit`) | pass after fix F-1 | 0 | n/a | 0 (first run: 2) |
+| Frontend production build (`next build`) | pass | 0 | n/a | 0 |
+| Playwright UI (`playwright.ui.config.ts`) | 89 / 89 | 0 | 0 | 0 |
+| Playwright dispatch (`playwright.dispatch.config.ts`) | 58 / 58 | 0 | 0 | 0 |
+| Playwright company module (`playwright.company.config.ts`, rerun after F-1) | 25 / 25 | 0 | 0 | 0 |
+
+PostgreSQL suites, as tests passed / total: managed-webhook-recovery 27/27, domain-onboarding 26/26, domain-setup 12/12, resend-campaign 15/15, dispatch-activation 11/11, scheduled-dispatch 11/11, sender-authorization 22/22, member-admin 9/9, auth-integration 11/11, sending-controls 18/18, domain-authentication 8/8, failed-domain-reconciliation 14/14, phase7c-review 7/7, campaign-integration 10/10, sending-integration 17/17, company-module 14/14, **company-phase-b 13/13** (B11 staff confirmation and B12 paused scheduling included).
+
+No lint or formatting tool is configured in this repository, so none was run. `git diff --check` reported only the 2 trailing-space lines already present in the generated `phase-a-ui-copy.txt`.
+
+### 15.2 Failures and fixes
+
+| # | Failure | Cause | Fix | Result |
+|---|---|---|---|---|
+| F-1 | Frontend typecheck: `company-module.spec.ts(429,103) TS2554` | The new paused-scheduling test passed its failure message to `toEqual()`. In Playwright the message belongs to `expect()`. At runtime the extra argument was ignored, so the test still passed. | Moved the message into `expect(value, message)`. | tsc exit 0; company Playwright 25/25 |
+| F-2 | B12 (during development) "not ready to schedule" | The owner's test list had no contacts | The test adds an owner contact | 13/13 |
+
+No failure was skipped or left open.
+
+### 15.3 GitHub CI on the pushed commit
+
+Workflow **CI**, run `47877083795` (event `pull_request`), head SHA `98b7801`: **completed / success**.
+
+| Job | Result on `98b7801` | Counts from the job log |
+|---|---|---|
+| Backend | success | Prisma validate, typecheck, unit tests 437 / 437, 0 failed, 0 skipped |
+| Frontend | success | typecheck, `next build`, Playwright UI 89 / 89, dispatch 58 / 58 |
+| Database | success | migration check pass (24 migrations, 93 tables); read-only role, app role and encrypted backup drills pass (these drills run on a disposable CI cluster, not staging) |
+| PostgreSQL integration | success | 17 suites, 245 / 245, 0 failed, 0 skipped (company-phase-b 13/13) |
+
+CI does not run the company-module Playwright suite. It passed locally (25/25, §15.1).
+The follow-up docs commit that adds this section gets its own CI run, recorded in the PR.
+
+### 15.4 Still required before Phase B can be approved
+
+- Hold the admin and employee usability sessions (kit in `usability-testing/`) and review the findings. **No session has been held.** Phase B stays **CONDITIONAL** until this is done.
+
+### 15.5 Still required before production (production remains NOT READY)
+
+- The staging blockers B1–B7 and the nine owner approvals in [staging-readiness-report.md](staging-readiness-report.md) §2 and §8. These include the staging build root directory, the staging branch and origin, decision D1 (provider), and the database contents.
+- The encrypted backup and restore test on staging (R1–R5): **not done**.
+- Applying migrations `20261208120000`, `20261209120000` and `20261210120000` outside disposable databases, under the plan, with approval.
+- Phase C issue O2 (membership removal and ownership transfer in one transaction).
+- Passing automated tests are not evidence of production readiness.
+
+### 15.6 Workstation maintenance during verification (not part of the product)
+
+- **Disk:** C: ran out of space during the work. With the owner's direction ("use Disk D"), the VS Code extension download cache (`AppData\Roaming\Code\CachedExtensionVSIXs`, 49 files, 2,991,009,728 bytes) was copied to `D:\relocated-from-C\`. Each file was verified by SHA-256 (manifest saved next to the copy) before its C: original was removed. Nothing else was deleted. The npm and pip caches were not cleaned, and the Recycle Bin was not emptied. C: free space was 4.81 GB when checked.
+- **Assistant memory files:** two of the assistant's own notes files (not project files) were truncated to 0 bytes by the full disk. Both were restored to their exact earlier contents, then their size, front matter, final lines and index links were checked. The recovery copies are kept unchanged in `D:\campaign-os\.tmp\memory-restore\` until the owner confirms they can be removed.
