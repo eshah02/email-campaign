@@ -1,0 +1,98 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { companyApi, errorText } from './company-api';
+import { copy } from './copy';
+
+type Overview = {
+  checklist: { key: string; done: boolean }[];
+  counts: { people: number; active: number; suspended: number; invitations: number; domains: number; connectedDomains: number; addresses: number; readyAddresses: number; waitingApprovals: number };
+  campaigns: { status: string; statusText: string; count: number }[];
+  sending: { paused: boolean; today: { used: number; limit: number | null }; period: { used: number; limit: number | null }; people: { userId: string; name: string; status: string; canSend: boolean; today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }[] };
+};
+type Totals = { campaigns: number; recipients: number; accepted: number; delivered: number; bounced: number; unsubscribed: number };
+type Report = { days: number; totals: Totals; campaigns: { campaignId: string; name: string; sentBy: string; startedAt: string; recipients: number; delivered: number; bounced: number; unsubscribed: number }[]; people: { name: string; campaigns: number; recipients: number; delivered: number; bounced: number; unsubscribed: number }[] };
+type Audit = { page: number; pageSize: number; total: number; items: { id: string; at: string; actor: string; text: string; technical: boolean }[] };
+
+const t = copy.insights;
+function useLoad<T>(path: string) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<{ text: string; code?: string } | null>(null);
+  const load = useCallback(async () => { setError(null); try { setData(await companyApi<T>(path)); } catch (e: any) { setError({ text: errorText(e), code: e?.code }); } }, [path]);
+  useEffect(() => { load(); }, [load]);
+  return { data, error, load };
+}
+const Failed = ({ text, retry }: { text: string; retry: () => void }) => <section className="panel company-panel" role="alert"><p>{text}</p><button className="button button-secondary" onClick={retry}>{copy.retry}</button></section>;
+const Loading = () => <div className="company-loading" role="status">{copy.loading}</div>;
+
+export function AdminOverview({ companyId }: { companyId: string }) {
+  const { data, error, load } = useLoad<Overview>(`/company/${companyId}/overview`);
+  if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
+  const n = data.counts, s = data.sending;
+  return <div className="company-grid">
+    <section className="panel company-panel" aria-labelledby="ov-setup"><h3 id="ov-setup">{t.setupTitle}</h3>
+      <ol className="company-checklist">{data.checklist.map(item => <li key={item.key} className={item.done ? 'done' : ''}><strong>{t.steps[item.key]?.title}</strong><span>{item.done ? t.done : t.steps[item.key]?.detail}</span><span className="sr-only">{item.done ? t.done : t.todo}</span></li>)}</ol>
+    </section>
+    <section className="panel company-panel company-facts" aria-labelledby="ov-numbers"><h3 id="ov-numbers">{t.numbersTitle}</h3><dl>
+      <dt>{t.people}</dt><dd>{n.people}{n.suspended ? ` (${t.suspended(n.suspended)})` : ''}</dd>
+      <dt>{t.invitations}</dt><dd>{n.invitations}</dd>
+      <dt>{t.domains}</dt><dd>{n.connectedDomains}</dd>
+      <dt>{t.addresses}</dt><dd>{n.readyAddresses}</dd>
+      <dt>{t.waiting}</dt><dd>{n.waitingApprovals}</dd>
+    </dl></section>
+    <section className="panel company-panel" aria-labelledby="ov-sending"><h3 id="ov-sending">{t.sendingTitle}</h3>
+      {s.paused && <p className="company-hint" role="note">{t.paused}</p>}
+      <dl className="company-facts-inline"><dt>{t.today}</dt><dd>{t.of(s.today.used, s.today.limit)}</dd><dt>{t.period}</dt><dd>{t.of(s.period.used, s.period.limit)}</dd></dl>
+      {s.people.length > 0 && <><h4>{t.perPerson}</h4><ul className="company-address-list">{s.people.map(p => <li key={p.userId}><div><strong>{p.name}</strong><br /><small>{p.canSend ? t.personLine(p.today, p.dailyLimit, p.period, p.monthlyLimit) : t.cannotSend}</small></div></li>)}</ul></>}
+    </section>
+    <section className="panel company-panel" aria-labelledby="ov-campaigns"><h3 id="ov-campaigns">{t.campaignsTitle}</h3>
+      {!data.campaigns.length ? <p className="muted">{t.noCampaigns}</p> : <dl className="company-facts-inline">{data.campaigns.map(c => <div key={c.status} className="company-fact"><dt>{c.statusText}</dt><dd>{c.count}</dd></div>)}</dl>}
+    </section>
+  </div>;
+}
+
+export function ReportsView({ companyId }: { companyId: string }) {
+  const r = copy.reports;
+  const [days, setDays] = useState(30);
+  const { data, error, load } = useLoad<Report>(`/company/${companyId}/reports?days=${days}`);
+  if (error?.code === 'COMPANY_PLAN_REQUIRED') return <section className="panel company-panel"><h3>{r.title}</h3><p className="muted">{r.locked}</p></section>;
+  if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
+  const tot = data.totals;
+  return <div className="company-module">
+    <section className="panel company-panel" aria-labelledby="rp-title">
+      <h3 id="rp-title">{r.title}</h3><p className="muted">{r.intro}</p>
+      <div className="company-filters" role="group" aria-label={r.range}>{[7, 30, 90].map(d => <button key={d} className={`button ${days === d ? 'button-secondary' : 'button-ghost'}`} aria-pressed={days === d} onClick={() => setDays(d)}>{r.days(d)}</button>)}</div>
+      <dl className="company-facts-inline">
+        <div className="company-fact"><dt>{r.campaigns}</dt><dd>{tot.campaigns}</dd></div>
+        <div className="company-fact"><dt>{r.recipients}</dt><dd>{tot.recipients.toLocaleString()}</dd></div>
+        <div className="company-fact"><dt>{r.delivered}</dt><dd>{tot.delivered.toLocaleString()}</dd></div>
+        <div className="company-fact"><dt>{r.bounced}</dt><dd>{tot.bounced.toLocaleString()}</dd></div>
+        <div className="company-fact"><dt>{r.unsubscribed}</dt><dd>{tot.unsubscribed.toLocaleString()}</dd></div>
+      </dl>
+      {!data.campaigns.length && <p>{r.empty}</p>}
+    </section>
+    {data.campaigns.length > 0 && <section className="panel company-panel" aria-labelledby="rp-campaigns"><h3 id="rp-campaigns">{r.byCampaign}</h3>
+      <div className="company-table-wrap"><table className="company-table"><thead><tr><th scope="col">{r.campaign}</th><th scope="col">{r.sentBy}</th><th scope="col">{r.recipients}</th><th scope="col">{r.delivered}</th><th scope="col">{r.bounced}</th><th scope="col">{r.unsubscribed}</th></tr></thead>
+        <tbody>{data.campaigns.map(c => <tr key={c.campaignId + c.startedAt}><th scope="row">{c.name}</th><td>{c.sentBy}</td><td>{c.recipients}</td><td>{c.delivered}</td><td>{c.bounced}</td><td>{c.unsubscribed}</td></tr>)}</tbody></table></div>
+    </section>}
+    {data.people.length > 0 && <section className="panel company-panel" aria-labelledby="rp-people"><h3 id="rp-people">{r.byPerson}</h3>
+      <div className="company-table-wrap"><table className="company-table"><thead><tr><th scope="col">{r.person}</th><th scope="col">{r.campaigns}</th><th scope="col">{r.recipients}</th><th scope="col">{r.delivered}</th><th scope="col">{r.bounced}</th><th scope="col">{r.unsubscribed}</th></tr></thead>
+        <tbody>{data.people.map(p => <tr key={p.name}><th scope="row">{p.name}</th><td>{p.campaigns}</td><td>{p.recipients}</td><td>{p.delivered}</td><td>{p.bounced}</td><td>{p.unsubscribed}</td></tr>)}</tbody></table></div>
+    </section>}
+  </div>;
+}
+
+export function AuditView({ companyId }: { companyId: string }) {
+  const a = copy.audit;
+  const [page, setPage] = useState(1);
+  const [kind, setKind] = useState<'all' | 'company'>('all');
+  const { data, error, load } = useLoad<Audit>(`/company/${companyId}/audit?page=${page}${kind === 'company' ? '&kind=company' : ''}`);
+  if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
+  const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
+  return <section className="panel company-panel" aria-labelledby="au-title">
+    <h3 id="au-title">{a.title}</h3><p className="muted">{a.intro}</p>
+    <div className="company-filters" role="group" aria-label={a.title}>{(['all', 'company'] as const).map(k => <button key={k} className={`button ${kind === k ? 'button-secondary' : 'button-ghost'}`} aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === 'all' ? a.all : a.companyOnly}</button>)}</div>
+    {!data.items.length ? <p>{a.empty}</p> : <ol className="company-activity">{data.items.map(i => <li key={i.id}><span>{i.technical ? <><strong>{i.actor}:</strong> {i.text} <small className="muted">({a.technical})</small></> : i.text}</span><time dateTime={i.at}>{new Date(i.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time></li>)}</ol>}
+    <div className="company-actions company-pager"><button className="button button-ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>{a.newer}</button><span className="muted" aria-live="polite">{a.page(page, pages)}</span><button className="button button-ghost" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>{a.older}</button></div>
+  </section>;
+}

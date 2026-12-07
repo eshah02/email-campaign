@@ -7,6 +7,7 @@ type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:str
 const NO_ACCESS={active:false,source:'NONE',features:[],maxEmployees:null,maxDomains:null,dailySendLimit:null,monthlySendLimit:null,expiresAt:null};
 const PREVIEW={active:true,source:'INTERNAL_PREVIEW',features:['company.access'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:null,expiresAt:'2027-01-06T00:00:00Z'};
 const CID='11111111-1111-4111-8111-111111111111';
+const OVERVIEW={checklist:[{key:'company',done:true},{key:'domain',done:false},{key:'allowed',done:false},{key:'approved',done:false},{key:'address',done:false},{key:'people',done:false}],counts:{people:1,active:1,suspended:0,invitations:0,domains:0,connectedDomains:0,addresses:0,readyAddresses:0,waitingApprovals:0},campaigns:[],sending:{paused:false,today:{used:0,limit:null},period:{used:0,limit:null},people:[]}};
 
 async function fixture(page:Page,init:Partial<State>={}){
  const s:State={enabled:true,staff:false,companies:[],workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'}],writes:[],errors:[],...init};
@@ -27,6 +28,7 @@ async function fixture(page:Page,init:Partial<State>={}){
   if(s.domainApi){const handled=await s.domainApi(m,p,body);if(handled)return route.fulfill(handled);}
   if(p==='/api/platform/company-grants'&&m==='GET')return route.fulfill({json:{grants:[]}});
   if(p==='/api/platform/company-grants'&&m==='POST'){s.companies[0].access=PREVIEW;return route.fulfill({status:201,json:{grant:{id:'g1'}}});}
+  if(/^\/api\/company\/[^/]+\/overview$/.test(p))return route.fulfill({json:OVERVIEW});
   if(p.endsWith('/summary'))return route.fulfill({json:{members:1,contacts:0,subscribed:0,unsubscribed:0,segments:0,recentImports:0,recentContacts:[],recentImportJobs:[]}});
   if(p.endsWith('/members'))return route.fulfill({json:[]});
   return route.fulfill({status:404,json:{message:'Not available in the company fixture'}});
@@ -401,4 +403,41 @@ test('Recipient lists: create a tagged list and share it with the company',async
  await expect(page.getByText('Only you and the people working on it')).toBeVisible();
  await page.getByRole('button',{name:'Share with the company'}).click();await expect(page.getByText('Everyone in the company')).toBeVisible();
  expect(s.writes.map(w=>w.body)).toEqual([{name:'Winter list',tag:'winter'},{visibility:'COMPANY'}]);expect(s.errors).toEqual([]);
+});
+
+test('Admin overview, reports and audit log',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/overview')return {json:{...OVERVIEW,checklist:OVERVIEW.checklist.map(x=>({...x,done:['company','domain'].includes(x.key)})),counts:{...OVERVIEW.counts,people:3,suspended:1,waitingApprovals:2},campaigns:[{status:'DRAFT',statusText:'Draft',count:4}],sending:{paused:true,today:{used:120,limit:500},period:{used:900,limit:null},people:[{userId:'u2',name:'Jane Employee',status:'ACTIVE',canSend:true,today:20,dailyLimit:100,period:300,monthlyLimit:null}]}}};
+   if(p===b+'/reports')return {json:{days:30,totals:{campaigns:1,recipients:3,accepted:3,delivered:2,bounced:1,unsubscribed:1},campaigns:[{campaignId:'c1',name:'Winter news',sentBy:'Jane Employee',startedAt:'2026-12-07T00:00:00Z',recipients:3,delivered:2,bounced:1,unsubscribed:1}],people:[{name:'Jane Employee',campaigns:1,recipients:3,delivered:2,bounced:1,unsubscribed:1}]}};
+   if(p===b+'/audit')return {json:{page:1,pageSize:50,total:2,items:[{id:'e1',at:'2026-12-07T10:00:00Z',actor:'Owner',text:'Owner approved the campaign “Winter news”.',technical:false},{id:'e2',at:'2026-12-07T09:00:00Z',actor:'Owner',text:'Sending job created.',technical:true}]}};
+   return null;
+  }});
+ await page.goto('/#company');
+ await expect(page.getByText('Connect your company domain')).toBeVisible();
+ await expect(page.getByText('In Sender addresses, for example news@yourcompany.com.')).toBeVisible();
+ await expect(page.getByText('3 (1 suspended)')).toBeVisible();
+ await expect(page.getByText('120 of 500')).toBeVisible();await expect(page.getByText('900 (no limit)')).toBeVisible();
+ await expect(page.getByText('Sending is paused for your company. Check Domains for the reason.')).toBeVisible();
+ await expect(page.getByText('Today 20 of 100 · 30 days 300')).toBeVisible();
+ await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Reports'}).click();
+ await expect(page.getByRole('row',{name:/Winter news Jane Employee 3 2 1 1/})).toBeVisible();
+ await page.getByRole('button',{name:'Audit log'}).click();
+ await expect(page.getByText('Owner approved the campaign “Winter news”.')).toBeVisible();
+ await expect(page.getByText('(Technical event)')).toBeVisible();await expect(page.getByText('Page 1 of 1')).toBeVisible();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('Reports explain when the plan does not include them; employees have no admin tabs',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'ADMIN',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>p===`/api/company/${CID}/reports`?{status:403,json:{code:'COMPANY_PLAN_REQUIRED',message:'This needs an active Company Plan.'}}:null});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Reports'}).click();
+ await expect(page.getByText('Reports need a Company Plan or early access that includes reports.')).toBeVisible();
+ expect(s.errors).toEqual([]);
+ const page2=await page.context().newPage();
+ const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ await page2.goto('/#company');await expect(page2.getByRole('button',{name:'My addresses'})).toBeVisible();
+ for(const name of ['Reports','Audit log'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
+ expect(s2.errors).toEqual([]);
 });

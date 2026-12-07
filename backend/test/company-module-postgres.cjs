@@ -421,6 +421,44 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    for(const action of ['company.campaign.created','company.campaign.request_approval','company.campaign.approve','company.campaign.reject','company.campaign.collaborator_added','company.campaign.visibility_changed','company.list.created'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action}}),action);
   });
 
+  await t.test('A6: admin overview, reports and the audit log',async()=>{
+   const cp='/company/'+company.id;
+   await resetLimits();
+   for(const r of ['/overview','/reports','/audit'])assert.equal((await request('employee',cp+r)).status,403,r);
+   assert.equal((await request('outsider',cp+'/overview')).status,404);
+   let o=await good('owner',cp+'/overview');
+   assert.deepEqual(o.checklist.map(x=>[x.key,x.done]),[['company',true],['domain',true],['allowed',true],['approved',true],['address',true],['people',true]]);
+   assert.ok(o.counts.people>=3&&o.counts.readyAddresses>=1&&o.counts.connectedDomains===1);
+   assert.equal(o.sending.today.limit,500);assert.equal(o.sending.period.limit,10000);assert.equal(o.sending.today.used,0);
+   assert.ok(o.sending.people.some(p=>p.userId===employeeId&&p.canSend===true));
+   assert.ok(o.campaigns.some(x=>x.status==='APPROVED'&&x.statusText==='Approved, ready to send'));
+   // A recorded delivery (seeded directly; nothing is sent in this suite).
+   const camp=await db.campaign.findFirstOrThrow({where:{workspaceId:company.id,name:'Winter news'}});
+   const revision=await db.campaignRevision.findUniqueOrThrow({where:{campaignId_version:{campaignId:camp.id,version:camp.version}}}),approval=await db.campaignApproval.findFirstOrThrow({where:{campaignId:camp.id,status:'APPROVED'}});
+   const sender=await db.senderAddress.findFirstOrThrow({where:{workspaceId:company.id,email:'jane@mail.acme.example.test'}});
+   const job=await db.campaignSendJob.create({data:{workspaceId:company.id,campaignId:camp.id,revisionId:revision.id,approvalId:approval.id,senderId:sender.id,relayId:sender.relayId,relayVersion:1,actorUserId:employeeId,mode:'CAPTURE',snapshot:{},idempotencyKey:'a6-report',state:'COMPLETED',total:3}});
+   const now=new Date();
+   for(const [i,extra] of [[1,{acceptedAt:now,deliveredAt:now}],[2,{acceptedAt:now,bouncedAt:now}],[3,{acceptedAt:now,deliveredAt:now,unsubscribedAt:now}]])await db.campaignRecipient.create({data:{workspaceId:company.id,jobId:job.id,email:`r${i}@example.test`,normalizedEmail:`r${i}@example.test`,destinationDomain:'example.test',messageId:randomUUID()+'@x',state:'SENT',...extra}});
+   await db.sendRateBucket.create({data:{key:'delivery:company-day:'+company.id,count:3,resetAt:new Date(Date.now()+3600000),nextAt:now}});
+   o=await good('owner',cp+'/overview');assert.equal(o.sending.today.used,3);
+   const rep=await good('owner',cp+'/reports');
+   assert.equal(rep.days,30);assert.deepEqual(rep.totals,{campaigns:1,recipients:3,accepted:3,delivered:2,bounced:1,unsubscribed:1});
+   assert.deepEqual(rep.campaigns.map(r=>[r.name,r.sentBy,r.delivered]),[['Winter news','Company employee',2]]);
+   assert.deepEqual(rep.people.map(p=>[p.name,p.campaigns,p.recipients]),[['Company employee',1,3]]);
+   const grant=await db.companyEntitlementGrant.findFirstOrThrow({where:{workspaceId:company.id,revokedAt:null}});
+   await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features.filter(f=>f!=='company.reports')}});
+   const locked=await request('owner',cp+'/reports');assert.equal(locked.status,403);assert.equal(locked.data.code,'COMPANY_PLAN_REQUIRED');
+   await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features}});
+   // Audit log: every event, plain where possible, filterable, paginated.
+   const all=await good('owner',cp+'/audit');assert.equal(all.pageSize,50);assert.ok(all.total>50,'the suite produced a long history');assert.equal(all.items.length,50);
+   const p2=await good('owner',cp+'/audit?page=2');assert.notEqual(p2.items[0].id,all.items[0].id);
+   const companyOnly=await good('owner',cp+'/audit?kind=company');assert.ok(companyOnly.items.every(i=>!i.technical));
+   assert.ok(all.items.concat(p2.items).some(i=>i.technical&&/^[A-Z]/.test(i.text)&&!/_/.test(i.text)),'engine events get a readable name');
+   const mine=await good('owner',cp+'/audit?person='+employeeId);assert.ok(mine.items.length&&mine.items.every(i=>i.actor==='Company employee'));
+   assert.equal((await request('owner',cp+'/audit?person=nope')).status,400);
+   await db.campaignRecipient.deleteMany({where:{jobId:job.id}});await db.campaignSendJob.delete({where:{id:job.id}});await resetLimits();
+  });
+
   await t.test('A1: an owner can create at most five companies',async()=>{
    await resetLimits();
    for(let i=0;i<4;i++)await good('owner','/company','POST',{name:'Extra '+i});

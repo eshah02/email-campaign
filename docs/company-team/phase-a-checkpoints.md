@@ -179,3 +179,30 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - Company limit buckets are checked and reserved per message like the existing workspace and connection limits; a full limit pauses the job with a plain reason, and resuming needs the limit to reset.
 - Scheduling in the UI is two calls (save the schedule, then arm it); if arming is refused, the campaign stays scheduled-but-not-armed exactly as in the individual product, and the screen shows the reason.
 - Accessibility fix during review: every "Open" button has a name that includes the campaign name.
+
+---
+
+## A6 — Admin Overview, Reports and Audit Log
+
+### Delivered
+| Area | What was built |
+|---|---|
+| API (admins) | `GET /api/company/:c/overview`, `GET …/reports?days=7|30|90` (needs `company.reports`), `GET …/audit?page=&kind=company&person=`. |
+| Overview | Live setup checklist (company, connected domain, sending allowed, EmailGenZ approval, ready address, team invited); counts (people, suspended, open invitations, connected domains, ready addresses, campaigns waiting); campaigns by status; sending this period (company today and 30-day usage against the effective limit, pause notice) and per-employee usage against personal limits, read from the same limit buckets the engine enforces. |
+| Reports | Per campaign (sent by, recipients, delivered, could not be delivered, unsubscribed) and per person, plus totals, from recorded recipient timestamps. Read-only; no new tracking. |
+| Audit log | Every audit event of the company, 50 per page, newest first. Company events in plain sentences (shared with the activity feed); engine events get a readable name and are marked "Technical event". Filters: company changes only, by person. |
+| UI | Admin **Overview** replaced by the live overview (employees keep the simple welcome); new admin tabs **Reports** (period switch, totals, two tables with row headers) and **Audit log** (filter, pager with live page status). |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 426/426 (1 new in `company-insights.test.cjs`) |
+| `company-module-postgres` | 12/12. A6 covers: employee and outsider denied; checklist all done after A2–A4; counts and effective limits (500/day, 10,000 per 30 days); per-employee usage; a seeded delivery record appears in overview usage and in reports (totals, per campaign, per person); reports locked without `company.reports`; audit pagination, company-only filter, readable engine events, person filter and validation |
+| Playwright company smoke | 18/18 (2 new; fixture gained a default overview) |
+| Playwright UI regression | 89/89 |
+
+### Self-review notes
+- Report numbers come only from data the engine already records; in Phase A no real campaign is sent, so reports were verified with a seeded record that the test removes afterwards.
+- Engine audit names are mechanical ("Sending job created."); they are shown only in the admin audit log and marked as technical.
+- No export (CSV) in Phase A.

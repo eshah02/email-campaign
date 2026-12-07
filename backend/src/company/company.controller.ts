@@ -8,6 +8,7 @@ import { CompanyDomainsService } from './domains.service';
 import { CompanyAddressesService } from './addresses.service';
 import { CompanyEmployeesService } from './employees.service';
 import { CompanyCampaignsService } from './campaigns.service';
+import { CompanyInsightsService } from './insights.service';
 import { activityFeed } from './activity';
 import { requireAdmin } from './company-access';
 import { companyCopy } from './copy';
@@ -18,7 +19,7 @@ import { bad } from './validate';
 // workspaces by the AuthGuard.
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly insights: CompanyInsightsService, private readonly setup: SendingSetupService) {}
 
   private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
@@ -90,6 +91,11 @@ export class CompanyController {
   @Get('company/:c/lists') async lists(@Req() req: Request, @Param('c') c: string) { return this.campaigns.lists(await this.ctx(req, c, false)); }
   @Post('company/:c/lists') async listCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.campaigns.createList(await this.ctx(req, c, true), b); }
   @Post('company/:c/lists/:id/visibility') async listVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setListVisibility(await this.ctx(req, c, true), id, b); }
+
+  // A6 Admin overview, reports and audit log.
+  @Get('company/:c/overview') async overview(@Req() req: Request, @Param('c') c: string) { return this.insights.overview(await this.ctx(req, c, false)); }
+  @Get('company/:c/reports') async reports(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.reports(await this.ctx(req, c, false), q); }
+  @Get('company/:c/audit') async auditLog(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.audit(await this.ctx(req, c, false), q); }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }
