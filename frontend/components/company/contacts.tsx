@@ -65,6 +65,7 @@ export function ContactsView({ companyId, isAdmin, canUsePlan, initialList = '' 
     if (page > 1) q.set('page', String(page));
     try {
       const [p, l] = await Promise.all([companyApi<Page>(`${base}/contacts${q.toString() ? '?' + q : ''}`), companyApi<{ lists: List[] }>(`${base}/lists`)]);
+      if (!p.contacts.length && page > 1 && p.total > 0) { setPage(Math.max(1, Math.ceil(p.total / p.pageSize))); return; }
       setData(p); setLists(l.lists); setSelected([]);
     } catch (err) { setError(errorText(err)); }
   }, [base, owner, search, listFilter, page]);
@@ -204,7 +205,7 @@ function ImportFile({ base, lists, onDone }: { base: string; lists: List[]; onDo
   const column = (key: 'email' | 'firstName' | 'lastName', label: string, optional: boolean) => <div className="company-field">
     <label htmlFor={'cc-col-' + key}>{label}</label>
     <select id={'cc-col-' + key} value={mapping[key]} required={!optional} onChange={e => setMapping(m => ({ ...m, [key]: e.target.value }))}>
-      {optional ? <option value="">{t.notInFile}</option> : <option value="" disabled>{t.chooseList}</option>}
+      {optional ? <option value="">{t.notInFile}</option> : <option value="" disabled>{t.chooseColumn}</option>}
       {preview!.headers.map(h => <option key={h} value={h}>{h}</option>)}
     </select></div>;
   return <section className="panel company-panel" aria-labelledby="cc-import-title">

@@ -130,7 +130,7 @@ export class CompanyInsightsService {
     const names = { person: (id: unknown) => { const u = users.find((x: any) => x.id === id); return u ? (u.displayName || u.email) : 'A former member'; }, address: (id: unknown) => senders.find((x: any) => x.id === id)?.email || 'a removed address' };
     return {
       page, pageSize: 50, total,
-      items: events.map((e: any) => ({ id: e.id, at: e.createdAt, actor: e.actorUserId ? names.person(e.actorUserId) : 'EmailGenZ', text: describe(e, names) ?? technicalText(e.action), technical: !ACTIVITY_TEXT[e.action], action: e.action })),
+      items: events.map((e: any) => ({ id: e.id, at: e.createdAt, actor: e.actorUserId && !e.metadata?.platformAdministrator ? names.person(e.actorUserId) : 'EmailGenZ', text: describe(e, names) ?? technicalText(e.action), technical: !ACTIVITY_TEXT[e.action], action: e.action })),
     };
   }
 }

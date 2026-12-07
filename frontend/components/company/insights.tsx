@@ -19,7 +19,7 @@ function useLoad<T>(path: string) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<{ text: string; code?: string } | null>(null);
   const load = useCallback(async () => { setError(null); try { setData(await companyApi<T>(path)); } catch (e: any) { setError({ text: errorText(e), code: e?.code }); } }, [path]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setData(null); load(); }, [load]);
   return { data, error, load };
 }
 const Failed = ({ text, retry }: { text: string; retry: () => void }) => <section className="panel company-panel" role="alert"><p>{text}</p><button className="button button-secondary" onClick={retry}>{copy.retry}</button></section>;

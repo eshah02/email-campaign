@@ -128,14 +128,15 @@ export class CompanyCampaignsService {
     const full: any = await this.campaigns.get(c.workspaceId, row.id);
     const settings = await this.settings(c);
     const name = await this.names([row.ownerUserId, ...row.assignments.map((a: any) => a.userId)]);
-    const [approvals, job, control] = await Promise.all([
+    const [approvals, job, control, workspaceSending] = await Promise.all([
       this.db.campaignApproval.findMany({ where: { workspaceId: c.workspaceId, campaignId: row.id }, orderBy: { createdAt: 'desc' }, take: 10 }),
       this.db.campaignSendJob.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, dispatchScope: 'CAMPAIGN' }, orderBy: { createdAt: 'desc' }, select: { state: true, reason: true, total: true, dueAt: true } }),
       this.db.platformSendingControl.findUnique({ where: { id: 'global' }, select: { suspended: true } }),
+      this.db.workspaceSendingSetting.findUnique({ where: { workspaceId: c.workspaceId }, select: { suspended: true } }),
     ]);
     // Staging readiness: while sending is suspended a schedule can be saved but not armed. The editor
     // says so instead of failing, and offers to confirm (arm) the saved schedule once sending resumes.
-    const sendingPaused = process.env.CAMPAIGN_SENDING_SUSPENDED === 'true' || !!control?.suspended;
+    const sendingPaused = process.env.CAMPAIGN_SENDING_SUSPENDED === 'true' || !!control?.suspended || !!workspaceSending?.suspended;
     const scheduleArmed = full.status === 'SCHEDULED' && !!job && ACTIVE_JOBS.includes(job.state);
     const scheduleOverdue = full.status === 'SCHEDULED' && !scheduleArmed && !!full.scheduledAt && new Date(full.scheduledAt) <= new Date();
     const people = await this.names(approvals.flatMap((a: any) => [a.requestedBy, a.reviewedBy]));
@@ -251,11 +252,13 @@ export class CompanyCampaignsService {
     }
     if (a === 'reject' && !c.isAdmin) bad(companyCopy.rejectAdminOnly, 403, 'COMPANY_ADMIN_REQUIRED');
     if (a === 'send' || a === 'resume') { requireCompanyFeature(c, 'company.sending'); if (!r.canSend) bad(companyCopy.noSendPermission, 403, 'NO_SEND_PERMISSION'); }
+    // A schedule that can never be armed would leave the campaign stuck, so scheduling needs sending too.
+    if (a === 'schedule') requireCompanyFeature(c, 'company.sending');
+    if (a === 'send' && !Number.isSafeInteger(b.version)) bad(companyCopy.invalidRequest, 400, 'VERSION_REQUIRED');
     if (a === 'schedule' || (a === 'send' && b.scheduled === true)) { if (!r.canSchedule) bad(companyCopy.noSchedulePermission, 403, 'NO_SCHEDULE_PERMISSION'); }
     let result: any;
     if (a === 'send') {
-      const full: any = await this.campaigns.get(c.workspaceId, row.id);
-      result = await engine(() => this.sending.start(c.workspaceId, row.id, c.userId, { version: b.version ?? full.version, idempotencyKey: typeof b.idempotencyKey === 'string' ? b.idempotencyKey : randomUUID(), ...(b.scheduled === true ? { scheduled: true } : {}) }));
+      result = await engine(() => this.sending.start(c.workspaceId, row.id, c.userId, { version: b.version as number, idempotencyKey: typeof b.idempotencyKey === 'string' ? b.idempotencyKey : randomUUID(), ...(b.scheduled === true ? { scheduled: true } : {}) }));
     } else if (a === 'pause' || a === 'resume' || (a === 'cancel' && await this.db.campaignSendJob.count({ where: { workspaceId: c.workspaceId, campaignId: row.id, state: { in: ACTIVE_JOBS } } }))) {
       result = await engine(() => this.sending.control(c.workspaceId, row.id, c.userId, a));
     } else {

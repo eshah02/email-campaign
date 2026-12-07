@@ -392,7 +392,12 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features.filter(f=>f!=='company.sending')}});
    assert.ok((await codes(ownerId)).includes('COMPANY_PLAN_REQUIRED'),'the engine requires the company sending feature');
    const planless=await request('employee',cp+'/campaigns/'+d.id+'/send','POST',{version:d.version});assert.equal(planless.status,403);assert.equal(planless.data.code,'COMPANY_PLAN_REQUIRED');
+   const planlessSchedule=await request('employee',cp+'/campaigns/'+d.id+'/schedule','POST',{version:d.version,localDateTime:new Date(Date.now()+3*86400000).toISOString().slice(0,16),timezone:'UTC'});assert.equal(planlessSchedule.status,403,'review finding: a schedule that could never be armed is refused');assert.equal(planlessSchedule.data.code,'COMPANY_PLAN_REQUIRED');
    await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features}});
+   process.env.COMPANY_MODULE_ENABLED='false';
+   try{assert.ok((await codes(ownerId)).includes('COMPANY_MODULE_DISABLED'),'review finding: turning the module off stops the engine for company jobs');}finally{process.env.COMPANY_MODULE_ENABLED='true';}
+   assert.ok(!(await codes(ownerId)).includes('COMPANY_MODULE_DISABLED'));
+   const noVersion=await request('employee',cp+'/campaigns/'+d.id+'/send','POST',{});assert.equal(noVersion.status,400,'review finding: send needs the version the user saw');assert.equal(noVersion.data.code,'VERSION_REQUIRED');
    // Company limits: buckets are reserved per message and checked at every dispatch step.
    const rules=require('../dist/sending/company-rules');
    await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:2}});

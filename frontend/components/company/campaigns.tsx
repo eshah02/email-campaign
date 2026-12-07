@@ -107,6 +107,8 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
   }
   const editable = r.canEdit && ['DRAFT', 'CHANGES_REQUESTED', 'IN_REVIEW', 'APPROVED'].includes(d.status);
   const waiting = d.status === 'IN_REVIEW' || d.status === 'PENDING_APPROVAL';
+  const dirty = editable && (Object.keys(form) as (keyof typeof form)[]).some(k => (form[k] || '') !== ((d as Record<string, unknown>)[k] || ''));
+  const locked = !!busy || dirty;
   const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
   return <div className="company-module">
     <button className="button button-ghost company-back" onClick={onBack}>← {c.back}</button>
@@ -135,12 +137,13 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
     </section>
 
     <section className="panel company-panel company-campaign-actions" aria-label={e.status}>
+      {dirty && <p className="company-hint" role="note">{e.unsavedFirst}</p>}
       <div className="company-actions">
-        {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={!!busy} onClick={() => act('request-approval')}>{e.askApproval}</button>}
-        {waiting && r.canApprove && <button className="button button-primary" disabled={!!busy} onClick={() => act('approve')}>{e.approve}</button>}
-        {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={!!busy} onClick={sendBack}>{e.sendBack}</button>}
-        {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={!!busy} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
-        {d.status === 'SCHEDULED' && r.canSchedule && d.schedule && !d.schedule.armed && !d.schedule.overdue && !d.sendingPaused && <button className="button button-primary" disabled={!!busy} onClick={() => act('send', { scheduled: true })}>{e.confirmSchedule}</button>}
+        {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={locked} onClick={() => act('request-approval')}>{e.askApproval}</button>}
+        {waiting && r.canApprove && <button className="button button-primary" disabled={locked} onClick={() => act('approve')}>{e.approve}</button>}
+        {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={locked} onClick={sendBack}>{e.sendBack}</button>}
+        {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={locked} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
+        {d.status === 'SCHEDULED' && r.canSchedule && d.schedule && !d.schedule.armed && !d.schedule.overdue && !d.sendingPaused && <button className="button button-primary" disabled={locked} onClick={() => act('send', { scheduled: true })}>{e.confirmSchedule}</button>}
         {d.status === 'SCHEDULED' && r.canSchedule && <button className="button button-secondary" disabled={!!busy} onClick={() => act('unschedule')}>{e.unschedule}</button>}
         {['SENDING', 'READY_TO_SEND'].includes(d.status) && r.canEdit && <button className="button button-secondary" disabled={!!busy} onClick={() => act('pause')}>{e.pause}</button>}
         {d.status === 'PAUSED' && r.canSend && <button className="button button-secondary" disabled={!!busy} onClick={() => act('resume')}>{e.resume}</button>}
@@ -151,7 +154,7 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
       {d.status === 'APPROVED' && r.canSchedule && <div className="company-inline">
         <label htmlFor="ce-when">{e.scheduleAt}</label>
         <input id="ce-when" type="datetime-local" value={when} onChange={ev => setWhen(ev.target.value)} aria-describedby="ce-when-help" />
-        <button className="button button-secondary" disabled={!!busy || !when} onClick={schedule}>{e.schedule}</button>
+        <button className="button button-secondary" disabled={locked || !when} onClick={schedule}>{e.schedule}</button>
         <small id="ce-when-help" className="muted">{e.scheduleHelp(zone)}</small>
       </div>}
     </section>

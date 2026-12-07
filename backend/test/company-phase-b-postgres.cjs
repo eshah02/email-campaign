@@ -256,6 +256,9 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     await db.workspaceAuthPolicy.upsert({where:{workspaceId:company.id},create:{workspaceId:company.id,requireMfa:true,enforceAfter:when},update:{requireMfa:true,enforceAfter:when}});
     for(const [m,route] of [['GET',cp],['GET',cp+'/contacts'],['POST',cp+'/do-not-email']])assert.equal((await request('emp1',route,m,m==='POST'?{email:'mfa@example.test'}:undefined)).status,403,'audit finding 1: '+route);
     assert.equal((await request('emp1','/company/'+company.id.toUpperCase()+'/contacts')).status,403,'upper-case ids are covered');
+    const enc=ch=>'%'+ch.charCodeAt(0).toString(16).padStart(2,'0');
+    for(const id of [enc(company.id[0])+company.id.slice(1),company.id.replace(/-/g,enc('-')),[...company.id].map(enc).join('')])
+     for(const [m,route] of [['GET','/contacts'],['POST','/do-not-email']])assert.equal((await request('emp1','/company/'+id+route,m,m==='POST'?{email:'mfa2@example.test'}:undefined)).status,403,'review finding: percent-encoded company id '+id+route);
     assert.equal((await request('outsider',op+'/contacts')).status,200,'other companies are unaffected');
     assert.equal((await request('emp1','/company/context')).status,200,'the company list still loads');
    }finally{await db.workspaceAuthPolicy.deleteMany({where:{workspaceId:company.id}});if(prev===undefined)delete process.env.AUTH_SECURITY_EXTENSIONS_ENABLED;else process.env.AUTH_SECURITY_EXTENSIONS_ENABLED=prev;}
@@ -399,6 +402,9 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     // Audited for the company and for EmailGenZ, with the reason.
     assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.address.staff_confirmed',actorUserId:ids.staff}}),2);
     const pa=await db.platformAuditEvent.findMany({where:{action:'company.address.staff_confirmed'}});assert.equal(pa.length,2);assert.ok(pa.every(e=>e.metadata.reason===why.reason&&e.metadata.workspaceId===company.id));
+    const staffUser=await db.user.findUniqueOrThrow({where:{id:ids.staff}});const audit=await good('owner',cp+'/audit');
+    const staffRows=audit.items.filter(i=>i.action==='company.address.staff_confirmed');assert.equal(staffRows.length,2);assert.ok(staffRows.every(i=>i.actor==='EmailGenZ'),'review finding: staff shown as EmailGenZ');
+    assert.ok(!JSON.stringify(audit).includes(staffUser.email)&&!(staffUser.displayName&&JSON.stringify(audit).includes(staffUser.displayName)),'no staff identity in the audit log');
     const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);assert.ok(feed.some(x=>/^EmailGenZ staff confirmed .* for testing, without a confirmation email\.$/.test(x)),feed.slice(0,6).join('\n'));
    }finally{delete process.env.COMPANY_STAFF_SENDER_CONFIRMATION;}
   });
@@ -425,6 +431,10 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     await db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended:true,reason:'Phase B test'},update:{suspended:true}});
     assert.equal((await good('owner',cp+'/campaigns/'+c.id)).sendingPaused,true,'the platform switch also pauses');
     await db.platformSendingControl.update({where:{id:'global'},data:{suspended:false}});
+    const ws=await db.workspaceSendingSetting.findUnique({where:{workspaceId:company.id}});
+    if(ws)await db.workspaceSendingSetting.update({where:{workspaceId:company.id},data:{suspended:true}});else await db.workspaceSendingSetting.create({data:{workspaceId:company.id,suspended:true}});
+    try{assert.equal((await good('owner',cp+'/campaigns/'+c.id)).sendingPaused,true,'review finding: a suspended company also counts as paused');}
+    finally{if(ws)await db.workspaceSendingSetting.update({where:{workspaceId:company.id},data:{suspended:ws.suspended}});else await db.workspaceSendingSetting.delete({where:{workspaceId:company.id}});}
     const resumed=await good('owner',cp+'/campaigns/'+c.id);assert.equal(resumed.sendingPaused,false);assert.deepEqual(resumed.schedule,{armed:false,overdue:false},'after resuming, the saved schedule waits for confirmation');
     // Overdue: the time passed before anyone confirmed; nothing was sent and the editor says so.
     await db.campaign.update({where:{id:c.id},data:{scheduledAt:new Date(Date.now()-60000)}});

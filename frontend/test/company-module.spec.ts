@@ -429,12 +429,46 @@ test('Campaigns: scheduling while sending is paused saves the schedule without a
  expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,'')),'no attempt to start delivery while paused').toEqual(['/campaigns/c1/schedule']);
  // Sending resumes: the saved schedule is confirmed with one click.
  paused=false;await page.reload();await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();await page.getByRole('button',{name:'Winter news'}).first().click();
- await expect(page.getByText('Sending has resumed. Confirm the schedule')).toBeVisible();
+ await expect(page.getByText('This schedule is not confirmed yet, so the campaign will not go out.')).toBeVisible();
  await page.getByRole('button',{name:'Confirm schedule'}).click();
  await expect(page.getByText('Schedule confirmed. The campaign will go out at the scheduled time.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Confirm schedule'})).toHaveCount(0);
  expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,''))).toEqual(['/campaigns/c1/schedule','/campaigns/c1/send']);
  expect(s.writes[1].body).toEqual({version:3,scheduled:true});
+ expect(s.errors).toEqual([]);
+});
+
+test('Campaigns: unsaved edits block approval, scheduling and sending until saved; an overdue schedule says nothing was sent',async({page})=>{
+ let current=CAMPAIGN({status:'APPROVED',statusText:'Approved, ready to send',subject:'Winter is here',senderAddressId:'a1',segmentId:'l1',version:2,sendingPaused:false,schedule:null,rights:{...RIGHTS,canSchedule:true,canSend:true}});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/approvals')return {json:{items:[]}};
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   if(p===b+'/campaigns/c1'&&m==='PATCH'){current={...current,...(body as any),version:current.version+1};return {json:current};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByRole('button',{name:'Send now'})).toBeEnabled();
+ await page.getByLabel('Subject').fill('Winter is here, with a new offer');
+ await expect(page.getByRole('note').filter({hasText:'You have unsaved changes. Save them before'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Send now'})).toBeDisabled();
+ await page.getByLabel('Send on').fill('2026-12-20T09:00');
+ await expect(page.getByRole('button',{name:'Schedule',exact:true})).toBeDisabled();
+ expect(s.writes,'nothing is sent or scheduled with unsaved edits').toEqual([]);
+ await page.getByRole('button',{name:'Save campaign'}).click();
+ await expect(page.getByRole('button',{name:'Send now'})).toBeEnabled();
+ await expect(page.getByText('You have unsaved changes.')).toHaveCount(0);
+ expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,''))).toEqual(['/campaigns/c1']);
+ // Overdue: the time passed before the schedule was confirmed.
+ current={...current,status:'SCHEDULED',statusText:'Scheduled',scheduledAt:'2026-12-01T09:00:00Z',schedule:{armed:false,overdue:true}};
+ await page.reload();await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByRole('status').filter({hasText:'The scheduled time passed before the schedule was confirmed, so nothing was sent.'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Confirm schedule'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Remove schedule'})).toBeVisible();
  expect(s.errors).toEqual([]);
 });
 

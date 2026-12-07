@@ -1,6 +1,6 @@
 # Company Campaign Sending: Phase B Report (Comprehensive Testing)
 
-**Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14; verification and CI in §15) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
+**Revision 4:** 2026-12-08 (final PR #11 review: 1 High security fix, 9 other fixes, usability test plan; see §16) · **Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14; verification and CI in §15) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
 No staging or production change was made, no migration was applied outside disposable test databases, no real email was sent, and sending holds are unchanged.
 
 ## 1. Verdict
@@ -319,3 +319,134 @@ The follow-up docs commit that adds this section gets its own CI run, recorded i
 
 - **Disk:** C: ran out of space during the work. With the owner's direction ("use Disk D"), the VS Code extension download cache (`AppData\Roaming\Code\CachedExtensionVSIXs`, 49 files, 2,991,009,728 bytes) was copied to `D:\relocated-from-C\`. Each file was verified by SHA-256 (manifest saved next to the copy) before its C: original was removed. Nothing else was deleted. The npm and pip caches were not cleaned, and the Recycle Bin was not emptied. C: free space was 4.81 GB when checked.
 - **Assistant memory files:** two of the assistant's own notes files (not project files) were truncated to 0 bytes by the full disk. Both were restored to their exact earlier contents, then their size, front matter, final lines and index links were checked. The recovery copies are kept unchanged in `D:\campaign-os\.tmp\memory-restore\` until the owner confirms they can be removed.
+
+## 16. Final PR #11 review (revision 4, 2026-12-08)
+
+**Reviewed head before this revision:** `1f8b5503d223320d63619c5228b0d76018c1c613` (17 commits, 86 files, base `main` at `a374d44`). **Revision 4 commit:** recorded in the PR (this section is written in the same commit as the fixes).
+
+**How it was reviewed.** Three independent read-only reviews of the complete PR diff (`origin/main...HEAD`). Each reviewer got the code and a scope, not the expected answers:
+- backend API, authorization, tenant isolation and transactions (`backend/src/company/`, auth guard);
+- sending engine, schema and migrations, and test and ops scripts;
+- the frontend company module and its tests.
+
+Every finding below was checked against the code before it was accepted. The security fix (R-1) was also proven by running the new regression test against the old code: it **failed** there (HTTP 200), and passes with the fix (HTTP 403).
+
+**PR conversations.** The PR has no review comments, no reviews and no review requests. The only comment is the Vercel bot's preview notice. Branch protection is not available on this repository's plan, so GitHub enforces no required checks.
+
+### 16.1 Findings and what was done
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| R-1 | **High (security)** | The company "require an authenticator" policy could be skipped by percent-encoding one character of the company id (`/api/company/%61bc…/contacts`). The guard matched the still-encoded `req.path`, while the route received the decoded id. A password-only member could read and change company data. | **Fixed.** `auth.guard.ts` decodes the segment before matching, like the legacy workspace branch. Regression test in B7: three encodings × two routes → 403. Proven to fail on the old code. |
+| R-2 | Medium | `COMPANY_MODULE_ENABLED=false` closed the company screens but did not stop the sending engine. Jobs already armed or running would keep sending, and company users could no longer pause them. | **Fixed.** Engine rule `COMPANY_MODULE_DISABLED` at every dispatch step (`company-rules.ts`). Plain-language text added. Regression test in `company-module-postgres`. |
+| R-3 | Medium (deployment) | The migrations run as one transaction each. `20261209120000` holds ACCESS EXCLUSIVE on `Contact` while two indexes build. `20261208120000` also validates CHECK constraints on `Campaign` and `Segment` under ACCESS EXCLUSIVE. | **Not changed. Known and measured** (§10: about 2 s at 100,000 contacts, about 10 s at 1,000,000). New detail: the Campaign and Segment CHECK scans. Applies at deployment, which means **at merge**. Recommendation unchanged: a quiet window, the `Contact` row count checked first, optionally `lock_timeout`. Owner decision; listed in §16.5. |
+| R-4 | Medium | Removing a member commits, then reassigns their data in a second transaction. If the second fails, the data stays with the removed person and a retry returns 404. | **Not changed. This is O2,** an explicit **Phase C** issue by owner decision (§14). |
+| R-5 | Medium | In the campaign editor, *Ask for approval*, *Approve*, *Send now* or *Schedule* clicked with unsaved edits acted on the last saved version and threw the edits away without warning. | **Fixed.** These actions are disabled while there are unsaved edits, with the note "You have unsaved changes. Save them before…". New Playwright test. |
+| R-6 | Medium | A schedule could be saved when the plan lacks sending, but never confirmed. The editor then said "Sending has resumed", which could be untrue. | **Fixed.** Scheduling now requires the sending feature, like *Send now*. Neutral wording: "This schedule is not confirmed yet…". Regression tests (API and Playwright). |
+| R-7 | Low–Medium | The company audit log showed the name or email of the EmailGenZ staff member behind staff actions (early access, staff sender confirmation). | **Fixed.** Shown as "EmailGenZ". Regression test in B11 checks that no staff identity appears. |
+| R-8 | Low | `send` accepted a request without `version`, which skipped the "campaign changed since you looked" check. | **Fixed.** `version` is required (400 `VERSION_REQUIRED`). Regression test. |
+| R-9 | Low | The editor's *paused* indicator ignored the company's own sending suspension. | **Fixed.** Workspace suspension counts as paused. Regression test in B12. |
+| R-10 | Low | Reports and audit log: a failed reload (new period or page) left the old data on screen with no error. | **Fixed.** Data is cleared when the period or page changes, so an error is shown. |
+| R-11 | Low | Contacts: deleting the last contact on the last page showed "No contacts yet", with no pager. | **Fixed.** The list steps back to the last page that has rows. |
+| R-12 | Low | The import's required email-column dropdown said "Choose a list". | **Fixed.** Now "Choose a column". |
+| R-13 | Low | A staff sender confirmation is stored as a normal mailbox confirmation. If sending were later resumed in the same environment, the address could send for real without anyone having proved control of the mailbox. | **Not changed in code.** The route is off by default and refused unless sending is suspended. It is intended for staging only. **Production requirement (§16.5):** `COMPANY_STAFF_SENDER_CONFIRMATION` must never be set in production, and staff-confirmed staging addresses must not carry over. |
+| R-14 | Low (design question) | An admin can add employee B as a collaborator on employee A's private campaign. B (or the admin) can then send it to A's private contacts. | **Owner decision.** Is "admin oversight is read-only" meant to cover sending too? Listed in §16.5. |
+| R-15 | Low | Creating a campaign sets owner and visibility in a second write. If that write failed, the campaign would have no owner. | Documented; not PR-blocking. |
+| R-16 | Low | A signed-in non-member can tell whether a workspace id is a company (404 with a distinct code). Ids are random UUIDs. | Documented; minimal impact. |
+| R-17 | Low | Several audit records are written after the change commits. If the audit insert failed, the change would stand without its record. | Documented; not PR-blocking. |
+| R-18 | Low (performance) | Opening a draft company campaign looks up the audit log by a JSON field. That is not indexed. | Documented. Company workspaces only. |
+| R-19 | Low | Some ownership links (`Campaign.ownerUserId`, `Segment.ownerUserId`, `Contact.ownerKey`, invitation terms' workspace) are enforced by the application, not by foreign keys. | Documented; the application keeps them consistent. |
+| R-20 | Low (plausible) | A very fast double-click on *Next* in the company wizard could create the company without showing the review step. | Documented. |
+| R-21 | Low (plausible) | *Approve* is shown to an employee owner whose campaign a collaborator submitted. The server refuses it with a plain message. | Documented. |
+| R-22 | Low | The *Give access* dialog closes when the request fails. | **No change.** The error is shown in the page message, so it is not lost. |
+| R-23 | Low (tests) | No test covered the overdue-schedule note. The accessibility sweep skips the Contacts tab. The delete-contact dialog has no focus management. | Overdue note: **test added**. The other two are documented. |
+
+**Critical: none. High: 1, fixed. Medium: 5 (3 fixed; R-3 is a deployment decision; R-4 is Phase C by owner decision). Low: 17 (6 fixed, 1 test gap closed, 1 needed no change, 9 documented or left to owner decisions).**
+
+Checked and found correct by the reviewers: every company route checks the caller's active membership and role, and returns 404 to non-members. Every lookup by id is also filtered by company. Private contacts can be changed only by their owner; admin oversight is read-only. The engine re-checks plan, list scope, list ownership, approval, send permission and quotas at every dispatch step. The platform and workspace kill switches are unchanged. Behaviour for individual (non-company) workspaces is unchanged. No `this.db` is used inside a transaction. The disposable-database guard is not weakened. There are no secrets and no debug output.
+
+### 16.2 Code changed in revision 4
+
+Backend:
+- `auth/auth.guard.ts` (R-1)
+- `sending/company-rules.ts`, `sending/dispatch-readiness.ts`, `company/copy.ts` (R-2)
+- `company/campaigns.service.ts` (R-6, R-8, R-9)
+- `company/insights.service.ts` (R-7)
+
+Frontend:
+- `company/campaigns.tsx` (R-5, R-6)
+- `company/copy.ts`
+- `company/insights.tsx` (R-10)
+- `company/contacts.tsx` (R-11, R-12)
+
+Tests:
+- `company-module-postgres.cjs` (R-2, R-6, R-8)
+- `company-phase-b-postgres.cjs` (R-1, R-7, R-9)
+- `company-module.spec.ts`: a new test for R-5 and the overdue note; the R-6 wording updated
+
+Docs:
+- `phase-a-ui-copy.txt` (regenerated)
+- new [phase-b-usability-test-plan.md](phase-b-usability-test-plan.md)
+- this section
+
+### 16.3 Test results (revision 4, local)
+
+All runs on the revision 4 code (2026-12-08, Windows). PostgreSQL suites ran on throwaway PostgreSQL clusters only; the original database was never touched (`originalClusterAccessed:false`).
+
+| Check | Result | Failed | Skipped | Exit |
+|---|---|---|---|---|
+| Backend typecheck | pass | 0 | n/a | 0 |
+| Prisma schema validate | pass (with a placeholder `DATABASE_URL`; validate does not connect) | 0 | n/a | 0 |
+| Backend unit tests (after build) | 437 / 437 | 0 | 0 | 0 |
+| PostgreSQL isolated runner, full (rerun) | **17 suites, 245 / 245** | 0 | 0 | 0 |
+| Migration check | pass: 24 migrations, 93 tables, no drift, 0 blocking findings | 0 | n/a | 0 |
+| Frontend typecheck | pass | 0 | n/a | 0 |
+| Frontend production build | pass | 0 | n/a | 0 |
+| Playwright UI | 89 / 89 | 0 | 0 | 0 |
+| Playwright dispatch | 58 / 58 | 0 | 0 | 0 |
+| Playwright company module | **26 / 26** (one new test) | 0 | 0 | 0 |
+
+PostgreSQL suites (passed / total): managed-webhook-recovery 27/27, domain-onboarding 26/26, domain-setup 12/12, resend-campaign 15/15, dispatch-activation 11/11, scheduled-dispatch 11/11, sender-authorization 22/22, member-admin 9/9, auth-integration 11/11, sending-controls 18/18, domain-authentication 8/8, failed-domain-reconciliation 14/14, phase7c-review 7/7, campaign-integration 10/10, sending-integration 17/17, **company-module 14/14** (R-2, R-6, R-8 tests included), **company-phase-b 13/13** (B7 with the R-1 test, B11 staff confirmation with R-7, B12 paused scheduling with R-9).
+
+Coverage of the required areas:
+- **Tenant isolation:** the Phase B isolation matrix and company-module suites.
+- **Authorization:** the B7 authenticator policy, including the R-1 encodings, role gates and staff-only routes.
+- **Security regression:** R-1 was proven to fail on the old code.
+- **B11:** 13/13 suite.
+- **B12:** 13/13 suite.
+
+**Failures during verification and how they were resolved:**
+
+| # | Failure | Investigation | Resolution |
+|---|---|---|---|
+| V-1 | First full PostgreSQL run: `sending-integration` 13/17. Four tests got HTTP 500, caused by Prisma error **P1001** ("can't reach database server"). Because the runner stops at the first failing suite, the two company suites did not run in that pass. | The disposable server's log shows no crash or restart. Its only ERROR lines are deliberate negative tests from other suites. The failing path is ordinary (non-company) sending, which returns before any revision 4 change runs. | Rerun alone: **17/17**. Then the full runner again: **245/245**. Treated as a transient local connection failure. Nothing was changed. |
+| V-2 | `prisma validate` exit 1: "Environment variable not found: DATABASE_URL" | The local shell has no `DATABASE_URL`; CI sets one. | Rerun with a placeholder URL: valid. Nothing was changed. |
+| V-3 | New Playwright test: wrong button name ("Save changes" instead of "Save campaign") | Test mistake | Test corrected → 26/26 |
+
+### 16.4 GitHub CI
+
+CI runs after the push, so its results for this commit are recorded in §16.7, added by a follow-up docs-only commit. That commit is verified by CI too.
+
+### 16.5 Remaining blockers and owner decisions
+
+**Usability (keeps Phase B CONDITIONAL):** no session has been held. The plan is in [phase-b-usability-test-plan.md](phase-b-usability-test-plan.md); all seven scenarios are **PENDING**.
+
+**Before any merge (merging deploys production):**
+1. Production is **NOT READY**. Merging `main` deploys the Railway production service and runs the three migrations on the production database. Staging also follows `main`.
+2. R-3: choose the deployment window and check the `Contact` row count.
+3. Staging blockers B1–B7, decision D1 and the encrypted backup and restore test ([staging-readiness-report.md](staging-readiness-report.md)).
+4. R-13: confirm that `COMPANY_STAFF_SENDER_CONFIRMATION` is never set in production. `COMPANY_MODULE_ENABLED` stays unset (off) in production.
+5. R-14: decide whether admins and collaborators may send to an employee's private contacts.
+6. O2 (R-4) is Phase C.
+
+### 16.6 Status
+
+| Item | Status |
+|---|---|
+| Security review | Complete for this PR's code. 1 High found and fixed with a proven regression test. No open Critical or High. |
+| PR review | No human review yet. No GitHub review comments exist. |
+| Usability validation | **PENDING**: 0 sessions held. |
+| Staging verification | **Not done.** |
+| Merge readiness | Technically reviewed and verified (see §16.3–§16.4). **Not approved for merge.** Merging deploys production, which is NOT READY. The PR stays a draft until the owner decides. |
+| Phase B verdict | **CONDITIONAL** |
+| Production | **NOT READY** |

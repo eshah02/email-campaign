@@ -143,6 +143,7 @@ export const DISPATCH_TEXT: Record<string, string> = {
   COMPANY_AUDIENCE_CHANGED: 'Contacts were moved to the owner of this campaign’s recipient list after it was approved. Check the recipients and ask for approval again.',
   COMPANY_LIST_UNSCOPED: 'This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.',
   COMPANY_PLAN_REQUIRED: 'Sending needs a Company Plan or early access that includes sending.',
+  COMPANY_MODULE_DISABLED: 'Company sending is turned off on EmailGenZ right now. Nothing will be sent until it is turned back on.',
   DISPATCH_AUTHORIZATION_REVOKED: 'You do not have permission to send campaigns. Ask a company admin.',
   APPROVER_AUTHORIZATION_REVOKED: 'The person who approved this campaign can no longer approve it. Ask a company admin to approve it again.',
   APPROVAL_INVALIDATED: 'The campaign changed after it was approved. Ask for approval again.',
