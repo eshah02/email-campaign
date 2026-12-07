@@ -28,7 +28,17 @@ const REWRITES: [RegExp, string][] = [
   [/Approve the current revision before scheduling/i, companyCopy.needsApprovalFirst],
   [/legacy campaign/i, companyCopy.campaignChanged],
   [/Provide a name and bounded description/i, 'Enter a list name of up to 100 characters.'],
-  [/Segment exceeds|Invalid rule|Unsupported field|nonempty AND\/OR/i, companyCopy.listTagInvalid],
+  [/Segment exceeds|Invalid rule|Unsupported field|nonempty AND\/OR|Invalid owner|Invalid tags/i, companyCopy.listInvalid],
+  // Contact file import (the shared file reader's messages).
+  [/Choose a CSV or XLSX file|File is not an XLSX workbook/i, 'Choose a CSV file or an Excel (.xlsx) file.'],
+  [/file over 5 MB|between 1 byte and 5 MB/i, 'The file is empty or larger than 5 MB.'],
+  [/CSV must be UTF-8|CSV contains binary data/i, 'This file could not be read as text. In your spreadsheet program, choose “Save as” and pick “CSV UTF-8”.'],
+  [/Maximum 10,000 rows|1–10,000 rows|row or column limits/i, 'A file needs a heading row and between 1 and 10,000 people. Split larger files.'],
+  [/Maximum 100 columns|column headers/i, 'Every column needs its own heading (up to 100 columns).'],
+  [/more columns than the header/i, 'A row has more columns than the heading row. Check for extra commas.'],
+  [/Malformed CSV quoting|Unterminated quoted field|Cell exceeds/i, 'This file is not a valid CSV file. Check for stray quotation marks, or save it again from your spreadsheet program.'],
+  [/Formula cells/i, 'The file contains formulas. Copy the cells and paste them as values, then try again.'],
+  [/XLSX|workbook/i, 'This Excel file could not be read. It may be password-protected or damaged. Save it again, or save it as CSV.'],
   [/cannot contain line breaks/i, 'The subject and sender name must be on one line.'],
   [/(template|personalization|merge) (token|field)|Unsupported token|Unknown token/i, 'Only these personal details can be inserted: {{first_name}}, {{last_name}}, {{company}}, {{email}}.'],
 ];

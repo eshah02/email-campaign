@@ -11,7 +11,8 @@ import { companyRole, requireAdmin, requireCompanyFeature, type CompanyContext }
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { PREVIEW_LIMITS } from './entitlement';
-import { bad, body, flag, uuid, version } from './validate';
+import { PERSON_CONTACT_CAP, transferContacts } from './contact-lists';
+import { bad, body, flag, uuid, version, whole } from './validate';
 
 const FLAG_KEYS = ['canSend', 'requiresApproval', 'canSchedule', 'canImportRecipients'] as const;
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -229,9 +230,10 @@ export class CompanyEmployeesService {
     // Membership first: if the engine refuses (for example the last owner), nothing has moved yet.
     const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }));
     const moved = await this.db.$transaction(async (tx: any) => {
+      const contacts = await transferContacts(tx, c.workspaceId, target.userId, reassignTo);
       const campaigns = (await tx.campaign.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo } })).count;
       const lists = (await tx.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId }, data: { ownerUserId: reassignTo } })).count;
-      return { campaigns, lists };
+      return { campaigns, lists, contacts };
     });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, ...moved });
     return { ok: true, reassignedTo: reassignTo, ...moved, removed: !!result };
@@ -240,12 +242,12 @@ export class CompanyEmployeesService {
   async getPolicy(c: CompanyContext) {
     requireAdmin(c);
     const policy = await this.db.companySendingPolicy.findUniqueOrThrow({ where: { workspaceId: c.workspaceId } });
-    return { policy: { defaultCanSend: policy.defaultCanSend, defaultRequiresApproval: policy.defaultRequiresApproval, defaultCanSchedule: policy.defaultCanSchedule, defaultCanImport: policy.defaultCanImport, defaultDailyQuota: policy.defaultDailyQuota, defaultMonthlyQuota: policy.defaultMonthlyQuota, companyDailyLimit: policy.companyDailyLimit, companyMonthlyLimit: policy.companyMonthlyLimit, version: policy.version }, access: { dailySendLimit: c.entitlement.dailySendLimit, monthlySendLimit: c.entitlement.monthlySendLimit } };
+    return { policy: { defaultCanSend: policy.defaultCanSend, defaultRequiresApproval: policy.defaultRequiresApproval, defaultCanSchedule: policy.defaultCanSchedule, defaultCanImport: policy.defaultCanImport, defaultDailyQuota: policy.defaultDailyQuota, defaultMonthlyQuota: policy.defaultMonthlyQuota, companyDailyLimit: policy.companyDailyLimit, companyMonthlyLimit: policy.companyMonthlyLimit, personContactLimit: policy.personContactLimit, version: policy.version }, access: { dailySendLimit: c.entitlement.dailySendLimit, monthlySendLimit: c.entitlement.monthlySendLimit } };
   }
 
   async updatePolicy(c: CompanyContext, input: unknown) {
     requireAdmin(c);
-    const b = body(input, ['defaultCanSend', 'defaultRequiresApproval', 'defaultCanSchedule', 'defaultCanImport', 'defaultDailyQuota', 'defaultMonthlyQuota', 'companyDailyLimit', 'companyMonthlyLimit', 'version']);
+    const b = body(input, ['defaultCanSend', 'defaultRequiresApproval', 'defaultCanSchedule', 'defaultCanImport', 'defaultDailyQuota', 'defaultMonthlyQuota', 'companyDailyLimit', 'companyMonthlyLimit', 'personContactLimit', 'version']);
     const v = version(b.version);
     const current = await this.db.companySendingPolicy.findUniqueOrThrow({ where: { workspaceId: c.workspaceId } });
     const companyLimit = (value: unknown, fallback: number | null, access: number | null) => {
@@ -265,6 +267,7 @@ export class CompanyEmployeesService {
       defaultDailyQuota: quota(b.defaultDailyQuota, current.defaultDailyQuota, minLimit(companyDailyLimit, c.entitlement.dailySendLimit)),
       defaultMonthlyQuota: quota(b.defaultMonthlyQuota, current.defaultMonthlyQuota, minLimit(companyMonthlyLimit, c.entitlement.monthlySendLimit)),
       companyDailyLimit, companyMonthlyLimit,
+      personContactLimit: whole(b.personContactLimit === '' ? null : b.personContactLimit, companyCopy.contactLimitInvalid, 1, PERSON_CONTACT_CAP, current.personContactLimit),
     };
     const changed = await this.db.companySendingPolicy.updateMany({ where: { workspaceId: c.workspaceId, version: v }, data: { ...data, version: { increment: 1 }, updatedBy: c.userId } });
     if (!changed.count) bad(companyCopy.changedElsewhere, 409, 'VERSION_CONFLICT');

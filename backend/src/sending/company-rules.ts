@@ -9,6 +9,7 @@
 // Who may approve:  an active Owner or Admin, or the employee themselves when they have
 //                   `canSend` and `requiresApproval = false` and approve their own request.
 // Access:           the company must hold the `company.sending` feature (preview or plan).
+// Privacy:          the frozen list must be limited to one member's private contacts.
 // Limits:           employee daily and 30-day limits, company daily and 30-day limits
 //                   (each capped by the access limit). Admins have no personal limit.
 import { resolveEntitlement } from '../company/entitlement';
@@ -64,12 +65,22 @@ export async function companyRoom(tx: Tx, job: { workspaceId: string; actorUserI
   return { room, code };
 }
 
+/** The member whose private contacts a company list draws from, or null when the list is not limited
+ *  to one member. Every company list is created as `AND [owner = <user id>, ...]`. */
+export function companyListOwner(filter: any): string | null {
+  const conditions = filter && typeof filter === 'object' && Array.isArray(filter.conditions) ? ((filter.logic ?? 'AND') === 'AND' ? filter.conditions : []) : [filter];
+  const rule = conditions.find((c: any) => c && c.field === 'owner' && c.operator === 'equals' && typeof c.value === 'string' && c.value);
+  return rule ? rule.value : null;
+}
+
 /** Company dispatch rule for one dispatch step. `company` is false for individual workspaces. */
 export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): Promise<{ company: boolean; actorCanSend: boolean; approverAllowed: boolean; errors: string[] }> {
   if (!await isCompanyWorkspace(tx, job.workspaceId)) return { company: false, actorCanSend: false, approverAllowed: false, errors: [] };
   const w = job.workspaceId, errors: string[] = [];
   const entitlement = await resolveEntitlement(tx, w);
   if (!entitlement.active || !entitlement.features.includes('company.sending')) errors.push('COMPANY_PLAN_REQUIRED');
+  // Privacy: a company send may only draw from one member's private contacts (never the whole company).
+  if (job.snapshot && !companyListOwner(job.snapshot.audienceFilter)) errors.push('COMPANY_LIST_UNSCOPED');
   const actor = await settingsFor(tx, w, job.actorUserId);
   const actorCanSend = !!actor?.canSend;
   const reviewer = job.approval?.reviewedBy;

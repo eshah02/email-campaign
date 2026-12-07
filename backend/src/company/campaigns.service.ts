@@ -6,7 +6,10 @@ import { CampaignService } from '../campaigns/campaign.service';
 import { makeBlock, starterDocument } from '../campaigns/email-document';
 import { SendingService } from '../sending/sending.service';
 import { addressStatus } from './addresses.service';
-import { campaignVisibility, listVisibility, requireCompanyFeature, type CompanyContext } from './company-access';
+import { compileRules } from '../audience/rules';
+import { consentWhere } from '../audience/audience.service';
+import { campaignVisibility, listVisibility, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { LIST_TAG_PREFIX, manualListTag } from './contact-lists';
 import { CompanyService } from './company.service';
 import { companyCopy, dispatchText } from './copy';
 import { bad, body, uuid, version } from './validate';
@@ -257,35 +260,55 @@ export class CompanyCampaignsService {
     return { items: rows.map((r: any) => { const req = requests.find((a: any) => a.campaignId === r.id); return { campaignId: r.id, name: r.name, subject: r.subject, owner: name(r.ownerUserId), requestedBy: req ? name(req.requestedBy) : null, requestedAt: req?.createdAt ?? r.updatedAt, comments: req?.comments ?? '' }; }) };
   }
 
-  // Recipient lists: the shared contact base with employee-owned lists (OD-6).
+  // Recipient lists. Every list draws only from its owner's private contacts (rule `owner = <user id>`),
+  // so an employee's contacts never reach anyone else's campaigns. Lists are private; only an admin can
+  // share one of their own lists with the company (others can then send to it, but never see its contacts).
+  private async listCounts(rows: any[]) {
+    const out = new Map<string, number>();
+    for (const r of rows) {
+      try { out.set(r.id, r.filterJson ? await this.db.contact.count({ where: { AND: [compileRules(r.filterJson, r.workspaceId), consentWhere(r.workspaceId)] } }) : 0); } catch { out.set(r.id, 0); }
+    }
+    return out;
+  }
+
   async lists(c: CompanyContext) {
     const rows = await this.db.segment.findMany({ where: listVisibility(c) as any, orderBy: { name: 'asc' }, take: 200 });
     const name = await this.names(rows.map((r: any) => r.ownerUserId));
-    return { lists: rows.map((l: any) => ({ id: l.id, name: l.name, description: l.description, visibility: l.visibility, owner: name(l.ownerUserId), mine: l.ownerUserId === c.userId, canManage: c.isAdmin || l.ownerUserId === c.userId })) };
+    const counts = await this.listCounts(rows);
+    return { lists: rows.map((l: any) => {
+      const mine = l.ownerUserId === c.userId;
+      return { id: l.id, name: l.name, description: l.description, visibility: l.visibility, kind: manualListTag(l.filterJson) ? 'MANUAL' : 'ALL',
+        canReceive: counts.get(l.id) ?? 0, owner: name(l.ownerUserId), mine, canAddContacts: mine && !!manualListTag(l.filterJson),
+        canShare: c.isAdmin && mine, canManage: c.isAdmin || mine };
+    }) };
   }
 
   async createList(c: CompanyContext, input: unknown) {
     requireCompanyFeature(c, 'company.access');
-    const b = body(input, ['name', 'description', 'tag', 'visibility']);
-    if (b.tag !== undefined && (typeof b.tag !== 'string' || !b.tag.trim() || b.tag.length > 120)) bad(companyCopy.listTagInvalid);
-    const subscribed = { field: 'status', operator: 'equals', value: 'SUBSCRIBED' };
-    const filter = b.tag ? { logic: 'AND', conditions: [subscribed, { field: 'tag', operator: 'equals', value: b.tag.trim() }] } : subscribed;
-    const visibility: Visibility = b.visibility === undefined ? (c.isAdmin ? 'COMPANY' : 'PRIVATE') : b.visibility;
+    const b = body(input, ['name', 'description', 'kind', 'visibility']);
+    const kind = b.kind ?? 'MANUAL';
+    if (kind !== 'ALL' && kind !== 'MANUAL') bad(companyCopy.listKindInvalid);
+    const visibility: Visibility = b.visibility ?? 'PRIVATE';
     if (visibility !== 'PRIVATE' && visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    if (visibility === 'COMPANY' && !c.isAdmin) bad(companyCopy.listShareAdminOnly, 403, 'COMPANY_ADMIN_REQUIRED');
+    const conditions: any[] = [{ field: 'owner', operator: 'equals', value: c.userId }, { field: 'status', operator: 'equals', value: 'SUBSCRIBED' }];
+    if (kind === 'MANUAL') conditions.push({ field: 'tag', operator: 'equals', value: LIST_TAG_PREFIX + randomUUID() });
     if (typeof b.name === 'string' && b.name.trim() && await this.db.segment.findFirst({ where: { workspaceId: c.workspaceId, name: b.name.trim() } })) bad(companyCopy.listNameTaken, 409, 'LIST_NAME_TAKEN');
-    const segment: any = await this.audience.save(c.workspaceId, c.userId, { name: b.name, description: b.description ?? '', filter });
+    const segment: any = await this.audience.save(c.workspaceId, c.userId, { name: b.name, description: b.description ?? '', filter: { logic: 'AND', conditions } });
     await this.db.segment.update({ where: { id: segment.id }, data: { ownerUserId: c.userId, visibility } });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'list.created', { listId: segment.id, name: segment.name, visibility });
     return (await this.lists(c)).lists.find((l: any) => l.id === segment.id);
   }
 
   async setListVisibility(c: CompanyContext, id: unknown, input: unknown) {
+    requireAdmin(c);
     const listId = uuid(id, companyCopy.listNotFound);
     const row = await this.db.segment.findFirst({ where: { id: listId, ...(listVisibility(c) as any) } });
     if (!row) bad(companyCopy.listNotFound, 404);
-    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
     const b = body(input, ['visibility']);
     if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    // Sharing lets other people send to the owner's contacts, so admins may share only their own lists.
+    if (b.visibility === 'COMPANY' && row.ownerUserId !== c.userId) bad(companyCopy.listShareOwnOnly, 403, 'LIST_SHARE_OWN_ONLY');
     await this.db.segment.update({ where: { id: row.id }, data: { visibility: b.visibility } });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'list.visibility_changed', { listId: row.id, visibility: b.visibility });
     return (await this.lists(c)).lists.find((l: any) => l.id === row.id);

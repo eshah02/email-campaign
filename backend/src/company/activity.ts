@@ -3,6 +3,7 @@
 type Names = { person: (userId: unknown) => string; address: (senderId: unknown) => string };
 type Event = { action: string; actorUserId: string | null; metadata: any };
 
+const count = (n: unknown) => n === 1 ? '1 contact' : `${typeof n === 'number' ? n.toLocaleString('en-US') : 'some'} contacts`;
 const campaign = (m: any) => typeof m?.campaignName === 'string' && m.campaignName ? `the campaign “${m.campaignName}”` : 'a campaign';
 const role = (r: unknown) => r === 'ADMIN' ? 'an admin' : 'an employee';
 const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'a later date';
@@ -31,7 +32,7 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.employee.role_changed': (a, m, n) => `${a} made ${n.person(m?.userId)} ${role(m?.to)}.`,
   'company.employee.suspended': (a, m, n) => `${a} suspended ${n.person(m?.userId)}.`,
   'company.employee.reactivated': (a, m, n) => `${a} reactivated ${n.person(m?.userId)}.`,
-  'company.employee.removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} and moved their work to ${n.person(m?.reassignedTo)}.`,
+  'company.employee.removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} and moved their campaigns, lists and contacts to ${n.person(m?.reassignedTo)}.`,
   'company.policy.updated': a => `${a} changed the company sending rules.`,
   'company.campaign.created': a => `${a} started a new campaign.`,
   'company.campaign.visibility_changed': (a, m) => m?.visibility === 'COMPANY' ? `${a} shared a campaign with the whole company.` : `${a} made a campaign private.`,
@@ -47,6 +48,13 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.campaign.resume': (a, m) => `${a} resumed ${campaign(m)}.`,
   'company.campaign.cancel': (a, m) => `${a} cancelled ${campaign(m)}.`,
   'company.list.created': (a, m) => m?.name ? `${a} created the recipient list “${m.name}”.` : `${a} created a recipient list.`,
+  'company.list.contacts_added': (a, m) => `${a} added ${count(m?.count)} to ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
+  'company.list.contacts_removed': (a, m) => `${a} removed ${count(m?.count)} from ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
+  'company.contact.added': a => `${a} added a contact.`,
+  'company.contact.removed': a => `${a} deleted a contact.`,
+  'company.contact.imported': (a, m) => `${a} imported a file and added ${count(m?.added)}.`,
+  'company.suppression.added': a => `${a} added an address to the company do-not-email list.`,
+  'company.suppression.removed': a => `${a} took an address off the company do-not-email list.`,
   'company.list.visibility_changed': (a, m) => m?.visibility === 'COMPANY' ? `${a} shared a recipient list with the whole company.` : `${a} made a recipient list private.`,
 };
 

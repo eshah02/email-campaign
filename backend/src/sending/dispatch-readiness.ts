@@ -34,6 +34,7 @@ const guidance:Record<string,string>={
   DISPATCH_AUTHORIZATION_REVOKED:'An active Owner, Admin or Campaign Manager must dispatch this campaign.',
   SEPARATION_OF_DUTIES:'A different authorized contributor must approve this revision under workspace policy.',
   DAILY_SUBMISSION_LIMIT_REACHED:'Wait for the configured daily allowance to reset before resuming.',
+  COMPANY_LIST_UNSCOPED:'This company campaign uses a recipient list that is not limited to one person’s contacts. Choose one of the company recipient lists and save the campaign again.',
   COMPANY_PLAN_REQUIRED:'This company needs a Company Plan or early access with sending included before it can send campaigns.',
   COMPANY_DAILY_LIMIT_REACHED:'The company has reached its daily sending limit. Resume after the limit resets.',
   COMPANY_MONTHLY_LIMIT_REACHED:'The company has reached its 30-day sending limit. Resume after the limit resets.',

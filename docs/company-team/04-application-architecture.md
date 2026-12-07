@@ -117,7 +117,7 @@ Background: existing pending-domain re-check (Phase 7D, ~10 min) + POST …/doma
 | `POST …/campaigns/:id/{send,schedule,pause,resume,cancel}` | per flags / Admin | **E** `company.sending` | Delivery control | [EXISTS] reuse + checks |
 | `PUT …/campaigns/:id/assignment` | Admin | none | Owner, collaborators, visibility | [NEW] |
 | `GET …/campaigns/:id/report` | visible | none | Progress; delivery, bounce and failure report | [MODIFY] analytics |
-| `GET/POST /company/:c/lists`, `POST …/lists/:id/import` | Employee (own) / Admin | none | Recipient lists (segments) with ownership | [MODIFY] contacts |
+| `GET/POST /company/:c/lists`, `…/lists/:id/contacts`, `/company/:c/contacts…`, `/company/:c/do-not-email…` | Member (own) / Admin | none | Private contacts, file import, owner-limited lists, do-not-email list (see [07-company-contacts.md](07-company-contacts.md)) | [NEW] |
 | `GET /company/:c/reports?groupBy=employee\|identity\|domain` | Admin | none | Company analytics | [NEW] |
 | `GET /company/:c/me/dashboard` | Employee | none | My campaigns, quota meter, next steps | [NEW] |
 | `GET /company/:c/audit-events` | Admin | none | Audit log (paged, filterable) | [NEW] |

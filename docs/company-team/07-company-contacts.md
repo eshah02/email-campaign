@@ -1,0 +1,83 @@
+# Company Campaign Sending: Contacts, Recipient Lists and the Do-Not-Email List
+
+**Status:** Phase A completion (owner clarification, 2026-12-07). This replaces **OD-6**, which described a shared company contact base. Every member now has their own private contacts.
+
+## 1. Requirements (owner clarification)
+
+1. Each employee can upload CSV files, add contacts manually, manage personal contact lists and run their own campaigns, within their permissions and limits.
+2. The Company Admin has the same independent contact and campaign functionality.
+3. The Admin can also monitor and manage all employee campaigns, approve or reject campaigns, and manage company-wide settings.
+4. Employees must not see each other's private contacts, lists or campaigns.
+5. Company-wide suppression applies to everyone.
+
+## 2. Data model
+
+| Element | Design |
+|---|---|
+| `Contact.ownerKey` (new, `TEXT NOT NULL DEFAULT ''`) | In a COMPANY workspace this is the user id of the member who owns the contact. In an individual workspace it is always `''`, the existing shared contact base, so nothing changes there. |
+| Unique key | `(workspaceId, normalizedEmail, ownerKey)` replaces `(workspaceId, normalizedEmail)`. While every `ownerKey` is `''`, the new key accepts exactly the same rows as the old one. Two employees can each hold the same address privately. |
+| Index | `(workspaceId, ownerKey, createdAt)` for the per-person contacts screen. |
+| `CompanySendingPolicy.personContactLimit` (new, nullable) | The most contacts each employee may keep. Admins are exempt. Hard ceiling: 50,000 per person. |
+| Agreement | Each company contact is created with `status = SUBSCRIBED`, `consentAt`, `consentSource` (the member's own words, e.g. "Signed up at our shop") and a `SUBSCRIBED` `ConsentEvent` whose proof records that a company member confirmed the agreement. Contacts cannot be added without that confirmation. |
+| Recipient lists | `Segment` rows with `ownerUserId` and `visibility` (Phase A). Every company list filter starts with the rule `owner = <user id>`. |
+| Manual lists ("Only the people I choose") | `AND [owner, status = SUBSCRIBED, tag = list:<uuid>]`. Membership is the internal tag `list:<uuid>` on each contact. The tag is never shown and never matches a user-chosen tag. |
+| "All of my contacts" lists | `AND [owner, status = SUBSCRIBED]`. |
+| Do-not-email list | The existing `Suppression` table, one row per address per workspace. In a company it is shared by every member. |
+
+Migration: `20261209120000_company_contacts`. It adds a column with a constant default, adds a nullable column, creates two indexes and replaces one unique index. No row is updated or deleted. It passes the repository's migration check (no drift, no blocking statements).
+
+## 3. Privacy rules and where they are enforced
+
+| Rule | API layer (`CompanyContactsService`, `CompanyCampaignsService`) | Engine layer |
+|---|---|---|
+| A member reads and changes only their own contacts | Every contact query filters `ownerKey = caller`. Another member's contact id returns 404. | — |
+| Admin oversight is read-only | `GET contacts?owner=<id>\|all` is admin-only. Write routes always use `ownerKey = caller`. | — |
+| A list reaches only its owner's contacts | Lists are created only by the service, always with the owner rule first. Legacy segment routes stay closed to companies. | `compileRules` compiles `owner` to `ownerKey = <id>`. `companyDispatchRule` refuses any company send whose frozen audience has no top-level owner rule (`COMPANY_LIST_UNSCOPED`), at every dispatch step. |
+| Employees cannot share lists | `createList` / `setListVisibility`: sharing (`COMPANY`) is admin-only, and an admin may share only their own list. | — |
+| Only your own lists and contacts in list membership | `listMembers` requires a manual list owned by the caller and contacts owned by the caller. | — |
+| Picking a list for a campaign | Only lists you own or admin-shared lists (`listVisibility`). Others can send to a shared admin list but never see its contacts. | Owner rule frozen into the approved revision. |
+| Company-wide do-not-email list | Any member can add an address. Only admins can see the list. Admins can remove only entries the company added (`manual`), never unsubscribes, bounces or spam reports. | `SendingService.suppress()` updates every contact with that address (all owners) and cancels queued messages. `eligible()` checks `Suppression` before every message. New contacts on the list are created already unsubscribed. |
+| Activity feed | Contact sentences never include email addresses. | — |
+
+## 4. Permissions and limits
+
+| Who | Add / import contacts | Contact limit | Lists | Share lists | Do-not-email |
+|---|---|---|---|---|---|
+| Owner / Admin | Always | 50,000 | Own (all / chosen people) | Own lists only | Add, view, remove company-added entries |
+| Employee | Needs "Can add and import contacts" (`canImportRecipients`, default on) | Company setting, at most 50,000 | Own only | Never | Add only; sees the count |
+
+Rate limits per member: 300 manual adds/hour, 60 file previews/hour, 20 imports/hour, 120 do-not-email additions/hour.
+
+## 5. File import
+
+1. **Preview** (`POST /company/:c/contacts/import/preview`). The file is read by the existing reader (CSV or XLSX, at most 5 MB and 10,000 rows, with the existing workbook and formula protections). The response contains the headings, the first five rows and suggested columns. Nothing is saved.
+2. **Import** (`POST /company/:c/contacts/import`). The member confirms the column mapping (email required; first and last name optional), confirms agreement and says how people agreed, and can choose one of their own lists. In one transaction, under a per-member advisory lock:
+   - check the member's limit first (a file that would exceed it is refused whole, with the number still allowed);
+   - skip addresses the member already has, but still add them to the chosen list;
+   - create the new contacts, consent events and list tags in batches of 1,000.
+   The response lists counts and the first 50 skipped rows with plain reasons.
+
+## 6. Removing a member
+
+When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. `transferContacts()` changes `ownerKey` for every contact the new owner does not already have, and re-points the owner rule in the moved lists. If the new owner already has an address, the removed member's copy stays in the company records, visible to admins under the former member.
+
+## 7. API
+
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /company/:c/contacts?q=&list=&page=&owner=` | Member (own); admin may pass `owner` | Paginated contacts (50 per page) with status, lists, count and limit |
+| `POST /company/:c/contacts` | Admin, or employee with permission | Add one contact with agreement (optional `listIds`) |
+| `PATCH /company/:c/contacts/:id` | Owner of the contact | Change names |
+| `POST /company/:c/contacts/:id/remove` | Owner of the contact | Delete (delivery history kept, link cleared) |
+| `POST /company/:c/contacts/import/preview`, `POST …/contacts/import` | Admin, or employee with permission | File import (section 5) |
+| `POST /company/:c/lists/:id/contacts`, `…/contacts/remove` | Owner of the manual list | Add or remove own contacts (max 500 per call) |
+| `GET/POST /company/:c/do-not-email`, `POST …/do-not-email/remove` | View and remove: admin. Add: any member. | Company-wide do-not-email list |
+| `GET/POST /company/:c/lists`, `POST …/lists/:id/visibility` | Member / admin | Lists with `kind`, `canReceive`, `canShare`, `canAddContacts` |
+
+## 8. Known limitations
+
+- **List names are unique across the whole company.** This is the existing database rule on `Segment`. Two employees cannot both have a list called "Newsletter", and the refusal reveals that the name is taken (but nothing else). A per-owner uniqueness key is a candidate for Phase B.
+- Admin oversight is view-only. Admins cannot edit or delete an employee's contacts.
+- Taking an address off the do-not-email list does not resubscribe anyone. The person must agree again.
+- Imports run inside the request (up to 10,000 rows). They are not a background job, and they have not been load-tested.
+- Contact fields are email, first name and last name only. There are no custom fields or tags in the company screens.

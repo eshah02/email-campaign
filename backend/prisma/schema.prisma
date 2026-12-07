@@ -345,6 +345,8 @@ model Contact {
   workspaceId  String
   email        String
   normalizedEmail String
+  // Company Campaign Sending: owning member (user id) of a private company contact; '' everywhere else.
+  ownerKey     String         @default("")
   firstName    String?
   lastName     String?
   phone        String?
@@ -368,7 +370,8 @@ model Contact {
   verificationRecords EmailRecord[]
   campaignRecipients CampaignRecipient[]
   automationEnrollments AutomationEnrollment[]
-  @@unique([workspaceId, normalizedEmail])
+  @@unique([workspaceId, normalizedEmail, ownerKey])
+  @@index([workspaceId, ownerKey, createdAt])
   @@unique([id, workspaceId])
   @@index([workspaceId, status])
   @@index([workspaceId, createdAt, id])
@@ -1720,6 +1723,7 @@ model CompanySendingPolicy {
   defaultMonthlyQuota     Int?
   companyDailyLimit       Int?
   companyMonthlyLimit     Int?
+  personContactLimit      Int?
   version                 Int       @default(1)
   updatedBy               String?
   updatedAt               DateTime  @updatedAt

@@ -31,8 +31,10 @@
 | Approve campaigns | ✅ (separation of duties honoured) | ❌ | ❌ | admin; existing approval rules |
 | Schedule | ✅ | F `canSchedule`, O | ❌ | flag check |
 | Start, pause or cancel sending | ✅ E | F `canSend`, O, E | ❌ | flag + entitlement + existing readiness |
-| Manage recipient lists and import | ✅ | F `canImportRecipients`, own lists; shared lists read | ❌ | `listVisibilityWhere` |
-| Suppression list | ✅ | ❌ (suppression always applies) | ❌ | admin |
+| Own contacts: add, import, edit, delete | ✅ (own contacts) | F `canImportRecipients` to add/import; own contacts only | ❌ | `ownerKey = caller` |
+| View other members' contacts | ✅ read-only | ❌ | ❌ | admin |
+| Recipient lists | ✅ own; share own lists | own lists only; admin-shared lists usable, never readable | ❌ | `listVisibility`, owner rule |
+| Do-not-email (suppression) list | ✅ view, add, remove company-added entries | add only (always applies to everyone) | ❌ | admin for view/remove |
 | Own reports and analytics | ✅ | O | ❌ | visibility |
 | Company reports, activity and audit log | ✅ | ❌ | ❌ | admin |
 | Connect personal Gmail | policy | policy (connector-only; never shared) | ❌ | `employeeGmailAllowed` + Phase 8 |
@@ -48,8 +50,8 @@
 | Sending policy and company limits | Company | Effective values shown read-only | ❌ |
 | Quotas | Company (per employee) | Own quota shown | ❌ |
 | Suppression and unsubscribes | Company | Applied automatically to every send | ❌ |
-| Contacts | Company | Through lists visible to the employee | Own lists only |
-| Recipient lists | Owner employee, or company | PRIVATE: owner and admins; COMPANY: all employees (read) | Owner and admins |
+| Contacts | The member who added them (`Contact.ownerKey`) | Never. Admins can view, not change. | Own contacts only |
+| Recipient lists | Owner member; always limited to the owner's contacts | PRIVATE: owner and admins; COMPANY (admin's own lists only): employees can send to it, never see its contacts | Owner and admins |
 | Campaigns | Owner employee, within the company | PRIVATE: owner, assignees and admins; COMPANY: read for all | Owner, assignees and admins |
 | Templates | Company | All employees (read); own templates editable | Own only |
 | Reports | Company | Own campaigns only | n/a |

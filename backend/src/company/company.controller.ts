@@ -9,6 +9,7 @@ import { CompanyAddressesService } from './addresses.service';
 import { CompanyEmployeesService } from './employees.service';
 import { CompanyCampaignsService } from './campaigns.service';
 import { CompanyInsightsService } from './insights.service';
+import { CompanyContactsService } from './contacts.service';
 import { CompanyPlainErrors } from './plain-errors';
 import { activityFeed } from './activity';
 import { requireAdmin } from './company-access';
@@ -21,7 +22,7 @@ import { bad } from './validate';
 @UseInterceptors(CompanyPlainErrors)
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly insights: CompanyInsightsService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly insights: CompanyInsightsService, private readonly contacts: CompanyContactsService, private readonly setup: SendingSetupService) {}
 
   private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
@@ -93,6 +94,19 @@ export class CompanyController {
   @Get('company/:c/lists') async lists(@Req() req: Request, @Param('c') c: string) { return this.campaigns.lists(await this.ctx(req, c, false)); }
   @Post('company/:c/lists') async listCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.campaigns.createList(await this.ctx(req, c, true), b); }
   @Post('company/:c/lists/:id/visibility') async listVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setListVisibility(await this.ctx(req, c, true), id, b); }
+
+  // Contacts (private to each member), manual list membership and the company-wide do-not-email list.
+  @Get('company/:c/contacts') async contactList(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.contacts.list(await this.ctx(req, c, false), q); }
+  @Post('company/:c/contacts') async contactAdd(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-contact-add:' + ctx.userId, 300, 60 * 60 * 1000); return this.contacts.add(ctx, b); }
+  @Post('company/:c/contacts/import/preview') async contactImportPreview(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-import-preview:' + ctx.userId, 60, 60 * 60 * 1000); return this.contacts.importPreview(ctx, b); }
+  @Post('company/:c/contacts/import') async contactImport(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-import:' + ctx.userId, 20, 60 * 60 * 1000); return this.contacts.importFile(ctx, b); }
+  @Patch('company/:c/contacts/:id') async contactUpdate(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.contacts.update(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/contacts/:id/remove') async contactRemove(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.contacts.remove(await this.ctx(req, c, true), id); }
+  @Post('company/:c/lists/:id/contacts') async listAdd(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.contacts.listMembers(await this.ctx(req, c, true), id, b, true); }
+  @Post('company/:c/lists/:id/contacts/remove') async listRemove(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.contacts.listMembers(await this.ctx(req, c, true), id, b, false); }
+  @Get('company/:c/do-not-email') async suppressionList(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.contacts.suppressions(await this.ctx(req, c, false), q); }
+  @Post('company/:c/do-not-email') async suppressionAdd(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-suppress:' + ctx.userId, 120, 60 * 60 * 1000); return this.contacts.suppress(ctx, b); }
+  @Post('company/:c/do-not-email/remove') async suppressionRemove(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.contacts.unsuppress(await this.ctx(req, c, true), b); }
 
   // A6 Admin overview, reports and audit log.
   @Get('company/:c/overview') async overview(@Req() req: Request, @Param('c') c: string) { return this.insights.overview(await this.ctx(req, c, false)); }

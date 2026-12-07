@@ -232,3 +232,38 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 ### Self-review notes
 - The interceptor removes the engine's technical `errors` list from rewritten responses; the original message is not returned to company users.
 - No automated accessibility engine (axe) is installed and none was added, to keep dependencies unchanged; the sweep checks the most common failures only. A manual screen-reader pass is still recommended.
+
+---
+
+## A8 — Company Contacts, File Import, Personal Lists and the Do-Not-Email List (Phase A completion)
+
+Added after the owner did not approve the first Phase A report (2026-12-07). The owner's requirement: employees and admins each have independent contacts, CSV import, manual contacts, personal lists and campaigns; admins additionally oversee all campaigns, approvals and company settings; employees never see each other's private contacts, lists or campaigns; company-wide suppression applies to everyone. Design: [07-company-contacts.md](07-company-contacts.md). This supersedes OD-6.
+
+### Delivered
+| Area | What was built |
+|---|---|
+| Data | Migration `20261209120000_company_contacts`: `Contact.ownerKey` (member id for company contacts, `''` elsewhere), unique key `(workspaceId, normalizedEmail, ownerKey)` replacing `(workspaceId, normalizedEmail)`, index `(workspaceId, ownerKey, createdAt)`, `CompanySendingPolicy.personContactLimit`. No row updated or deleted. The 4 legacy lookups in `saas.controller.ts` / `contact-import.service.ts` use `ownerKey: ''`. |
+| Contacts API | `src/company/contacts.service.ts` + `contact-lists.ts`: list/search/paginate own contacts; admin read-only view of one person or everyone; add one contact; edit names; delete; two-step CSV/XLSX import (preview with suggested columns, then import with column mapping, recorded agreement and optional list); limits per person; `canImportRecipients` enforced for employees. |
+| Lists | Lists always start with the rule `owner = <creator>`. Kinds: "All of my contacts" and "Only the people I choose" (internal `list:<uuid>` tag). Add or remove own contacts on own lists. Only admins can share, and only their own lists. List rows show how many people can receive emails. |
+| Engine | `compileRules` supports `owner`. `companyDispatchRule` adds `COMPANY_LIST_UNSCOPED`: a company send whose frozen audience is not limited to one member is refused at every dispatch step. |
+| Do-not-email list | Company-wide (existing `Suppression`): any member can add; admins can view and remove company-added entries only. New contacts on the list are created unsubscribed. `SendingService.suppress()` already stops every member's copy of the address. |
+| Removal | Removing a member moves their contacts (except addresses the new owner already has) to the person taking over and re-points their lists. |
+| Screens | New Contacts tab: count and limit, search, list filter, admin "Show contacts of" (read-only), select and add to or remove from a list, delete with confirmation, add-contact form with agreement, file import with preview table, column choice, agreement and results, do-not-email section. Lists tab rewritten. Sending rules: contact limit. Dashboards: contact counts. Permission renamed "Can add and import contacts". |
+| Copy | About 160 new entries; the copy file regenerated; new plain rewrites for every file-reader message. |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, `prisma validate`, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 437/437 (9 new in `company-contacts.test.cjs`) |
+| `company-module-postgres` | 14/14 (new subtest: permission, agreement, two employees holding the same address privately, cross-employee 403/404, admin oversight read-only, file import into a list with skipped-row reasons, list membership limited to own lists and contacts, the owner rule reaches only the owner's contacts, `COMPANY_LIST_UNSCOPED`, approved revision keeps the owner rule, send still stopped by the platform hold with no job, company-wide do-not-email across owners, permanent entries cannot be removed, contact limit, removal transfer without duplicates, database refuses a duplicate per owner, dashboards, activity and audit) |
+| Migration check (`scripts/ops/migration-check.cjs`, disposable cluster) | Pass: no drift, no blocking statements, 93 tables |
+| Full isolated runner | Pass: 16 suites, 232 tests, 0 failures; 23 migrations, 93 tables |
+| Playwright company smoke | 22/22 (lists test rewritten; 2 new contacts tests with accessibility checks) |
+| Playwright UI and dispatch regression | 89/89, 58/58 |
+
+### Self-review notes
+- Line endings: Python text-mode writes had converted six LF files to CRLF during development. This was found with a byte count against `HEAD` and reverted, and the diffs are minimal.
+- A circular import (`employees.service` → `contacts.service` → `SendingService`) stopped the app from starting. The shared helpers now live in `contact-lists.ts`, which imports no services. A boot check confirmed the fix.
+- Correction: the A7 entry and the first report gave the full-runner total as "18 suites, 271 tests". Their own per-suite numbers add up to 16 suites and 231 tests, plus two migration checks. The A7 runner did pass; only the total was wrong.
+- List names remain unique across the company (existing `Segment` key). The refusal is worded neutrally, but it still shows that a name is taken.

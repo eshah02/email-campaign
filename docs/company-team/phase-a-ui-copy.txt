@@ -72,6 +72,7 @@ nav.domains = Domains
 nav.addresses = Sender addresses
 nav.myAddresses = My addresses
 nav.campaigns = Campaigns
+nav.contacts = Contacts
 nav.lists = Recipient lists
 nav.people = People
 nav.policy = Sending rules
@@ -253,15 +254,15 @@ permissions.canSendHelp = When off, this person can prepare campaigns but cannot
 permissions.requiresApproval = Needs approval before sending
 permissions.requiresApprovalHelp = An admin must approve each campaign before it is sent.
 permissions.canSchedule = Can schedule campaigns for later
-permissions.canImport = Can add recipients from a file
+permissions.canImport = Can add and import contacts
 permissions.dailyQuota = Personal daily limit (optional)
 permissions.monthlyQuota = Personal monthly limit (optional)
 permissions.quotaHelp = Leave empty for no personal limit. The company limit still applies.
 permissions.title = Permissions for {name}   [template]
 permissions.save = Save permissions
 remove.title = Remove {name}?   [template]
-remove.body = They will lose access to this company straight away. Their address access ends, and their campaigns and recipient lists move to the person you choose.
-remove.moveTo = Move their campaigns and lists to
+remove.body = They will lose access to this company straight away. Their address access ends, and their campaigns, recipient lists and contacts move to the person you choose.
+remove.moveTo = Move their campaigns, lists and contacts to
 remove.confirm = I understand this cannot be undone
 remove.action = Remove person
 policy.title = Sending rules
@@ -277,6 +278,9 @@ policy.accessLimit = Your access allows up to 7.   [template]
 policy.noAccessLimit = Leave empty for no company limit.
 policy.defaultDaily = Default personal daily limit
 policy.defaultMonthly = Default personal monthly limit
+policy.contactsTitle = Contacts
+policy.contactLimit = Most contacts each employee can keep
+policy.contactLimitHelp = Leave empty for no company limit (up to 50,000 per person). Admins are not limited by this setting.
 policy.save = Save rules
 policy.saved = Sending rules saved.
 activity.title = Activity
@@ -366,17 +370,108 @@ editor.done.pause = Campaign paused.
 editor.done.resume = Campaign resumed.
 editor.done.cancel = Campaign cancelled.
 lists.title = Recipient lists
-lists.intro = Lists choose who receives a campaign from your company’s contacts. Only people who have agreed to receive your emails are included.
+lists.intro = A list chooses who receives a campaign. Your lists only ever contain your own contacts, and only people who agreed to receive your emails are sent to.
 lists.empty = No recipient lists yet.
 lists.createTitle = Create a list
 lists.name = List name
-lists.tag = Only people with this tag (optional)
-lists.tagHelp = Leave empty to include everyone who has agreed to receive your emails.
+lists.kindLegend = What the list contains
+lists.kindAll = All of my contacts
+lists.kindAllHelp = Everyone you add later is included automatically.
+lists.kindManual = Only the people I choose
+lists.kindManualHelp = Add people from Contacts, or choose this list when you import a file.
 lists.create = Create list
 lists.created = List created.
 lists.shareCompany = Share with the company
+lists.shareHelp = People in your company can then send to this list. They cannot see who is on it.
 lists.makePrivate = Make private
 lists.mineLabel = Yours
+lists.canReceive = 7 people can receive emails   [template]
+lists.kindLabel = People you choose   [template]
+lists.openContacts = Manage people
+lists.privateNote = Lists are private to the person who made them. Only company admins can share their own lists with the company.
+contacts.title = Contacts
+contacts.intro = Your contacts are private to you. Other employees cannot see them or send to them.
+contacts.adminIntro = Your contacts are private to you. As an admin you can also look at everyone’s contacts, but you cannot change them.
+contacts.count = 7 of 7 contacts   [template]
+contacts.showing = Show contacts of
+contacts.showMine = Me
+contacts.showAll = Everyone
+contacts.personCount = {name} (7)   [template]
+contacts.search = Search by email or name
+contacts.searchAction = Search
+contacts.filterList = Only people on list
+contacts.anyList = Any list
+contacts.empty = No contacts yet. Add someone or import a file.
+contacts.noMatches = No contacts match.
+contacts.email = Email address
+contacts.name = Name
+contacts.status = Can they receive emails?
+contacts.lists = Lists
+contacts.owner = Belongs to
+contacts.added = Added
+contacts.select = Select {email}   [template]
+contacts.selectAll = Select all on this page
+contacts.selected = 7 contacts selected   [template]
+contacts.chooseList = Choose a list
+contacts.addToList = Add to list
+contacts.removeFromList = Remove from list
+contacts.listUpdated = 7 contacts updated.   [template]
+contacts.deleteContact = Delete {email}   [template]
+contacts.deleteTitle = Delete {email}?   [template]
+contacts.deleteBody = The contact is removed from your contacts and lists. Past sending records are kept.
+contacts.deleteAction = Delete contact
+contacts.deleted = Contact deleted.
+contacts.previous = Previous page
+contacts.next = Next page
+contacts.page = Page {p} of 7   [template]
+contacts.noPermission = You cannot add or import contacts yet. Ask a company admin for permission.
+contacts.readOnlyView = You are looking at someone else’s contacts. You cannot change them.
+contacts.addTitle = Add a contact
+contacts.firstName = First name (optional)
+contacts.lastName = Last name (optional)
+contacts.consentLegend = Agreement to receive emails
+contacts.consentConfirm = These people agreed to receive emails from our company
+contacts.consentConfirmOne = This person agreed to receive emails from our company
+contacts.consentSource = How did they agree?
+contacts.consentSourceHelp = For example “Signed up on our website” or “Ticked the box at our shop”. This is kept as a record.
+contacts.addToListOptional = Also add to list (optional)
+contacts.noList = No list
+contacts.add = Add contact
+contacts.importTitle = Import a file
+contacts.importIntro = Upload a CSV file or an Excel (.xlsx) file with a heading row. Up to 10,000 people and 5 MB.
+contacts.chooseFile = File to import
+contacts.readFile = Read file
+contacts.rowsFound = The file has 7 people.   [template]
+contacts.preview = First rows of the file
+contacts.columnsLegend = Which column is which?
+contacts.emailColumn = Email address column
+contacts.firstNameColumn = First name column (optional)
+contacts.lastNameColumn = Last name column (optional)
+contacts.notInFile = Not in this file
+contacts.importList = Add everyone to list (optional)
+contacts.importAction = Import contacts
+contacts.startOver = Choose another file
+contacts.fileTooLarge = The file is larger than 5 MB. Split it into smaller files.
+contacts.resultTitle = Import finished
+contacts.resultAdded = 7 new contacts added.   [template]
+contacts.resultAlready = 7 were already in your contacts.   [template]
+contacts.resultBlocked = 7 are on the company do-not-email list and will not receive campaigns.   [template]
+contacts.resultSkipped = 7 rows were skipped.   [template]
+contacts.problemsTitle = Rows that were skipped
+contacts.row = Row 7   [template]
+contacts.moreProblems = And 7 more.   [template]
+contacts.dneTitle = Do-not-email list
+contacts.dneIntro = Addresses on this list never receive email from anyone in your company. People who unsubscribe, whose address does not work, or who report spam are added automatically.
+contacts.dneCount = 7 addresses are on the list.   [template]
+contacts.dneAdd = Address to stop emailing
+contacts.dneAddAction = Add to do-not-email list
+contacts.dneSearch = Search the list
+contacts.dneEmpty = The list is empty.
+contacts.dneReason = Why
+contacts.dneRemove = Take {email} off the list   [template]
+contacts.dneKeep = Must stay
+contacts.actions = Actions
+contacts.dneEmployeeNote = Only company admins can see the addresses on this list.
 insights.setupTitle = Getting started
 insights.steps.company.title = Create your company
 insights.steps.company.detail = Done.
@@ -399,6 +494,8 @@ insights.invitations = Open invitations
 insights.domains = Connected domains
 insights.addresses = Ready sender addresses
 insights.waiting = Campaigns waiting for approval
+insights.contacts = Contacts (everyone’s)
+insights.doNotEmail = Addresses on the do-not-email list
 insights.campaignsTitle = Campaigns by status
 insights.noCampaigns = No campaigns yet.
 insights.sendingTitle = Sending this period
@@ -420,6 +517,7 @@ me.canSchedule = You can schedule campaigns for later.
 me.dailyLimit = Today you have sent 7 of your 7 emails.   [template]
 me.monthlyLimit = In this 30-day period you have sent 7 of your 7 emails.   [template]
 me.sendingLocked = Sending is not included in your company’s access yet.
+me.contacts = You have 7 contacts, and {ok} can receive your emails.   [template]
 me.addresses = You have 7 sender addresses ready to use.   [template]
 me.attention = Needs your attention
 me.changes = Changes requested
@@ -537,7 +635,7 @@ quotaInvalid = Each sending limit must be a whole number of at least 1, or empty
 quotaAboveCompany = A personal limit cannot be higher than your company’s limit.
 companyLimitAboveAccess = Your company limit cannot be higher than what your Company Plan allows.
 inviteAddressInvalid = One of the chosen addresses can no longer be given to new people. Refresh and choose again.
-reassignInvalid = Choose an active admin or employee to take over this person’s campaigns and lists.
+reassignInvalid = Choose an active admin or employee to take over this person’s campaigns, lists and contacts.
 removeConfirmRequired = Confirm that this person should be removed from your company.
 notSuspended = Only a suspended person can be reactivated.
 notActive = Only an active person can be suspended.
@@ -569,8 +667,35 @@ chooseSender = Choose a sender address first.
 chooseList = Choose a recipient list, save the campaign and ask for approval again.
 senderDetailsMissing = Add a sender name and make sure the company mailing address is set in Company settings.
 alreadySending = This campaign is already sending.
-listNameTaken = A recipient list with this name already exists in your company. Choose another name.
-listTagInvalid = Enter a tag of up to 120 characters, or leave it empty to include everyone who has agreed to receive your emails.
+listNameTaken = This list name is already in use. Choose another name.
+listInvalid = This recipient list could not be saved. Check the list details and try again.
+listKindInvalid = Choose what the list contains: all of your contacts, or only the people you choose.
+listShareAdminOnly = Only company admins can share a recipient list with the company. Your lists stay private to you.
+listShareOwnOnly = You can only share your own recipient lists. Sharing someone else’s list would let others send to their contacts.
+manualListOnly = Choose one of your own lists that you add people to yourself.
+noContactPermission = You do not have permission to add or import contacts yet. Ask a company admin.
+contactOwnerInvalid = Choose a person in your company.
+contactNotFound = We could not find this contact in your contacts.
+contactEmailInvalid = Enter a valid email address, for example jane@example.com.
+contactNameInvalid = Names can be up to 100 characters.
+contactExists = This email address is already in your contacts.
+contactLimitReached = You have reached the most contacts you can keep. Delete contacts you no longer need, or ask a company admin.
+contactLimitInvalid = Enter the most contacts each employee can keep, from 1 to 50,000, or leave it empty for no company limit.
+contactAdded = Contact added.
+contactAddedButBlocked = Contact added, but this address is on your company’s do-not-email list, so it will not receive campaigns.
+consentRequired = Confirm that these people agreed to receive emails from your company. People who have not agreed cannot be added.
+consentSourceInvalid = Say how these people agreed to hear from you, for example “Signed up on our website” (3 to 200 characters).
+chooseContacts = Choose between 1 and 500 contacts.
+importMappingInvalid = Choose which column holds the email addresses. Each column can only be used once for names.
+importRowEmailInvalid = This is not a valid email address.
+importRowEmailMissing = This row has no email address.
+importRowNameTooLong = A name on this row is longer than 100 characters.
+importRowRepeated = This email address appears earlier in the file.
+importOverLimit = This file would take you over the most contacts you can keep. You can add {left} more. Remove some rows or delete contacts you no longer need.
+suppressionAdded = This address will not receive any email from your company.
+suppressionRemoved = Address taken off the do-not-email list. Its contacts stay unsubscribed until the person agrees again.
+suppressionNotFound = This address is not on the do-not-email list.
+suppressionPermanent = This address unsubscribed, bounced or reported spam, so it must stay on the list.
 campaignChanged = This campaign changed while you were looking at it. Reload the page and try again.
 
 === Why a campaign could not be sent (DISPATCH_TEXT) ===
@@ -578,6 +703,7 @@ campaignChanged = This campaign changed while you were looking at it. Reload the
 PLATFORM_SUSPENDED = EmailGenZ has paused all sending for now.
 PLATFORM_APPROVAL_REQUIRED = EmailGenZ still needs to approve your company for sending.
 WORKSPACE_SUSPENDED = Sending is paused for your company. A company admin can see why in Domains.
+COMPANY_LIST_UNSCOPED = This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.
 COMPANY_PLAN_REQUIRED = Sending needs a Company Plan or early access that includes sending.
 DISPATCH_AUTHORIZATION_REVOKED = You do not have permission to send campaigns. Ask a company admin.
 APPROVER_AUTHORIZATION_REVOKED = The person who approved this campaign can no longer approve it. Ask a company admin to approve it again.
@@ -747,6 +873,20 @@ CANCELLED = Cancelled
 CANCELED = Cancelled
 FAILED = Could not be sent
 
+=== Contact statuses and do-not-email reasons (contacts.service.ts) ===
+
+SUBSCRIBED = Can receive your emails
+PENDING = Has not agreed yet
+UNSUBSCRIBED = Unsubscribed
+BOUNCED = Email address does not work
+COMPLAINED = Marked your email as spam
+manual = Added by your company
+unsubscribed = Unsubscribed
+hard_bounce = Email address does not work
+complaint = Marked an email as spam
+on the do-not-email list = On the company do-not-email list
+agreement record = Agreement confirmed by a company member when ${how === 'import' ? 'importing a file' : 'adding the contact'}.
+
 === Sender address statuses ===
 
 0 = Ready — This address is confirmed and can be used by the people who have it.
@@ -778,7 +918,7 @@ FAILED = Could not be sent
 19 = company.employee.role_changed = ${a} made ${n.person(m?.userId)} ${role(m?.to)}.
 20 = company.employee.suspended = ${a} suspended ${n.person(m?.userId)}.
 21 = company.employee.reactivated = ${a} reactivated ${n.person(m?.userId)}.
-22 = company.employee.removed = ${a} removed ${n.person(m?.userId)} and moved their work to ${n.person(m?.reassignedTo)}.
+22 = company.employee.removed = ${a} removed ${n.person(m?.userId)} and moved their campaigns, lists and contacts to ${n.person(m?.reassignedTo)}.
 23 = company.policy.updated = ${a} changed the company sending rules.
 24 = company.campaign.created = ${a} started a new campaign.
 25 = company.campaign.visibility_changed = ${a} shared a campaign with the whole company.
@@ -794,7 +934,14 @@ FAILED = Could not be sent
 35 = company.campaign.resume = ${a} resumed ${campaign(m)}.
 36 = company.campaign.cancel = ${a} cancelled ${campaign(m)}.
 37 = company.list.created = ${a} created the recipient list “${m.name}”.
-38 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
+38 = company.list.contacts_added = ${a} added ${count(m?.count)} to ${m?.name ? 
+39 = company.list.contacts_removed = ${a} removed ${count(m?.count)} from ${m?.name ? 
+40 = company.contact.added = ${a} added a contact.
+41 = company.contact.removed = ${a} deleted a contact.
+42 = company.contact.imported = ${a} imported a file and added ${count(m?.added)}.
+43 = company.suppression.added = ${a} added an address to the company do-not-email list.
+44 = company.suppression.removed = ${a} took an address off the company do-not-email list.
+45 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
 
 === Plain-language safety net (plain-errors.ts) ===
 
@@ -817,9 +964,18 @@ FAILED = Could not be sent
 16 = Choose a time in the future.
 17 = This campaign is not scheduled.
 18 = Enter a list name of up to 100 characters.
-19 = The subject and sender name must be on one line.
-20 = Only these personal details can be inserted: {{first_name}}, {{last_name}}, {{company}}, {{email}}.
-21 = This could not be completed. Please try again, or ask a company admin.
+19 = Choose a CSV file or an Excel (.xlsx) file.
+20 = The file is empty or larger than 5 MB.
+21 = This file could not be read as text. In your spreadsheet program, choose “Save as” and pick “CSV UTF-8”.
+22 = A file needs a heading row and between 1 and 10,000 people. Split larger files.
+23 = Every column needs its own heading (up to 100 columns).
+24 = A row has more columns than the heading row. Check for extra commas.
+25 = This file is not a valid CSV file. Check for stray quotation marks, or save it again from your spreadsheet program.
+26 = The file contains formulas. Copy the cells and paste them as values, then try again.
+27 = This Excel file could not be read. It may be password-protected or damaged. Save it again, or save it as CSV.
+28 = The subject and sender name must be on one line.
+29 = Only these personal details can be inserted: {{first_name}}, {{last_name}}, {{company}}, {{email}}.
+30 = This could not be completed. Please try again, or ask a company admin.
 
 === Connection errors (company-api.ts) ===
 

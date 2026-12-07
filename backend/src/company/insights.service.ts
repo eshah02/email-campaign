@@ -1,3 +1,4 @@
+import { consentWhere } from '../audience/audience.service';
 import { Injectable } from '@nestjs/common';
 import { Database } from '../database';
 import { SendingSetupService } from '../sending/sending-setup.service';
@@ -42,6 +43,7 @@ export class CompanyInsightsService {
       this.db.companySendingPolicy.findUnique({ where: { workspaceId: w } }),
       this.setup.settings(w),
     ]);
+    const [contactTotal, doNotEmail] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: { not: '' } } }), this.db.suppression.count({ where: { workspaceId: w } })]);
     const connected = domains.filter((d: any) => usableStatus(simpleStatus({ disabled: !!d.disabledAt, stage: d.setup?.stage || 'NEEDS_ACTION', domainAuthenticated: !!d.setup?.domainAuthenticated, lastCheckedAt: d.lastCheckedAt }))).length;
     const ready = senders.filter((s: any) => addressStatus(s) === 'READY').length;
     const employees = members.filter((m: any) => m.role === 'EDITOR');
@@ -60,7 +62,7 @@ export class CompanyInsightsService {
     ];
     return {
       checklist,
-      counts: { people: members.length, active: members.filter((m: any) => m.status === 'ACTIVE').length, suspended: members.filter((m: any) => m.status === 'SUSPENDED').length, invitations, domains: domains.filter((d: any) => !d.disabledAt).length, connectedDomains: connected, addresses: senders.filter((s: any) => !s.disabledAt).length, readyAddresses: ready, waitingApprovals: waiting },
+      counts: { contacts: contactTotal, doNotEmail, people: members.length, active: members.filter((m: any) => m.status === 'ACTIVE').length, suspended: members.filter((m: any) => m.status === 'SUSPENDED').length, invitations, domains: domains.filter((d: any) => !d.disabledAt).length, connectedDomains: connected, addresses: senders.filter((s: any) => !s.disabledAt).length, readyAddresses: ready, waitingApprovals: waiting },
       campaigns: campaigns.map((g: any) => ({ status: g.status, statusText: CAMPAIGN_STATUS_TEXT[g.status] || g.status, count: g._count._all })),
       sending: {
         paused: !!(settings.platformSuspended || settings.suspended),
@@ -81,10 +83,12 @@ export class CompanyInsightsService {
       this.db.companySendingPolicy.findUnique({ where: { workspaceId: w } }),
     ]);
     const [day, month] = await Promise.all([this.usage(w, `company-member-day:${w}:${c.userId}`), this.usage(w, `company-member-month:${w}:${c.userId}`)]);
+    const [contactTotal, contactsReachable] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: c.userId } }), this.db.contact.count({ where: { ...consentWhere(w), ownerKey: c.userId } })]);
     const permissions = c.isAdmin ? { canSend: true, requiresApproval: false, canSchedule: true, canImportRecipients: true, dailyQuota: null, monthlyQuota: null } : settings ? { canSend: settings.canSend, requiresApproval: settings.requiresApproval, canSchedule: settings.canSchedule, canImportRecipients: settings.canImportRecipients, dailyQuota: settings.dailyQuota, monthlyQuota: settings.monthlyQuota } : { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null };
     const pick = (statuses: string[]) => campaigns.filter((x: any) => statuses.includes(x.status)).map((x: any) => ({ id: x.id, name: x.name, status: x.status, statusText: CAMPAIGN_STATUS_TEXT[x.status] || x.status, mine: x.ownerUserId === c.userId }));
     return {
       role: c.role, permissions,
+      contacts: { total: contactTotal, canReceive: contactsReachable },
       addresses: { total: grants.length, ready: grants.filter((s: any) => addressStatus(s) === 'READY').length },
       campaigns: { drafts: pick(['DRAFT']), changesRequested: pick(['CHANGES_REQUESTED']), waiting: pick(['IN_REVIEW', 'PENDING_APPROVAL']), approved: pick(['APPROVED', 'SCHEDULED']), total: campaigns.length },
       usage: { today: day.used, dailyLimit: permissions.dailyQuota, period: month.used, monthlyLimit: permissions.monthlyQuota, companyDailyLimit: min(policy?.companyDailyLimit, c.entitlement.dailySendLimit) },

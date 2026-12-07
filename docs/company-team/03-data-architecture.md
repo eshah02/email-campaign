@@ -51,6 +51,8 @@ That is the "store domain configuration centrally" requirement, already scoped p
 | `Workspace` | `kind` (INDIVIDUAL or COMPANY), default INDIVIDUAL | Existing rows become INDIVIDUAL |
 | `Campaign` | `ownerUserId?`, `visibility` (PRIVATE, GROUP or COMPANY), `groupId?` | Existing rows: `ownerUserId=createdBy`; visibility COMPANY (all members, today's behaviour). They are not company workspaces, so the new rules do not apply to them anyway. |
 | `Segment` (recipient lists) | `ownerUserId?`, `visibility` (PRIVATE or COMPANY) | Existing rows become COMPANY |
+| `Contact` | `ownerKey` (member user id for company contacts; `''` elsewhere); unique key becomes `(workspaceId, normalizedEmail, ownerKey)` (Phase A completion, see [07-company-contacts.md](07-company-contacts.md)) | Existing rows get `''`; the new key accepts exactly the rows the old one did |
+| `CompanySendingPolicy` | `personContactLimit?` | null (no company limit) |
 | `SenderGrant` | Optional `groupId` (only if OD-3 groups are approved) | none |
 | `SendingDomain` | none required. Optional `connectionStatusCache` for the simplified status, if computing it per request proves slow. | none |
 

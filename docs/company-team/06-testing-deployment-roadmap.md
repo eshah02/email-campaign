@@ -185,7 +185,7 @@ Exit: everything green, plus a staging evidence pack, plus owner approval.
 | **OD-3** | Employee groups | Later (not in Phase A) |
 | **OD-4** | Default visibility of employee campaigns | PRIVATE (owner, assignees, admins) |
 | **OD-5** | New-employee defaults | `canSend=false`, `requiresApproval=true` |
-| **OD-6** | Contacts model | Shared company contact base; employee-owned lists; company-wide suppression |
+| **OD-6** | Contacts model | ~~Shared company contact base~~ **Superseded 2026-12-07:** private contacts per member, owner-limited lists, company-wide suppression ([07-company-contacts.md](07-company-contacts.md)) |
 | **OD-7** | Audit metadata may include domain names and company addresses | Yes |
 | **OD-8** | Preview grant recipients and duration | Staff and named pilots; at most 90 days |
 | **OD-9** | Personal Gmail in the module | Off (out of Phase A) |

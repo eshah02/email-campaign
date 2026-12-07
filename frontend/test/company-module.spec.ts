@@ -300,7 +300,7 @@ test('Sending rules and activity for admins; employees do not see the admin scre
  await expect(page.getByText('A company limit cannot be higher than what your access allows.')).toBeVisible();
  await page.getByLabel('Company daily limit').fill('800');await page.getByLabel('Can send campaigns').check();await page.getByRole('button',{name:'Save rules'}).click();
  await expect(page.getByText('Sending rules saved.')).toBeVisible();
- expect(s.writes[1].body).toEqual({defaultCanSend:true,defaultRequiresApproval:true,defaultCanSchedule:true,defaultCanImport:true,defaultDailyQuota:null,defaultMonthlyQuota:null,companyDailyLimit:800,companyMonthlyLimit:null,version:3});
+ expect(s.writes[1].body).toEqual({defaultCanSend:true,defaultRequiresApproval:true,defaultCanSchedule:true,defaultCanImport:true,defaultDailyQuota:null,defaultMonthlyQuota:null,companyDailyLimit:800,companyMonthlyLimit:null,personContactLimit:null,version:3});
  await page.getByRole('button',{name:'Activity'}).click();
  await expect(page.getByText('Jane Employee joined the company as an employee.')).toBeVisible();
  expect(s.errors).toEqual([]);
@@ -388,23 +388,111 @@ test('Campaigns: an admin approves from the waiting list; a blocked send is expl
  expect(s.errors).toEqual([]);
 });
 
-test('Recipient lists: create a tagged list and share it with the company',async({page})=>{
+test('Recipient lists: an admin creates a list of chosen people and shares it; lists show who can receive',async({page})=>{
  let lists:any[]=[];
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p,body)=>{
    const b=`/api/company/${CID}/lists`;
    if(p===b&&m==='GET')return {json:{lists}};
-   if(p===b&&m==='POST'){lists=[{id:'l1',name:body.name,description:'',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,canManage:true}];return {status:201,json:lists[0]};}
-   if(p===b+'/l1/visibility'){lists=[{...lists[0],visibility:body.visibility}];return {json:lists[0]};}
+   if(p===b&&m==='POST'){lists=[{id:'l1',name:body.name,description:'',visibility:'PRIVATE',kind:body.kind,canReceive:0,owner:{userId:'u1',name:'Owner'},mine:true,canManage:true,canShare:true,canAddContacts:body.kind==='MANUAL'},{id:'l2',name:'Sales leads',description:'',visibility:'PRIVATE',kind:'ALL',canReceive:12,owner:{userId:'u2',name:'Jane'},mine:false,canManage:true,canShare:false,canAddContacts:false}];return {status:201,json:lists[0]};}
+   if(p===b+'/l1/visibility'){lists=[{...lists[0],visibility:body.visibility},lists[1]];return {json:lists[0]};}
    return null;
   }});
  await page.goto('/#company');await page.getByRole('button',{name:'Recipient lists'}).click();
  await expect(page.getByText('No recipient lists yet.')).toBeVisible();
- await page.getByLabel('List name').fill('Winter list');await page.getByLabel('Only people with this tag (optional)').fill('winter');
+ await expect(page.getByLabel('Only the people I choose')).toBeChecked();
+ await page.getByLabel('List name').fill('Winter list');
  await page.getByRole('button',{name:'Create list'}).click();await expect(page.getByText('List created.')).toBeVisible();
- await expect(page.getByText('Only you and the people working on it')).toBeVisible();
- await page.getByRole('button',{name:'Share with the company'}).click();await expect(page.getByText('Everyone in the company')).toBeVisible();
- expect(s.writes.map(w=>w.body)).toEqual([{name:'Winter list',tag:'winter'},{visibility:'COMPANY'}]);expect(s.errors).toEqual([]);
+ await expect(page.getByText(/People you choose · 0 people can receive emails · Only you and the people working on it/)).toBeVisible();
+ await expect(page.getByText(/All your contacts · 12 people can receive emails · By Jane/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Share with the company: Sales leads'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Share with the company: Winter list'}).click();await expect(page.getByText(/Everyone in the company/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Make private: Winter list'})).toBeVisible();
+ expect(s.writes.map(w=>w.body)).toEqual([{name:'Winter list',kind:'MANUAL'},{visibility:'COMPANY'}]);expect(s.errors).toEqual([]);
+});
+
+const contact=(id:string,email:string,extra:any={})=>({id,email,firstName:'',lastName:'',status:'SUBSCRIBED',statusText:'Can receive your emails',canReceive:true,lists:[],owner:{userId:'u1',name:'Owner'},mine:true,addedAt:'2026-12-05T00:00:00Z',...extra});
+function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;people?:any[]}){
+ return async(m:string,p:string,body:any)=>{
+  const b=`/api/company/${CID}`;
+  if(p===b+'/contacts'&&m==='GET')return {json:{contacts:state.contacts,total:state.contacts.length,page:1,pageSize:50,viewing:'u1',myContacts:state.contacts.filter(c=>c.mine).length,contactLimit:50000,canAdd:state.canAdd,people:state.people||[]}};
+  if(p===b+'/lists'&&m==='GET')return {json:{lists:state.lists}};
+  if(p===b+'/contacts'&&m==='POST'){state.contacts=[contact('c'+(state.contacts.length+1),body.email,{firstName:body.firstName}),...state.contacts];return {status:201,json:{id:'cx',doNotEmail:false,message:'Contact added.'}};}
+  if(p===b+'/contacts/import/preview')return {status:201,json:{filename:body.filename,headers:['Email','First name','Phone'],total:3,sample:[['ann@example.test','Ann','1'],['ben@example.test','Ben','2'],['bad','X','3']],mapping:{email:'Email',firstName:'First name'}}};
+  if(p===b+'/contacts/import')return {status:201,json:{added:2,alreadyThere:0,doNotEmail:0,invalid:1,repeated:0,total:3,problems:[{row:4,email:'bad',problem:'This is not a valid email address.'}],moreProblems:0}};
+  if(p===b+'/lists/l1/contacts')return {status:201,json:{ok:true,changed:body.contactIds.length}};
+  if(p===b+'/do-not-email'&&m==='GET')return {json:state.dne};
+  if(p===b+'/do-not-email'&&m==='POST')return {status:201,json:{ok:true,message:'This address will not receive any email from your company.'}};
+  if(p===b+'/do-not-email/remove')return {status:201,json:{ok:true,message:'Address taken off the do-not-email list. Its contacts stay unsubscribed until the person agrees again.'}};
+  return null;
+ };
+}
+
+test('Contacts (employee): add with agreement, import a file into a list, add people to a list and stop emailing an address',async({page})=>{
+ const state={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true},{id:'l9',name:'Company list',kind:'ALL',mine:false}],dne:{total:3,canView:false,canRemove:false,entries:[]}};
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
+ await expect(page.getByText('Your contacts are private to you. Other employees cannot see them or send to them.')).toBeVisible();
+ await expect(page.getByText('1 of 50,000 contacts')).toBeVisible();
+ await expect(page.getByRole('combobox',{name:'Show contacts of'})).toHaveCount(0);
+ // Add one contact: the button stays off until agreement is confirmed and explained.
+ await page.getByRole('textbox',{name:'Email address'}).fill('amy@example.test');await page.getByLabel('First name (optional)').fill('Amy');
+ const addButton=page.getByRole('button',{name:'Add contact'});await expect(addButton).toBeDisabled();
+ await page.getByLabel('This person agreed to receive emails from our company').check();await page.locator('#cc-add-source').fill('Signed up at the shop');
+ await addButton.click();await expect(page.locator('.flash-success')).toHaveText('Contact added.');
+ await expect(page.getByRole('cell',{name:'amy@example.test',exact:true})).toBeVisible();
+ // Import a file.
+ await page.getByLabel('File to import').setInputFiles({name:'people.csv',mimeType:'text/csv',buffer:Buffer.from('Email,First name,Phone\nann@example.test,Ann,1\nben@example.test,Ben,2\nbad,X,3\n')});
+ await page.getByRole('button',{name:'Read file'}).click();
+ await expect(page.getByText('The file has 3 people.')).toBeVisible();
+ await expect(page.getByRole('table',{name:'First rows of the file'}).getByRole('cell',{name:'ann@example.test'})).toBeVisible();
+ await expect(page.getByLabel('Email address column')).toHaveValue('Email');await expect(page.getByLabel('First name column (optional)')).toHaveValue('First name');await expect(page.getByLabel('Last name column (optional)')).toHaveValue('');
+ await page.getByLabel('Add everyone to list (optional)').selectOption('l1');
+ const importButton=page.getByRole('button',{name:'Import contacts'});await expect(importButton).toBeDisabled();
+ await page.getByLabel('These people agreed to receive emails from our company').check();await page.locator('#cc-import-source').fill('Newsletter sign-up form');
+ await importButton.click();
+ await expect(page.getByRole('heading',{name:'Import finished'})).toBeVisible();await expect(page.getByText('2 new contacts added.')).toBeVisible();await expect(page.getByText('Row 4 (bad): This is not a valid email address.')).toBeVisible();
+ // Add selected people to a list (only the member's own manual lists are offered).
+ await page.getByRole('checkbox',{name:'Select zoe@example.test'}).check();
+ await expect(page.getByRole('combobox',{name:'Choose a list'}).locator('option')).toHaveText(['Choose a list','Spring list']);
+ await page.getByRole('combobox',{name:'Choose a list'}).selectOption('l1');await page.getByRole('button',{name:'Add to list'}).click();
+ await expect(page.locator('.flash-success')).toHaveText('1 contact updated.');
+ // Do-not-email: employees can add but not see the list.
+ await expect(page.getByText('3 addresses are on the list.')).toBeVisible();await expect(page.getByText('Only company admins can see the addresses on this list.')).toBeVisible();
+ await page.getByLabel('Address to stop emailing').fill('angry@example.test');await page.getByRole('button',{name:'Add to do-not-email list'}).click();
+ await expect(page.getByText('This address will not receive any email from your company.')).toBeVisible();
+ const paths=s.writes.map(w=>w.path.replace(`/api/company/${CID}`,''));
+ expect(paths).toEqual(['/contacts','/contacts/import/preview','/contacts/import','/lists/l1/contacts','/do-not-email']);
+ expect(s.writes[0].body).toEqual({email:'amy@example.test',firstName:'Amy',lastName:'',consentConfirmed:true,consentSource:'Signed up at the shop'});
+ expect(s.writes[1].body.filename).toBe('people.csv');expect(Buffer.from(s.writes[1].body.file,'base64').toString()).toContain('ann@example.test');
+ expect({...s.writes[2].body,file:undefined}).toEqual({filename:'people.csv',file:undefined,mapping:{email:'Email',firstName:'First name'},consentConfirmed:true,consentSource:'Newsletter sign-up form',listId:'l1'});
+ expect(s.writes[3].body).toEqual({contactIds:['c0']});expect(s.writes[4].body).toEqual({email:'angry@example.test'});
+ expect(await a11yProblems(page)).toEqual([]);
+ expect(s.errors).toEqual([]);
+});
+
+test('Contacts (admin): look at everyone read-only, manage the do-not-email list; without permission employees cannot add',async({page})=>{
+ const state={contacts:[contact('c1','sam@example.test',{mine:false,owner:{userId:'u2',name:'Jane'},status:'DO_NOT_EMAIL',statusText:'On the company do-not-email list',canReceive:false})],canAdd:true,lists:[],people:[{userId:'u2',name:'Jane',contacts:1}],
+  dne:{total:2,canView:true,canRemove:true,matching:2,page:1,pageSize:50,entries:[{email:'sam@example.test',reason:'manual',reasonText:'Added by your company',canRemove:true,addedAt:'2026-12-05T00:00:00Z'},{email:'gone@example.test',reason:'unsubscribed',reasonText:'Unsubscribed',canRemove:false,addedAt:'2026-12-04T00:00:00Z'}]}};
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
+ await expect(page.getByText(/As an admin you can also look at everyone’s contacts, but you cannot change them\./)).toBeVisible();
+ await expect(page.getByRole('combobox',{name:'Show contacts of'}).locator('option')).toHaveText(['Me','Everyone','Jane (1)']);
+ await page.getByRole('combobox',{name:'Show contacts of'}).selectOption('all');
+ await expect(page.getByText('You are looking at someone else’s contacts. You cannot change them.')).toBeVisible();
+ await expect(page.getByRole('columnheader',{name:'Belongs to'})).toBeVisible();await expect(page.getByRole('checkbox',{name:'Select sam@example.test'})).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Add a contact'})).toHaveCount(0);
+ await expect(page.getByRole('cell',{name:'Unsubscribed'})).toBeVisible();await expect(page.getByText('Must stay',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Take sam@example.test off the list'}).click();
+ await expect(page.getByText(/Address taken off the do-not-email list/)).toBeVisible();
+ expect(s.writes.map(w=>[w.path.replace(`/api/company/${CID}`,''),w.body])).toEqual([['/do-not-email/remove',{email:'sam@example.test'}]]);
+ expect(await a11yProblems(page)).toEqual([]);
+ // An employee without the permission sees why they cannot add contacts.
+ state.canAdd=false;s.companies[0]={...s.companies[0],role:'EMPLOYEE',isAdmin:false};
+ await page.reload();await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
+ await expect(page.getByText('You cannot add or import contacts yet. Ask a company admin for permission.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Import a file'})).toHaveCount(0);
+ expect(s.errors).toEqual([]);
 });
 
 test('Admin overview, reports and audit log',async({page})=>{

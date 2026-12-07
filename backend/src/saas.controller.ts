@@ -272,7 +272,7 @@ export class SaaSController {
     protectOrigin(req);
     await this.member(req,workspaceId,CONTACT_EDITORS);
     const email=normalizedEmail(body?.email);
-    if (await this.db.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
+    if (await this.db.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
     const requestedStatus=contactStatus(body?.status,'PENDING');
     let status=requestedStatus;
     const consent=body?.consent;
@@ -322,7 +322,7 @@ export class SaaSController {
     const current=await this.db.contact.findFirst({where:{id:contactId,workspaceId}});
     if (!current) fail(404,'Contact not found');
     const email=body?.email === undefined ? current.email : normalizedEmail(body.email);
-    if (email.toLowerCase()!==current.normalizedEmail && await this.db.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
+    if (email.toLowerCase()!==current.normalizedEmail && await this.db.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
     if (email!==current.normalizedEmail && ['UNSUBSCRIBED','BOUNCED','COMPLAINED'].includes(current.status)) fail(409,'A protected contact email cannot be changed');
     const status=contactStatus(body?.status,current.status);
     const suppression=await this.db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}}});
@@ -518,7 +518,7 @@ export class SaaSController {
         update:{}
       });
       const status: ContactStatus=suppression.reason==='complaint' ? 'COMPLAINED' : suppression.reason==='hard_bounce' ? 'BOUNCED' : 'UNSUBSCRIBED';
-      const contact=await tx.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}}});
+      const contact=await tx.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}}});
       if (contact && contact.status!==status) await tx.consentEvent.create({data:{workspaceId,contactId:contact.id,status,source}});
       await tx.contact.updateMany({where:{workspaceId,normalizedEmail:email,status:{not:status}},data:{status}});
       return suppression;

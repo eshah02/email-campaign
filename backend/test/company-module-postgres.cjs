@@ -305,7 +305,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('employee',cp+'/activity')).status,403);
    const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
    assert.ok(feed.includes('New Hire joined the company as an employee.'),feed.join('\n'));
-   assert.ok(feed.some(x=>/^Company owner removed New Hire and moved their work to Company employee\.$/.test(x)),feed.join('\n'));
+   assert.ok(feed.some(x=>/^Company owner removed New Hire and moved their campaigns, lists and contacts to Company employee\.$/.test(x)),feed.join('\n'));
    assert.ok(feed.includes('Company admin suspended Company employee.'));
    assert.ok(feed.every(x=>!/company\.[a-z]|undefined|null|EDITOR|workspace/i.test(x)),'no technical words in the feed');
    for(const action of ['company.employee.invited','company.employee.permissions_changed','company.employee.role_changed','company.employee.removed','company.employee.invitation_cancelled','company.policy.updated'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action}}),action);
@@ -328,12 +328,16 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('outsider',cp+'/campaigns')).status,404);
    // Editor options: an employee only sees their own addresses.
    const opts=await good('employee',cp+'/campaign-options');assert.deepEqual(opts.addresses.map(a=>a.email),['jane@mail.acme.example.test']);
-   // Lists: private by default for employees, shared contact base.
-   const list=await good('employee',cp+'/lists','POST',{name:'Winter list',tag:'winter'});assert.equal(list.visibility,'PRIVATE');assert.equal(list.mine,true);
-   assert.equal((await request('employee',cp+'/lists','POST',{name:'Bad',tag:''})).status,400);
+   // Lists: always private to their creator and limited to the creator's own contacts.
+   const list=await good('employee',cp+'/lists','POST',{name:'Winter list'});assert.equal(list.visibility,'PRIVATE');assert.equal(list.mine,true);assert.equal(list.kind,'MANUAL');assert.equal(list.canShare,false);
+   assert.equal((await request('employee',cp+'/lists','POST',{name:'Bad',kind:'TAG'})).status,400);
+   const empShare=await request('employee',cp+'/lists','POST',{name:'Shared by employee',visibility:'COMPANY'});assert.equal(empShare.status,403,'employees cannot share lists');assert.equal(empShare.data.code,'COMPANY_ADMIN_REQUIRED');
+   assert.equal((await request('employee',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'})).status,403);
    assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id),'another employee cannot see a private list');
    assert.ok((await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id));
-   const ownerList=await good('owner',cp+'/lists','POST',{name:'Everyone'});assert.equal(ownerList.visibility,'COMPANY');
+   let ownerList=await good('owner',cp+'/lists','POST',{name:'Everyone',kind:'ALL'});assert.equal(ownerList.visibility,'PRIVATE','admin lists start private too');assert.equal(ownerList.kind,'ALL');
+   const notOwn=await request('owner',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(notOwn.status,403,'an admin cannot share an employee’s list');assert.equal(notOwn.data.code,'LIST_SHARE_OWN_ONLY');
+   ownerList=await good('owner',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(ownerList.visibility,'COMPANY');
    assert.ok((await good('admin',cp+'/lists')).lists.some(l=>l.id===ownerList.id),'company lists are visible to employees');
    assert.equal((await request('admin',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'PRIVATE'})).status,403);
    // Editing.
@@ -482,6 +486,139 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const unscheduled=await request('owner',cp+'/campaigns/'+d.id+'/unschedule','POST',{version:d.version});assert.equal(unscheduled.status,409);assert.equal(unscheduled.data.message,'This campaign is not scheduled.');
    const dupList=await request('employee',cp+'/lists','POST',{name:'Winter list'});assert.equal(dupList.status,409);assert.equal(dupList.data.code,'LIST_NAME_TAKEN');
    const longList=await request('employee',cp+'/lists','POST',{name:'x'.repeat(101)});assert.equal(longList.status,400);assert.equal(longList.data.message,'Enter a list name of up to 100 characters.');
+  });
+
+  await t.test('Contacts: private per member, file import, manual lists, the company do-not-email list and the engine privacy rule',async()=>{
+   const cp='/company/'+company.id,secondId=await userId('co-admin@example.test');
+   const {compileRules}=require('../dist/audience/rules'),{consentWhere}=require('../dist/audience/audience.service'),rules=require('../dist/sending/company-rules');
+   await resetLimits();
+   const set=(u,data)=>db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:u}},data});
+   const ok={consentConfirmed:true,consentSource:'Signed up in our shop'};
+   const csv=text=>({filename:'people.csv',file:Buffer.from(text).toString('base64')});
+   // Permission: "Can add and import contacts".
+   await set(secondId,{canImportRecipients:false});
+   let r=await request('admin',cp+'/contacts','POST',{email:'x@example.test',...ok});assert.equal(r.status,403);assert.equal(r.data.code,'NO_CONTACT_PERMISSION');
+   assert.equal((await request('admin',cp+'/contacts/import/preview','POST',csv('Email\na@example.test\n'))).status,403);
+   assert.equal((await good('admin',cp+'/contacts')).canAdd,false);
+   await set(secondId,{canImportRecipients:true});
+   // Agreement is required and recorded.
+   r=await request('employee',cp+'/contacts','POST',{email:'shared@example.test'});assert.equal(r.status,400);assert.equal(r.data.code,'CONSENT_REQUIRED');
+   assert.equal((await request('employee',cp+'/contacts','POST',{email:'shared@example.test',consentConfirmed:true,consentSource:'x'})).status,400);
+   assert.equal((await request('employee',cp+'/contacts','POST',{email:'not-an-email',...ok})).status,400);
+   const added=await good('employee',cp+'/contacts','POST',{email:'Shared@Example.test',firstName:'Sam',...ok});assert.equal(added.doNotEmail,false);assert.equal(added.message,'Contact added.');
+   const row=await db.contact.findUniqueOrThrow({where:{id:added.id},include:{consentEvents:true}});
+   assert.deepEqual([row.ownerKey,row.normalizedEmail,row.status,row.consentSource],[employeeId,'shared@example.test','SUBSCRIBED','Signed up in our shop']);assert.equal(row.consentEvents[0].status,'SUBSCRIBED');
+   const dup=await request('employee',cp+'/contacts','POST',{email:'shared@example.test',...ok});assert.equal(dup.status,409);assert.equal(dup.data.code,'CONTACT_EXISTS');
+   // Another employee keeps the same address independently and privately.
+   const theirs=await good('admin',cp+'/contacts','POST',{email:'shared@example.test',firstName:'Other',...ok});assert.notEqual(theirs.id,added.id);
+   assert.deepEqual((await good('employee',cp+'/contacts')).contacts.map(c=>[c.email,c.firstName,c.mine]),[['shared@example.test','Sam',true]]);
+   assert.deepEqual((await good('admin',cp+'/contacts')).contacts.map(c=>[c.email,c.firstName]),[['shared@example.test','Other']]);
+   r=await request('employee',cp+'/contacts?owner='+secondId);assert.equal(r.status,403,'employees cannot look at anyone else’s contacts');
+   assert.equal((await request('employee',cp+'/contacts?owner=all')).status,403);
+   assert.equal((await request('employee',cp+'/contacts/'+theirs.id,'PATCH',{firstName:'Hacked'})).status,404);
+   assert.equal((await request('employee',cp+'/contacts/'+theirs.id+'/remove','POST')).status,404);
+   assert.equal((await request('outsider',cp+'/contacts')).status,404);
+   // Admin oversight: their own contacts by default, everyone's on request, read-only.
+   let view=await good('owner',cp+'/contacts');assert.equal(view.total,0);assert.equal(view.viewing,ownerId);
+   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,2);assert.ok(view.contacts.every(c=>!c.mine));
+   assert.deepEqual(view.people.map(p=>[p.userId,p.contacts]).sort(),[[employeeId,1],[secondId,1]].sort());
+   assert.deepEqual((await good('owner',cp+'/contacts?owner='+employeeId)).contacts.map(c=>c.firstName),['Sam']);
+   assert.equal((await request('owner',cp+'/contacts/'+added.id,'PATCH',{firstName:'X'})).status,404,'admins cannot change an employee’s contacts');
+   // Manual list + file import into it.
+   const spring=await good('employee',cp+'/lists','POST',{name:'May list'});assert.equal(spring.kind,'MANUAL');assert.equal(spring.canAddContacts,true);assert.equal(spring.canReceive,0);
+   const file=csv('Email,First name,Last name\nalice@example.test,Alice,A\nbad-email,X,Y\nALICE@example.test,Dup,Dup\nbob@example.test,Bob,B\nshared@example.test,S,S\n,No,Email\n');
+   const pv=await good('employee',cp+'/contacts/import/preview','POST',file);
+   assert.deepEqual(pv.mapping,{email:'Email',firstName:'First name',lastName:'Last name'});assert.equal(pv.total,6);assert.equal(pv.sample.length,5);
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:employeeId}}),1,'a preview saves nothing');
+   assert.equal((await request('employee',cp+'/contacts/import','POST',{...file,mapping:pv.mapping})).status,400,'agreement is required to import');
+   assert.equal((await request('employee',cp+'/contacts/import','POST',{...file,mapping:{email:'Nope'},...ok})).status,400);
+   assert.equal((await request('employee',cp+'/contacts/import','POST',{...file,mapping:pv.mapping,listId:theirs.id,...ok})).status,404);
+   const badFile=await request('employee',cp+'/contacts/import/preview','POST',{filename:'people.txt',file:'aGk='});assert.equal(badFile.status,400);assert.equal(badFile.data.message,'Choose a CSV file or an Excel (.xlsx) file.');
+   const imp=await good('employee',cp+'/contacts/import','POST',{...file,mapping:pv.mapping,listId:spring.id,...ok});
+   assert.deepEqual([imp.added,imp.alreadyThere,imp.invalid,imp.repeated,imp.total,imp.doNotEmail],[2,1,2,1,6,0]);
+   assert.deepEqual(imp.problems.map(p=>[p.row,p.problem]),[[3,'This is not a valid email address.'],[4,'This email address appears earlier in the file.'],[7,'This row has no email address.']]);
+   let mine=await good('employee',cp+'/contacts?list='+spring.id);assert.deepEqual(mine.contacts.map(c=>c.email).sort(),['alice@example.test','bob@example.test','shared@example.test'],'imported and existing contacts are on the list');
+   assert.ok(mine.contacts.every(c=>c.lists.some(l=>l.id===spring.id)&&c.canReceive));
+   assert.equal((await good('employee',cp+'/lists')).lists.find(l=>l.id===spring.id).canReceive,3);
+   assert.equal((await db.contact.findFirstOrThrow({where:{workspaceId:company.id,ownerKey:employeeId,normalizedEmail:'alice@example.test'}})).firstName,'Alice');
+   // List membership: only your own contacts on your own lists; nobody else sees the list.
+   assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===spring.id));
+   assert.equal((await request('admin',cp+'/lists/'+spring.id+'/contacts','POST',{contactIds:[theirs.id]})).status,404);
+   assert.equal((await request('employee',cp+'/lists/'+spring.id+'/contacts','POST',{contactIds:[theirs.id]})).status,404,'another person’s contact cannot be added');
+   const bob=mine.contacts.find(c=>c.email==='bob@example.test');
+   assert.equal((await good('employee',cp+'/lists/'+spring.id+'/contacts/remove','POST',{contactIds:[bob.id]})).changed,1);
+   assert.equal((await good('employee',cp+'/contacts?list='+spring.id)).total,2);
+   assert.equal((await good('employee',cp+'/lists/'+spring.id+'/contacts','POST',{contactIds:[bob.id]})).changed,1);
+   const everything=await good('employee',cp+'/lists','POST',{name:'All my contacts',kind:'ALL'});assert.equal(everything.canReceive,3);assert.equal(everything.canAddContacts,false);
+   // The engine privacy rule: a list only ever reaches its owner's contacts.
+   const seg=await db.segment.findUniqueOrThrow({where:{id:spring.id}});
+   const reach=await db.contact.findMany({where:{AND:[compileRules(seg.filterJson,company.id),consentWhere(company.id)]}});
+   assert.equal(reach.length,3);assert.ok(reach.every(c=>c.ownerKey===employeeId),'the other employee’s copy of shared@ is never reached');
+   assert.equal(rules.companyListOwner(seg.filterJson),employeeId);
+   const ruleJob=f=>({workspaceId:company.id,actorUserId:employeeId,snapshot:{audienceFilter:f}});
+   assert.ok(!(await rules.companyDispatchRule(db,ruleJob(seg.filterJson),false)).errors.includes('COMPANY_LIST_UNSCOPED'));
+   assert.ok((await rules.companyDispatchRule(db,ruleJob({field:'status',operator:'equals',value:'SUBSCRIBED'}),false)).errors.includes('COMPANY_LIST_UNSCOPED'),'a whole-company audience is refused at every dispatch step');
+   // A campaign on the private list: approved revision freezes the owner rule; nobody else can pick the list.
+   const jane=(await good('employee',cp+'/campaign-options')).addresses[0];
+   let d=await good('employee',cp+'/campaigns','POST',{name:'Spring news'});
+   d=await good('employee',cp+'/campaigns/'+d.id,'PATCH',{subject:'Spring',message:'Hello.',senderAddressId:jane.id,segmentId:spring.id,version:d.version});
+   const other=await good('admin',cp+'/campaigns','POST',{name:'Nosy'});
+   const nosy=await request('admin',cp+'/campaigns/'+other.id,'PATCH',{segmentId:spring.id,version:other.version});assert.equal(nosy.status,403);assert.equal(nosy.data.code,'LIST_NOT_VISIBLE');
+   d=await good('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});
+   d=await good('owner',cp+'/campaigns/'+d.id+'/approve','POST',{version:d.version});
+   const rev=await db.campaignRevision.findUniqueOrThrow({where:{campaignId_version:{campaignId:d.id,version:d.version}}});
+   assert.equal(rules.companyListOwner(rev.snapshot.audienceFilter),employeeId,'the approved revision keeps the owner rule');
+   const blocked=await request('employee',cp+'/campaigns/'+d.id+'/send','POST',{version:d.version});assert.equal(blocked.status,400);assert.equal(blocked.data.code,'SEND_BLOCKED');
+   assert.match(blocked.data.message,/EmailGenZ has paused all sending/);assert.doesNotMatch(blocked.data.message,/recipient list cannot be used/,'the private list passes the engine privacy rule');
+   assert.equal(await db.campaignSendJob.count({where:{workspaceId:company.id,campaignId:d.id}}),0,'the platform hold stays on: nothing is sent');
+   // Company-wide do-not-email list.
+   await good('admin',cp+'/contacts','POST',{email:'bob@example.test',...ok});
+   const sup=await good('employee',cp+'/do-not-email','POST',{email:'Bob@Example.test'});assert.equal(sup.message,'This address will not receive any email from your company.');
+   for(const owner of [employeeId,secondId]){const c=await db.contact.findFirstOrThrow({where:{workspaceId:company.id,ownerKey:owner,normalizedEmail:'bob@example.test'}});assert.equal(c.status,'UNSUBSCRIBED',owner);}
+   const bobView=(await good('admin',cp+'/contacts')).contacts.find(c=>c.email==='bob@example.test');assert.equal(bobView.status,'DO_NOT_EMAIL');assert.equal(bobView.canReceive,false);
+   assert.equal((await good('employee',cp+'/lists')).lists.find(l=>l.id===spring.id).canReceive,2,'a suppressed contact leaves every list');
+   let dne=await good('employee',cp+'/do-not-email');assert.deepEqual([dne.canView,dne.entries.length],[false,0]);assert.ok(dne.total>=1);
+   dne=await good('owner',cp+'/do-not-email');assert.ok(dne.entries.some(e=>e.email==='bob@example.test'&&e.reason==='manual'&&e.canRemove));
+   const late=await good('owner',cp+'/contacts','POST',{email:'bob@example.test',...ok});assert.equal(late.doNotEmail,true);assert.match(late.message,/do-not-email list/);
+   assert.equal((await db.contact.findUniqueOrThrow({where:{id:late.id}})).status,'UNSUBSCRIBED','a new contact on the list never becomes sendable');
+   await db.$transaction(tx=>app.get(SendingService).suppress(tx,company.id,'alice@example.test','unsubscribed','test'));
+   r=await request('owner',cp+'/do-not-email/remove','POST',{email:'alice@example.test'});assert.equal(r.status,409);assert.equal(r.data.code,'SUPPRESSION_PERMANENT');
+   assert.equal((await request('employee',cp+'/do-not-email/remove','POST',{email:'bob@example.test'})).status,403);
+   await good('owner',cp+'/do-not-email/remove','POST',{email:'bob@example.test'});
+   assert.equal((await db.contact.findFirstOrThrow({where:{workspaceId:company.id,ownerKey:employeeId,normalizedEmail:'bob@example.test'}})).status,'UNSUBSCRIBED','contacts stay unsubscribed until they agree again');
+   // Contact limit per employee (admins are not limited by the company setting).
+   const pol=await good('owner',cp+'/policy');
+   await good('owner',cp+'/policy','PATCH',{personContactLimit:4,version:pol.policy.version});
+   assert.equal((await good('employee',cp+'/contacts')).contactLimit,4);
+   r=await request('employee',cp+'/contacts/import','POST',{...csv('Email\nc1@example.test\nc2@example.test\n'),mapping:{email:'Email'},...ok});assert.equal(r.status,409);assert.equal(r.data.code,'CONTACT_LIMIT_REACHED');assert.match(r.data.message,/You can add 1 more\./);
+   await good('employee',cp+'/contacts','POST',{email:'c1@example.test',...ok});
+   r=await request('employee',cp+'/contacts','POST',{email:'c2@example.test',...ok});assert.equal(r.status,409);assert.equal(r.data.code,'CONTACT_LIMIT_REACHED');
+   assert.equal((await request('owner',cp+'/policy','PATCH',{personContactLimit:0,version:pol.policy.version+1})).status,400);
+   await good('owner',cp+'/policy','PATCH',{personContactLimit:null,version:pol.policy.version+1});
+   const c1=(await good('employee',cp+'/contacts?q=c1')).contacts;assert.equal(c1.length,1);
+   await good('employee',cp+'/contacts/'+c1[0].id,'PATCH',{firstName:'Cee'});
+   await good('employee',cp+'/contacts/'+c1[0].id+'/remove','POST');assert.equal((await good('employee',cp+'/contacts?q=c1')).total,0);
+   // Removal hands contacts and lists to the person taking over; an address they already have stays with the former member.
+   const inv=await good('owner',cp+'/invitations','POST',{email:'co-temp@example.test'});
+   await register(app,good,'temp',{email:'co-temp@example.test',password:pw,name:'Temp'});const tempId=await userId('co-temp@example.test');
+   await good('temp','/invitations/accept','POST',{token:inv.developmentInviteToken});
+   await good('temp',cp+'/contacts','POST',{email:'temp1@example.test',...ok});await good('temp',cp+'/contacts','POST',{email:'shared@example.test',...ok});
+   const tempList=await good('temp',cp+'/lists','POST',{name:'Temp list',kind:'ALL'});
+   const removed=await good('owner',cp+'/employees/'+tempId+'/remove','POST',{confirm:true,reassignTo:employeeId});assert.equal(removed.contacts,1);
+   assert.ok(await db.contact.findFirst({where:{workspaceId:company.id,ownerKey:employeeId,normalizedEmail:'temp1@example.test'}}));
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:employeeId,normalizedEmail:'shared@example.test'}}),1,'no duplicate is created');
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:tempId}}),1);
+   const moved=await db.segment.findUniqueOrThrow({where:{id:tempList.id}});assert.equal(moved.ownerUserId,employeeId);assert.equal(rules.companyListOwner(moved.filterJson),employeeId);
+   // The database refuses a duplicate for the same owner; individual workspaces keep one shared contact base.
+   await assert.rejects(db.contact.create({data:{workspaceId:company.id,ownerKey:employeeId,email:'alice@example.test',normalizedEmail:'alice@example.test'}}),e=>e.code==='P2002');
+   // Dashboards, activity and audit.
+   const o=await good('owner',cp+'/overview');assert.ok(o.counts.contacts>=8);assert.ok(o.counts.doNotEmail>=1);
+   const me=await good('employee',cp+'/me');assert.ok(me.contacts.total>=4);assert.ok(me.contacts.canReceive>=2&&me.contacts.canReceive<me.contacts.total);
+   const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
+   for(const line of ['Company employee imported a file and added 2 contacts.','Company employee added an address to the company do-not-email list.','Company owner took an address off the company do-not-email list.','Company employee added 1 contact to the recipient list “May list”.','Company employee deleted a contact.'])assert.ok(feed.includes(line),line+'\n'+feed.slice(0,20).join('\n'));
+   assert.ok(feed.filter(x=>/contact|do-not-email/.test(x)).every(x=>!/@|company[.][a-z]|undefined|null/.test(x)),'contact activity never shows anyone’s addresses');
+   for(const action of ['company.contact.added','company.contact.imported','company.contact.removed','company.list.contacts_added','company.list.contacts_removed','company.suppression.added','company.suppression.removed'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action}}),action);
+   await resetLimits();
   });
 
   await t.test('A1: an owner can create at most five companies',async()=>{

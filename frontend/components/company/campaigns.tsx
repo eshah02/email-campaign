@@ -12,7 +12,7 @@ type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person
 type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
 type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string }[]; people: Person[] };
 type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
-type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; canManage: boolean };
+type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canAddContacts: boolean };
 
 const c = copy.campaigns, e = copy.editor;
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
@@ -169,10 +169,10 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
   </div>;
 }
 
-export function ListsView({ companyId, canUsePlan }: { companyId: string; canUsePlan: boolean }) {
+export function ListsView({ companyId, canUsePlan, isAdmin, onOpenContacts }: { companyId: string; canUsePlan: boolean; isAdmin: boolean; onOpenContacts?: (listId: string) => void }) {
   const t = copy.lists;
   const [lists, setLists] = useState<List[] | null>(null);
-  const [form, setForm] = useState({ name: '', tag: '' });
+  const [form, setForm] = useState<{ name: string; kind: 'MANUAL' | 'ALL' }>({ name: '', kind: 'MANUAL' });
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -187,15 +187,23 @@ export function ListsView({ companyId, canUsePlan }: { companyId: string; canUse
       <h3 id="company-lists-title">{t.title}</h3><p className="muted">{t.intro}</p>
       {!lists.length && <p>{t.empty}</p>}
       <ul className="company-address-list">{lists.map(l => <li key={l.id}>
-        <div><strong>{l.name}</strong>{l.mine && <> <span className="badge badge-pending">{t.mineLabel}</span></>}<br /><small>{l.owner ? c.ownedBy(l.owner.name) + ' · ' : ''}{l.visibility === 'PRIVATE' ? c.private : c.company}</small></div>
-        {l.canManage && <div className="company-actions"><button className="button button-ghost" disabled={!!busy} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: l.visibility === 'PRIVATE' ? 'COMPANY' : 'PRIVATE' })), copy.saved)}>{l.visibility === 'PRIVATE' ? t.shareCompany : t.makePrivate}</button></div>}
+        <div><strong>{l.name}</strong>{l.mine && <> <span className="badge badge-pending">{t.mineLabel}</span></>}<br />
+          <small>{t.kindLabel(l.kind === 'MANUAL')} · {t.canReceive(l.canReceive ?? 0)} · {l.owner && !l.mine ? c.ownedBy(l.owner.name) + ' · ' : ''}{l.visibility === 'PRIVATE' ? c.private : c.company}</small></div>
+        <div className="company-actions">
+          {l.canAddContacts && onOpenContacts && <button className="button button-ghost" onClick={() => onOpenContacts(l.id)} aria-label={`${t.openContacts}: ${l.name}`}>{t.openContacts}</button>}
+          {l.canShare && l.visibility === 'PRIVATE' && <button className="button button-ghost" disabled={!!busy} title={t.shareHelp} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: 'COMPANY' })), copy.saved)} aria-label={`${t.shareCompany}: ${l.name}`}>{t.shareCompany}</button>}
+          {isAdmin && l.visibility === 'COMPANY' && <button className="button button-ghost" disabled={!!busy} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: 'PRIVATE' })), copy.saved)} aria-label={`${t.makePrivate}: ${l.name}`}>{t.makePrivate}</button>}
+        </div>
       </li>)}</ul>
+      <p className="muted"><small>{t.privateNote}</small></p>
     </section>
     {canUsePlan && <section className="panel company-panel" aria-labelledby="company-list-create">
       <h3 id="company-list-create">{t.createTitle}</h3>
-      <form className="form-stack" onSubmit={ev => { ev.preventDefault(); run('create', () => companyApi(base, send('POST', { name: form.name.trim(), ...(form.tag.trim() ? { tag: form.tag.trim() } : {}) })).then(() => setForm({ name: '', tag: '' })), t.created); }}>
+      <form className="form-stack" onSubmit={ev => { ev.preventDefault(); run('create', () => companyApi(base, send('POST', { name: form.name.trim(), kind: form.kind })).then(() => setForm({ name: '', kind: 'MANUAL' })), t.created); }}>
         <div className="company-field"><label htmlFor="cl-name">{t.name}</label><input id="cl-name" required maxLength={100} value={form.name} onChange={ev => setForm(f => ({ ...f, name: ev.target.value }))} /></div>
-        <div className="company-field"><label htmlFor="cl-tag">{t.tag}</label><input id="cl-tag" maxLength={120} value={form.tag} onChange={ev => setForm(f => ({ ...f, tag: ev.target.value }))} aria-describedby="cl-tag-help" /><small id="cl-tag-help">{t.tagHelp}</small></div>
+        <fieldset className="company-radios"><legend>{t.kindLegend}</legend>
+          {([['MANUAL', t.kindManual, t.kindManualHelp], ['ALL', t.kindAll, t.kindAllHelp]] as const).map(([k, label, help]) => <label key={k}><input type="radio" name="cl-kind" checked={form.kind === k} onChange={() => setForm(f => ({ ...f, kind: k }))} /><span><strong>{label}</strong><br /><small>{help}</small></span></label>)}
+        </fieldset>
         <div className="company-actions"><button className="button button-primary" disabled={!!busy || !form.name.trim()}>{t.create}</button></div>
       </form>
     </section>}

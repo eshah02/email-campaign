@@ -11,7 +11,7 @@ type Person = { userId: string; name: string; email: string; role: 'OWNER' | 'AD
 type Invitation = { id: string; email: string; role: 'ADMIN' | 'EMPLOYEE'; expiresAt: string; permissions: (Permissions & { addresses: number }) | null; cancellable: boolean };
 type Limits = { companyDaily: number | null; companyMonthly: number | null; accessDaily: number | null; accessMonthly: number | null };
 type PeopleList = { people: Person[]; invitations: Invitation[]; limits: Limits; maxPeople: number; seatsUsed: number; canInvite: boolean };
-type Policy = { defaultCanSend: boolean; defaultRequiresApproval: boolean; defaultCanSchedule: boolean; defaultCanImport: boolean; defaultDailyQuota: number | null; defaultMonthlyQuota: number | null; companyDailyLimit: number | null; companyMonthlyLimit: number | null; version: number };
+type Policy = { defaultCanSend: boolean; defaultRequiresApproval: boolean; defaultCanSchedule: boolean; defaultCanImport: boolean; defaultDailyQuota: number | null; defaultMonthlyQuota: number | null; companyDailyLimit: number | null; companyMonthlyLimit: number | null; personContactLimit?: number | null; version: number };
 type SharedAddress = { id: string; email: string; displayName: string; kind: string; status: string };
 
 const p = copy.people;
@@ -203,7 +203,7 @@ export function PolicyView({ companyId, editable }: { companyId: string; editabl
   const load = useCallback(async () => {
     try {
       const r = await companyApi<NonNullable<typeof data>>(base); setData(r);
-      const x = r.policy; setForm({ defaultCanSend: x.defaultCanSend, defaultRequiresApproval: x.defaultRequiresApproval, defaultCanSchedule: x.defaultCanSchedule, defaultCanImport: x.defaultCanImport, defaultDailyQuota: text(x.defaultDailyQuota), defaultMonthlyQuota: text(x.defaultMonthlyQuota), companyDailyLimit: text(x.companyDailyLimit), companyMonthlyLimit: text(x.companyMonthlyLimit) });
+      const x = r.policy; setForm({ defaultCanSend: x.defaultCanSend, defaultRequiresApproval: x.defaultRequiresApproval, defaultCanSchedule: x.defaultCanSchedule, defaultCanImport: x.defaultCanImport, defaultDailyQuota: text(x.defaultDailyQuota), defaultMonthlyQuota: text(x.defaultMonthlyQuota), companyDailyLimit: text(x.companyDailyLimit), companyMonthlyLimit: text(x.companyMonthlyLimit), personContactLimit: text(x.personContactLimit) });
     } catch (e) { setMessage({ error: errorText(e) }); }
   }, [base]);
   useEffect(() => { load(); }, [load]);
@@ -213,7 +213,7 @@ export function PolicyView({ companyId, editable }: { companyId: string; editabl
     e.preventDefault(); setBusy(true); setMessage({});
     const n = (k: string) => numberOrNull(String(form[k]));
     try {
-      await companyApi(base, send('PATCH', { defaultCanSend: form.defaultCanSend, defaultRequiresApproval: form.defaultRequiresApproval, defaultCanSchedule: form.defaultCanSchedule, defaultCanImport: form.defaultCanImport, defaultDailyQuota: n('defaultDailyQuota'), defaultMonthlyQuota: n('defaultMonthlyQuota'), companyDailyLimit: n('companyDailyLimit'), companyMonthlyLimit: n('companyMonthlyLimit'), version: data!.policy.version }));
+      await companyApi(base, send('PATCH', { defaultCanSend: form.defaultCanSend, defaultRequiresApproval: form.defaultRequiresApproval, defaultCanSchedule: form.defaultCanSchedule, defaultCanImport: form.defaultCanImport, defaultDailyQuota: n('defaultDailyQuota'), defaultMonthlyQuota: n('defaultMonthlyQuota'), companyDailyLimit: n('companyDailyLimit'), companyMonthlyLimit: n('companyMonthlyLimit'), personContactLimit: n('personContactLimit'), version: data!.policy.version }));
       setMessage({ ok: t.saved }); await load();
     } catch (err) { setMessage({ error: errorText(err) }); } finally { setBusy(false); }
   }
@@ -236,6 +236,9 @@ export function PolicyView({ companyId, editable }: { companyId: string; editabl
           <NumberField id="pol-daily" label={t.defaultDaily} help={pt.quotaHelp} value={String(form.defaultDailyQuota ?? '')} onChange={set('defaultDailyQuota')} />
           <NumberField id="pol-monthly" label={t.defaultMonthly} value={String(form.defaultMonthlyQuota ?? '')} onChange={set('defaultMonthlyQuota')} />
         </div>
+      </fieldset>
+      <fieldset className="company-checks" disabled={!editable}><legend>{t.contactsTitle}</legend>
+        <NumberField id="pol-contacts" label={t.contactLimit} help={t.contactLimitHelp} value={String(form.personContactLimit ?? '')} onChange={set('personContactLimit')} />
       </fieldset>
       {message.error && <p className="form-error" role="alert">{message.error}</p>}
       {message.ok && <p className="form-success" role="status">{message.ok}</p>}

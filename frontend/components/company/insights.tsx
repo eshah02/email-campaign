@@ -6,7 +6,7 @@ import { copy } from './copy';
 
 type Overview = {
   checklist: { key: string; done: boolean }[];
-  counts: { people: number; active: number; suspended: number; invitations: number; domains: number; connectedDomains: number; addresses: number; readyAddresses: number; waitingApprovals: number };
+  counts: { people: number; active: number; suspended: number; invitations: number; domains: number; connectedDomains: number; addresses: number; readyAddresses: number; waitingApprovals: number; contacts?: number; doNotEmail?: number };
   campaigns: { status: string; statusText: string; count: number }[];
   sending: { paused: boolean; today: { used: number; limit: number | null }; period: { used: number; limit: number | null }; people: { userId: string; name: string; status: string; canSend: boolean; today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }[] };
 };
@@ -39,6 +39,8 @@ export function AdminOverview({ companyId }: { companyId: string }) {
       <dt>{t.domains}</dt><dd>{n.connectedDomains}</dd>
       <dt>{t.addresses}</dt><dd>{n.readyAddresses}</dd>
       <dt>{t.waiting}</dt><dd>{n.waitingApprovals}</dd>
+      {n.contacts !== undefined && <><dt>{t.contacts}</dt><dd>{n.contacts}</dd></>}
+      {n.doNotEmail !== undefined && <><dt>{t.doNotEmail}</dt><dd>{n.doNotEmail}</dd></>}
     </dl></section>
     <section className="panel company-panel" aria-labelledby="ov-sending"><h3 id="ov-sending">{t.sendingTitle}</h3>
       {s.paused && <p className="company-hint" role="note">{t.paused}</p>}
@@ -97,7 +99,7 @@ export function AuditView({ companyId }: { companyId: string }) {
   </section>;
 }
 
-type Me = { role: string; permissions: { canSend: boolean; requiresApproval: boolean; canSchedule: boolean; dailyQuota: number | null; monthlyQuota: number | null }; addresses: { total: number; ready: number }; campaigns: Record<'drafts' | 'changesRequested' | 'waiting' | 'approved', { id: string; name: string; statusText: string }[]> & { total: number }; usage: { today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }; sendingIncluded: boolean };
+type Me = { role: string; permissions: { canSend: boolean; requiresApproval: boolean; canSchedule: boolean; dailyQuota: number | null; monthlyQuota: number | null }; contacts?: { total: number; canReceive: number }; addresses: { total: number; ready: number }; campaigns: Record<'drafts' | 'changesRequested' | 'waiting' | 'approved', { id: string; name: string; statusText: string }[]> & { total: number }; usage: { today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }; sendingIncluded: boolean };
 
 export function EmployeeOverview({ companyId, companyName, onCampaigns }: { companyId: string; companyName: string; onCampaigns: () => void }) {
   const m = copy.me;
@@ -114,6 +116,7 @@ export function EmployeeOverview({ companyId, companyName, onCampaigns }: { comp
         {p.canSend && p.canSchedule && <li>{m.canSchedule}</li>}
         {p.dailyQuota !== null && <li>{m.dailyLimit(u.today, p.dailyQuota)}</li>}
         {p.monthlyQuota !== null && <li>{m.monthlyLimit(u.period, p.monthlyQuota)}</li>}
+        {data.contacts && <li>{m.contacts(data.contacts.total, data.contacts.canReceive)}</li>}
         <li>{m.addresses(data.addresses.ready)}</li>
         {!data.sendingIncluded && <li>{m.sendingLocked}</li>}
       </ul>
