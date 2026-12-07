@@ -31,7 +31,7 @@ Per-part details, test lists and self-review notes are in [`phase-a-checkpoints.
 | `0ace78e` | A4 Employees and permissions |
 | `0531569` | A5 Campaigns, lists, approvals and sending rules |
 | `ad8bdb2` | A6 Admin overview, reports and audit log |
-| *(A7 commit — see `git log`)* | A7 Employee dashboard, copy review, accessibility, this report |
+| `b2d2ec0` | A7 Employee dashboard, copy review, accessibility, this report |
 
 Scope versus base: 47 files outside `docs/`, +5,159 / −22 lines (A7 adds a little more).
 
