@@ -7,13 +7,13 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
  const target=new URL(process.env.DATABASE_URL);assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,process.env.CAMPAIGNOS_DISPOSABLE_QA==='true'?process.env.CAMPAIGNOS_QA_PORT:'5432');assert.notEqual(target.port,'5432');assert.match(target.pathname,/^\/campaignos_launch_\d{13}_[a-f0-9]{10}$/);
  const schema='company_module_'+Date.now(),root=new PrismaClient();await root.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);await root.$disconnect();target.searchParams.set('schema',schema);process.env.DATABASE_URL=target.href;
  const migration=spawnSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy'],{cwd:path.join(__dirname,'..'),env:process.env,encoding:'utf8',windowsHide:true});assert.equal(migration.status,0,'Isolated migration chain failed');
- Object.assign(process.env,{COMPANY_MODULE_ENABLED:'true',ENABLE_MANAGED_SENDING_ONBOARDING:'true',CAMPAIGN_RESEND_MANAGEMENT_KEY:'re_isolated_platform_management_key',CAMPAIGN_SENDING_SUSPENDED:'true',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false'});
+ Object.assign(process.env,{COMPANY_MODULE_ENABLED:'true',ENABLE_MANAGED_SENDING_ONBOARDING:'true',CAMPAIGN_RESEND_MANAGEMENT_KEY:'re_isolated_platform_management_key',CAMPAIGN_SENDING_SUSPENDED:'true',SENDER_CONFIRMATION_DURING_SUSPENSION:'true',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false'});
  for(const k of ['SENDER_GRANTS_ENFORCED','PLATFORM_ADMIN_USER_IDS','RESEND_MANAGED_WEBHOOK_ID','RESEND_MANAGED_WEBHOOK_SECRETS','AUTH_TRUST_PROXY_HOPS'])delete process.env[k];
  const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service');
  const app=await NestFactory.create(AppModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');app.useGlobalFilters(new ApiErrors());await app.listen(0,'127.0.0.1');const base=await app.getUrl(),db=app.get(Database);app.get(SendingService).stopPolling();
  // A2 fakes: no DNS or provider traffic leaves the process.
  const {SendingSetupService}=require('../dist/sending/sending-setup.service'),setup=app.get(SendingSetupService),{randomUUID}=require('node:crypto');
- let owned=false,providerVerified=false;const providerDomains=new Map(),hooks=new Map();
+ let owned=false,providerVerified=false;const confirmations=[];const providerDomains=new Map(),hooks=new Map();
  setup.inspect=async()=>({owned,spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'POLICY_PUBLISHED',checkedAt:new Date().toISOString()});
  setup.onboarding.discover=async()=>({id:'cloudflare',name:'Cloudflare',url:'https://dash.cloudflare.com/',automaticAvailable:false,method:'GUIDED',nameservers:[]});
  const providerView=d=>({...d,status:providerVerified?'verified':'pending',records:d.records.map(r=>({...r,status:providerVerified?'verified':'pending'}))});
@@ -28,7 +28,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
   if(p==='/webhooks'){const hook={id:randomUUID(),signing_secret:'whsec_'+Buffer.alloc(32,9).toString('base64'),endpoint:b.endpoint,events:b.events,status:'enabled'};hooks.set(hook.id,hook);return Response.json(hook)}
   throw Error('Unexpected provider fixture operation '+init.method+' '+p);
  };
- setup.resend.fetcher=async(url,init)=>{const p=new URL(url).pathname;if(p.startsWith('/domains/'))return Response.json(providerView(providerDomains.get(p.split('/')[2])));if(p.startsWith('/webhooks/'))return Response.json(hooks.get(p.split('/')[2]));throw Error('No email is sent in the company suite')};
+ setup.resend.fetcher=async(url,init)=>{const p=new URL(url).pathname;if(p.startsWith('/domains/'))return Response.json(providerView(providerDomains.get(p.split('/')[2])));if(p.startsWith('/webhooks/'))return Response.json(hooks.get(p.split('/')[2]));const b=JSON.parse(init.body);if(p==='/emails'&&b.tags?.[0]?.value==='sender_confirmation'){confirmations.push(new URL(b.text.match(/https:\/\/\S+/)[0]));return Response.json({id:randomUUID()})}throw Error('No campaign email is sent in the company suite')};
  const cookies={};
  async function request(actor,route,method='GET',body,headers={}){const response=await fetch(base+'/api'+route,{method,headers:{Origin:'http://localhost:3000','Content-Type':'application/json',...(cookies[actor]?{Cookie:cookies[actor]}:{}),...headers},...(body!==undefined?{body:typeof body==='string'?body:JSON.stringify(body)}:{})});if(response.headers.get('set-cookie'))cookies[actor]=response.headers.get('set-cookie').split(';')[0];return {status:response.status,data:(response.headers.get('content-type')||'').includes('json')?await response.json():await response.text()}}
  async function good(...args){const response=await request(...args);assert.ok(response.status<300,'Expected success: '+response.status+' '+JSON.stringify(response.data));return response.data}
@@ -165,6 +165,56 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('outsider','/company/'+other.id+'/domains/'+d.id)).status,404,'another company never sees this domain');
    assert.equal((await request('outsider','/company/'+company.id+'/domains/'+d.id)).status,404);
    for(const action of ['company.domain.added','company.domain.checked','company.domain.disconnected','company.domain.reconnected','company.sending.allowed'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action,actorUserId:ownerId}}),action);
+   await resetLimits();
+  });
+
+  await t.test('A3: sender addresses on connected domains, mailbox confirmation, per-employee assignment and the engine rule',async()=>{
+   const ap='/company/'+company.id+'/addresses',dp='/company/'+company.id+'/domains';
+   await resetLimits();
+   assert.deepEqual(await good('employee',ap),{addresses:[]});
+   const denied=await request('employee',ap,'POST',{localPart:'x',domainId:company.id,kind:'SHARED',sharedReason:'Marketing team inbox'});assert.equal(denied.status,403);assert.equal(denied.data.code,'COMPANY_ADMIN_REQUIRED');
+   const domain=(await good('owner',dp)).domains.find(d=>d.domain==='mail.acme.example.test');
+   let d=await good('owner',dp+'/'+domain.id+'/check','POST');for(let i=0;i<3&&!d.usable;i++){await resetLimits();d=await good('owner',dp+'/'+domain.id+'/check','POST');}assert.equal(d.usable,true,JSON.stringify(d.technical));
+   let list=await good('owner',ap);assert.equal(list.canCreate,true);assert.deepEqual(list.connectedDomains.map(x=>x.domain),['mail.acme.example.test']);assert.ok(list.people.some(p=>p.userId===employeeId&&p.role==='EMPLOYEE'));assert.equal(list.hasPostalAddress,true);
+   assert.equal((await request('owner',ap,'POST',{localPart:'news',domainId:domain.id,kind:'SHARED'})).status,400,'a shared address needs a reason');
+   assert.equal((await request('owner',ap,'POST',{localPart:'bad address',domainId:domain.id,kind:'SHARED',sharedReason:'Marketing team inbox'})).status,400);
+   const news2=await request('owner',ap,'POST',{localPart:'news',domainId:(await good('owner',dp)).domains.find(x=>x.domain==='news.acme.example.test').id,kind:'SHARED',sharedReason:'Marketing team inbox'});assert.equal(news2.status,409);assert.equal(news2.data.code,'DOMAIN_NOT_CONNECTED','addresses only on connected domains');
+   const dup=await request('owner',ap,'POST',{localPart:'news',domainId:domain.id,kind:'SHARED',sharedReason:'Marketing team inbox'});assert.equal(dup.status,409);assert.equal(dup.data.code,'ADDRESS_EXISTS');
+   const shared=await good('owner',ap,'POST',{localPart:'hello',domainId:domain.id,displayName:'Acme News',kind:'SHARED',sharedReason:'Marketing team inbox, managed by Jane'});
+   assert.equal(shared.email,'hello@mail.acme.example.test');assert.equal(shared.kind,'SHARED');assert.equal(shared.status,'NEEDS_CONFIRMATION');assert.equal(shared.replyTo,'hello@acme.example');
+   assert.equal((await request('owner',ap+'/'+shared.id+'/assign','POST',{userId:employeeId})).status,409,'an unconfirmed address cannot be assigned');
+   const notApproved=await request('owner',ap+'/'+shared.id+'/send-confirmation','POST');assert.equal(notApproved.status,403,'EmailGenZ approval is still required before any confirmation email');
+   await db.workspaceSendingSetting.update({where:{workspaceId:company.id},data:{platformApprovedAt:new Date(),platformApprovedBy:staffId}});
+   await resetLimits();
+   const sent=await good('owner',ap+'/'+shared.id+'/send-confirmation','POST');assert.equal(sent.status,'WAITING_FOR_CONFIRMATION');assert.equal(sent.confirmationSent,true);
+   const link=confirmations.pop();assert.equal(link.pathname,'/api/public/sender-confirmation');
+   const confirmed=await fetch(base+'/api/public/sender-confirmation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:link.searchParams.get('token')})});assert.equal(confirmed.status,201);
+   assert.equal((await good('owner',ap)).addresses.find(a=>a.id===shared.id).status,'READY');
+   assert.equal((await good('employee',ap)).addresses.length,0,'employees only see addresses given to them');
+   const assigned=await good('owner',ap+'/'+shared.id+'/assign','POST',{userId:employeeId});assert.deepEqual(assigned.assigned.map(a=>a.userId),[employeeId]);
+   let mine=await good('employee',ap);assert.deepEqual(mine.addresses.map(a=>[a.email,a.usable]),[['hello@mail.acme.example.test',true]]);assert.equal(mine.addresses[0].assigned,undefined,'employees do not see who else has an address');assert.equal(mine.people,undefined);
+   const {senderAuthorizationIssues}=require('../dist/sending/sender-authorization');
+   const relay=(await db.senderAddress.findUniqueOrThrow({where:{id:shared.id}})).relayId;
+   assert.deepEqual(await senderAuthorizationIssues(db,{workspaceId:company.id,senderId:shared.id,relayId:relay,actorUserId:employeeId,mode:'RESEND',sender:{email:shared.email}}),[],'the sending engine authorizes the employee for an assigned company address');
+   assert.deepEqual(await senderAuthorizationIssues(db,{workspaceId:company.id,senderId:shared.id,relayId:relay,actorUserId:ownerId,mode:'RESEND',sender:{email:shared.email}}),['SENDER_NOT_AUTHORIZED_FOR_ACTOR'],'admins also need the address assigned to them');
+   const personal=await good('owner',ap,'POST',{localPart:'jane',domainId:domain.id,kind:'PERSONAL',ownerUserId:employeeId});assert.equal(personal.kind,'PERSONAL');assert.equal(personal.owner.userId,employeeId);
+   mine=await good('employee',ap);assert.equal(mine.addresses.find(a=>a.id===personal.id).waitingForMe,true);
+   await resetLimits();await good('owner',ap+'/'+personal.id+'/send-confirmation','POST');
+   const plink=confirmations.pop();assert.equal(plink.pathname,'/api/public/personal-mailbox-confirmation');
+   const byAdmin=await request('owner','/sending/personal-mailbox-confirmation','POST',{token:plink.searchParams.get('token')},{Accept:'application/json'});assert.ok(byAdmin.status>=400,'an admin cannot confirm an employee mailbox');
+   const byOwner=await request('employee','/sending/personal-mailbox-confirmation','POST',{token:plink.searchParams.get('token')},{Accept:'application/json'});assert.ok(byOwner.status<300,JSON.stringify(byOwner.data));
+   assert.equal((await request('owner',ap+'/'+personal.id+'/assign','POST',{userId:ownerId})).status,409,'a personal address belongs to one employee');
+   await good('owner',ap+'/'+personal.id+'/assign','POST',{userId:employeeId});
+   mine=await good('employee',ap);assert.deepEqual(mine.addresses.map(a=>[a.email,a.usable]).sort(),[['hello@mail.acme.example.test',true],['jane@mail.acme.example.test',true]]);
+   await good('owner',ap+'/'+shared.id+'/unassign','POST',{userId:employeeId});
+   assert.equal((await request('owner',ap+'/'+shared.id+'/unassign','POST',{userId:employeeId})).status,404);
+   mine=await good('employee',ap);assert.deepEqual(mine.addresses.map(a=>a.email),['jane@mail.acme.example.test']);
+   const off=await good('owner',ap+'/'+shared.id+'/disable','POST');assert.equal(off.status,'OFF');
+   assert.equal((await request('owner',ap+'/'+shared.id+'/disable','POST')).status,409);
+   const blocked=await request('owner',dp+'/'+domain.id+'/disconnect','POST');assert.equal(blocked.status,409,'the personal address keeps the domain in use');
+   const other=(await good('outsider','/company/context')).companies[0];await resetLimits();await good('staff','/platform/company-grants','POST',{companyId:other.id,reason:'Isolation fixture',days:1});
+   assert.equal((await request('outsider','/company/'+other.id+'/addresses/'+shared.id+'/assign','POST',{userId:employeeId})).status,404,'another company cannot touch this address');
+   for(const action of ['company.address.created','company.address.confirmation_sent','company.address.assigned','company.address.unassigned','company.address.disabled'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action,actorUserId:ownerId}}),action);
    await resetLimits();
   });
 

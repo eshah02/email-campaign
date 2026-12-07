@@ -5,6 +5,7 @@ import { SendingSetupService } from '../sending/sending-setup.service';
 import { isPlatformAdmin } from '../sending/sending-policy';
 import { CompanyService } from './company.service';
 import { CompanyDomainsService } from './domains.service';
+import { CompanyAddressesService } from './addresses.service';
 import { companyCopy } from './copy';
 import { bad } from './validate';
 
@@ -13,7 +14,7 @@ import { bad } from './validate';
 // workspaces by the AuthGuard.
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly setup: SendingSetupService) {}
 
   private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
@@ -48,6 +49,15 @@ export class CompanyController {
   @Post('company/:c/domains/:id/check') async domainCheck(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.check(await this.ctx(req, c, true), id); }
   @Post('company/:c/domains/:id/disconnect') async domainDisconnect(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.disconnect(await this.ctx(req, c, true), id); }
   @Post('company/:c/domains/:id/reconnect') async domainReconnect(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.domains.reconnect(await this.ctx(req, c, true), id); }
+
+  // A3 Sender addresses (admins manage; employees see only their own usable addresses).
+  @Get('company/:c/addresses') async addressList(@Req() req: Request, @Param('c') c: string) { return this.addresses.list(await this.ctx(req, c, false)); }
+  @Post('company/:c/addresses') async addressCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.addresses.create(await this.ctx(req, c, true), b); }
+  @Post('company/:c/addresses/:id/send-confirmation') async addressConfirm(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.addresses.sendConfirmation(await this.ctx(req, c, true), id); }
+  @Post('company/:c/addresses/:id/assign') async addressAssign(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.addresses.assign(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/addresses/:id/unassign') async addressUnassign(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.addresses.unassign(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/addresses/:id/disable') async addressDisable(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.addresses.setEnabled(await this.ctx(req, c, true), id, false); }
+  @Post('company/:c/addresses/:id/enable') async addressEnable(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.addresses.setEnabled(await this.ctx(req, c, true), id, true); }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }

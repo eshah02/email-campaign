@@ -175,3 +175,58 @@ test('Domain Connection: employees have no Domains tab; disconnect is blocked wh
  await expect(page2.getByText('Turn off the company addresses on this domain before disconnecting it.')).toBeVisible();
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
+
+const PEOPLE=[{userId:'u1',name:'Owner',email:'owner@example.test',role:'OWNER'},{userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'EMPLOYEE'}];
+function address(over:any={}){return {id:'a1',email:'news@mail.acme.example',displayName:'Acme News',replyTo:'',domain:'mail.acme.example',kind:'SHARED',status:'NEEDS_CONFIRMATION',statusText:{title:'Needs confirmation',detail:'Send a confirmation email so we know your company controls this mailbox.'},owner:null,usable:false,version:1,assigned:[],...over};}
+
+test('Sender addresses: create a shared address, send the confirmation, give an employee access and remove it',async({page})=>{
+ let rows:any[]=[];
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,features:['company.access','company.identities']}}],
+  domainApi:async(m,p,body)=>{
+   const base=`/api/company/${CID}/addresses`;
+   if(p===base&&m==='GET')return {json:{addresses:rows,people:PEOPLE,connectedDomains:[{id:'d1',domain:'mail.acme.example'}],hasPostalAddress:true,canCreate:true}};
+   if(p===base&&m==='POST'){rows=[address({email:`${body.localPart}@mail.acme.example`,displayName:body.displayName})];return {status:201,json:rows[0]};}
+   if(p===base+'/a1/send-confirmation'){rows=[{...rows[0],status:'READY',statusText:{title:'Ready',detail:'This address is confirmed.'},usable:true}];return {json:rows[0]};}
+   if(p===base+'/a1/assign'){rows=[{...rows[0],assigned:[{grantId:'g1',userId:body.userId,name:'Jane Employee'}]}];return {json:rows[0]};}
+   if(p===base+'/a1/unassign'){rows=[{...rows[0],assigned:[]}];return {json:rows[0]};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('button',{name:'Sender addresses'}).click();
+ await expect(page.getByText('No addresses yet.')).toBeVisible();
+ await page.getByLabel('Address',{exact:true}).fill('news');await page.getByLabel('Sender name').fill('Acme News');
+ await expect(page.getByLabel('Shared address')).toBeChecked();
+ await page.getByLabel('Who controls this mailbox?').fill('Marketing team inbox, managed by Jane');
+ await page.getByRole('button',{name:'Create address'}).click();
+ await expect(page.getByText('Address created. Send a confirmation email next.')).toBeVisible();
+ await page.getByRole('button',{name:'Send confirmation email'}).click();
+ await expect(page.getByText('We sent a confirmation email to news@mail.acme.example.')).toBeVisible();
+ await page.getByRole('button',{name:'Give access'}).click();
+ const dialog=page.getByRole('dialog');await expect(dialog.getByRole('heading',{name:'Who can send from news@mail.acme.example?'})).toBeVisible();
+ await dialog.getByLabel('Person').selectOption('u2');await dialog.getByRole('button',{name:'Give access'}).click();
+ await expect(page.getByText('Jane Employee')).toBeVisible();
+ await page.getByRole('button',{name:'Remove Jane Employee'}).click();await expect(page.getByText('Nobody yet')).toBeVisible();
+ expect(s.writes.map(w=>w.method+' '+w.path.replace(`/api/company/${CID}`,''))).toEqual(['POST /addresses','POST /addresses/a1/send-confirmation','POST /addresses/a1/assign','POST /addresses/a1/unassign']);
+ expect(s.writes[0].body).toEqual({localPart:'news',domainId:'d1',kind:'SHARED',displayName:'Acme News',sharedReason:'Marketing team inbox, managed by Jane'});
+ expect(s.writes[2].body).toEqual({userId:'u2'});
+ expect(s.errors).toEqual([]);
+});
+
+test('Sender addresses: creation is explained when no domain is connected',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,features:['company.access','company.identities']}}],
+  domainApi:async(m,p)=>p===`/api/company/${CID}/addresses`?{json:{addresses:[],people:PEOPLE,connectedDomains:[],hasPostalAddress:true,canCreate:false}}:null});
+ await page.goto('/#company');await page.getByRole('button',{name:'Sender addresses'}).click();
+ await expect(page.getByText('Connect a company domain first. Addresses can only be created on connected domains.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Create address'})).toHaveCount(0);
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('My addresses: an employee sees only usable addresses and a plain hint for their own unconfirmed one',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>p===`/api/company/${CID}/addresses`?{json:{addresses:[{...address({status:'READY',usable:true}),assigned:undefined,version:undefined},{...address({id:'a2',email:'jane@mail.acme.example',displayName:'Jane',kind:'PERSONAL',owner:PEOPLE[1],status:'WAITING_FOR_CONFIRMATION'}),assigned:undefined,version:undefined,waitingForMe:true}]}}:null});
+ await page.goto('/#company');await expect(page.getByRole('button',{name:'Domains'})).toHaveCount(0);
+ await page.getByRole('button',{name:'My addresses'}).click();
+ await expect(page.getByText('Ready to use')).toBeVisible();
+ await expect(page.getByText('Check the inbox for jane@mail.acme.example and open the confirmation link while signed in to EmailGenZ.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Give access'})).toHaveCount(0);await expect(page.getByRole('button',{name:'Create address'})).toHaveCount(0);
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});

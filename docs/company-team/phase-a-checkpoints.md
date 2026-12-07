@@ -79,3 +79,34 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - No secrets: the records shown are public DNS values; provider keys and webhook secrets never leave the engine.
 - Engine error messages that pass through (for example "Ask your workspace administrator…") still use individual-workspace wording in a few rare 409 cases. To be covered in the A7 copy review.
 - The test suite sets `CAMPAIGN_SENDING_SUSPENDED=true`; the platform hold stays on throughout.
+
+---
+
+## A3 — Sender Addresses
+
+### Delivered
+| Area | What was built |
+|---|---|
+| API | `GET /api/company/:c/addresses` (admins: every address, the people list, connected domains; employees: only addresses they can use, plus their own personal address while it awaits their confirmation). Admin only: `POST …/addresses`, `POST …/:id/send-confirmation`, `POST …/:id/assign`, `POST …/:id/unassign`, `POST …/:id/disable`, `POST …/:id/enable`. Create, confirmation, assign and enable need `company.identities`. |
+| Engine reuse | Existing identity creation (`saveIdentity`), classification (`SenderGrants.classify`), mailbox confirmation (`requestConfirmation` and the existing public and personal confirmation links), grants and revocation. Addresses are created only on a **connected** company domain, using that domain's EmailGenZ-managed connection (OD-13). Gmail never appears (OD-9). |
+| Shared and personal | Shared: the admin gives a reason (who controls the mailbox), the mailbox holder confirms through the "shared mailbox" link, then the admin gives employees access. Personal: assigned to one employee, who confirms it themselves while signed in (an admin cannot confirm it for them), and only that employee can be given access. |
+| Engine change (one line, reviewed) | `SenderGrants.grant` previously allowed grants only for OWNER, ADMIN and CAMPAIGN_MANAGER. It now also allows **EDITOR in a COMPANY workspace** (company employees). The role list itself, every other rule, and send-time authorization (`senderAuthorizationIssues`, which never checked roles) are unchanged. `sender-authorization-postgres` 22/22. |
+| Rules | Postal address required (from Company settings); default sender name = legal company name; default reply address from the profile; duplicate addresses get a plain message; a failed classification removes the half-created address; turning an address off and back on requires a new confirmation (engine behaviour). |
+| Status | `READY`, `WAITING_FOR_CONFIRMATION`, `NEEDS_CONFIRMATION`, `OFF`, using the same confirmation rules the sending engine enforces. |
+| Audit actions | `company.address.created`, `company.address.confirmation_sent`, `company.address.assigned`, `company.address.unassigned`, `company.address.disabled`, `company.address.enabled` (plus the engine's own `sending.*` events). |
+| UI | Admin "Sender addresses": catalogue with status, kind, people with access (removable chips), send confirmation, give access (dialog), turn off and on, and a create form (address @ connected domain, sender name, reply address, shared or personal, person or reason) with plain explanations when creation is not possible. Employee "My addresses": usable addresses only, plus a hint for their own unconfirmed personal address. |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 419/419 (2 new in `company-addresses.test.cjs`) |
+| `company-module-postgres` | 9/9. A3 covers: employee denied; only connected domains; duplicate; EmailGenZ approval still required before any confirmation email; shared confirmation via the public link; personal confirmation only by the employee; assignment; the sending engine authorizes the employee and refuses an unassigned admin; unassign; turn off; domain disconnect still blocked; cross-company isolation; audit |
+| `sender-authorization-postgres` (engine regression) | 22/22 |
+| Playwright company smoke | 10/10 (3 new) |
+| Playwright UI regression | 89/89 |
+
+### Self-review notes
+- Confirmation emails go through the existing engine, which still requires EmailGenZ platform approval and respects every pause. In tests the provider is fake and captures the link; the suite enables `SENDER_CONFIRMATION_DURING_SUSPENSION` only inside the disposable test process.
+- Employees never receive the people list or other people's access lists.
+- Some engine refusal messages that pass through (for example "Confirm this sender mailbox before granting access to it.") use the engine's wording. To be covered in the A7 copy review.

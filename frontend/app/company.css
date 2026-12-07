@@ -84,3 +84,22 @@
 .company-details summary { cursor: pointer; font-weight: 600; }
 .company-details pre { overflow: auto; max-height: 320px; font-size: 11px; }
 .company-spf { margin-top: 12px; }
+/* A3 Sender addresses */
+.company-address-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 4px; }
+.company-address-list > li { display: flex; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border-soft); flex-wrap: wrap; align-items: flex-start; }
+.company-address-main { display: grid; gap: 8px; min-width: 0; flex: 1 1 360px; overflow-wrap: anywhere; }
+.company-people { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.company-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; }
+.company-chip button { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; display: grid; place-items: center; padding: 2px; border-radius: 50%; }
+.company-chip button:hover { color: var(--text); background: var(--surface-hover); }
+.company-chip .icon { width: 12px; height: 12px; }
+.company-address-field { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.company-address-field .company-field { flex: 1 1 200px; }
+.company-at { padding-top: 30px; font-weight: 700; color: var(--text-muted); }
+.company-radios { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+.company-radios legend { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.company-radios label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.company-radios label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.company-radios span { display: grid; gap: 2px; }
+.company-radios small { color: var(--text-muted); font-size: 12px; }
+.company-hint { margin: 0; max-width: 420px; font-size: 13px; color: var(--amber-text); }
