@@ -1,0 +1,203 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { Icon } from '../ui/primitives';
+import { companyApi, errorText, send } from './company-api';
+import { copy } from './copy';
+
+type Person = { userId: string; name: string };
+type Rights = { canEdit: boolean; canManage: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
+type Row = { id: string; name: string; subject: string; status: string; statusText: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; updatedAt: string; canEdit: boolean };
+type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person | null; comments: string; createdAt: string };
+type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
+type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string }[]; people: Person[] };
+type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
+type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; canManage: boolean };
+
+const c = copy.campaigns, e = copy.editor;
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+const badge = (s: string) => ['APPROVED', 'COMPLETED', 'SCHEDULED', 'SENDING', 'READY_TO_SEND'].includes(s) ? 'badge-subscribed' : ['CANCELLED', 'FAILED', 'CHANGES_REQUESTED'].includes(s) ? 'badge-unsubscribed' : 'badge-pending';
+
+function Flash({ notice, error, onClose }: { notice: string; error: string; onClose: () => void }) {
+  if (!notice && !error) return null;
+  return <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label={copy.close} onClick={onClose}><Icon name="close" /></button></div>;
+}
+
+export function CampaignsView({ companyId, isAdmin, canUsePlan }: { companyId: string; isAdmin: boolean; canUsePlan: boolean }) {
+  const [filter, setFilter] = useState<'all' | 'mine' | 'waiting'>('all');
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [inbox, setInbox] = useState<Inbox['items']>([]);
+  const [open, setOpen] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const base = `/company/${companyId}`;
+  const load = useCallback(async () => {
+    try {
+      const [list, approvals] = await Promise.all([companyApi<{ campaigns: Row[] }>(`${base}/campaigns${filter === 'all' ? '' : `?filter=${filter}`}`), isAdmin ? companyApi<Inbox>(`${base}/approvals`) : Promise.resolve({ items: [] })]);
+      setRows(list.campaigns); setInbox(approvals.items);
+    } catch (err) { setError(errorText(err)); }
+  }, [base, filter, isAdmin]);
+  useEffect(() => { load(); }, [load]);
+  async function create(ev: FormEvent) {
+    ev.preventDefault(); setBusy(true); setError('');
+    try { const d = await companyApi<Detail>(`${base}/campaigns`, send('POST', name.trim() ? { name: name.trim() } : {})); setName(''); setOpen(d.id); }
+    catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  }
+  if (open) return <CampaignEditor base={base} id={open} onBack={() => { setOpen(''); load(); }} />;
+  if (!rows) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
+  return <div className="company-module">
+    <Flash notice="" error={error} onClose={() => setError('')} />
+    {isAdmin && <section className="panel company-panel" aria-labelledby="company-inbox-title">
+      <h3 id="company-inbox-title">{c.approvalsTitle}</h3>
+      {!inbox.length ? <p className="muted">{c.approvalsEmpty}</p> : <ul className="company-address-list">{inbox.map(i => <li key={i.campaignId}>
+        <div><strong>{i.name}</strong><br /><small>{i.requestedBy ? c.requestedBy(i.requestedBy.name, formatDate(i.requestedAt)) : ''}</small></div>
+        <div className="company-actions"><button className="button button-primary" aria-label={c.openNamed(i.name)} onClick={() => setOpen(i.campaignId)}>{c.open}</button></div>
+      </li>)}</ul>}
+    </section>}
+    <section className="panel company-panel" aria-labelledby="company-campaigns-title">
+      <h3 id="company-campaigns-title">{c.title}</h3><p className="muted">{isAdmin ? c.adminIntro : c.intro}</p>
+      <div className="company-filters" role="group" aria-label={c.title}>{(['all', 'mine', 'waiting'] as const).map(f => <button key={f} className={`button ${filter === f ? 'button-secondary' : 'button-ghost'}`} aria-pressed={filter === f} onClick={() => setFilter(f)}>{c[f]}</button>)}</div>
+      {!rows.length && <p>{c.empty}</p>}
+      <ul className="company-address-list">{rows.map(r => <li key={r.id}>
+        <div><strong>{r.name}</strong> <span className={`badge ${badge(r.status)}`}>{r.statusText}</span><br /><small>{r.subject || '—'} · {r.owner ? c.ownedBy(r.owner.name) : ''} · {r.visibility === 'PRIVATE' ? c.private : c.company}</small></div>
+        <div className="company-actions"><button className="button button-secondary" aria-label={c.openNamed(r.name)} onClick={() => setOpen(r.id)}>{c.open}</button></div>
+      </li>)}</ul>
+      {canUsePlan && <form className="company-inline" onSubmit={create}>
+        <label htmlFor="new-campaign" className="sr-only">{c.nameNew}</label>
+        <input id="new-campaign" maxLength={200} placeholder={c.nameNew} value={name} onChange={ev => setName(ev.target.value)} />
+        <button className="button button-primary" disabled={busy}><Icon name="plus" />{busy ? c.creating : c.create}</button>
+      </form>}
+    </section>
+  </div>;
+}
+
+function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack: () => void }) {
+  const [d, setD] = useState<Detail | null>(null);
+  const [opts, setOpts] = useState<Options | null>(null);
+  const [form, setForm] = useState({ name: '', subject: '', heading: '', message: '', senderAddressId: '', segmentId: '' });
+  const [when, setWhen] = useState('');
+  const [person, setPerson] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const url = `${base}/campaigns/${id}`;
+  const fill = (x: Detail) => { setD(x); setForm({ name: x.name, subject: x.subject, heading: x.heading, message: x.message, senderAddressId: x.senderAddressId || '', segmentId: x.segmentId || '' }); };
+  const load = useCallback(async () => { try { const [x, o] = await Promise.all([companyApi<Detail>(url), companyApi<Options>(`${base}/campaign-options`)]); fill(x); setOpts(o); } catch (err) { setError(errorText(err)); } }, [url, base]);
+  useEffect(() => { load(); }, [load]);
+  if (!d || !opts) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={onBack}>{c.back}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
+  const r = d.rights, set = (k: keyof typeof form) => (ev: { target: { value: string } }) => setForm(f => ({ ...f, [k]: ev.target.value }));
+  async function run(key: string, fn: () => Promise<Detail>, done: string) {
+    setBusy(key); setError(''); setNotice('');
+    try { fill(await fn()); setNotice(done); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
+  }
+  const save = (ev: FormEvent) => { ev.preventDefault(); run('save', () => companyApi<Detail>(url, send('PATCH', { ...form, senderAddressId: form.senderAddressId || null, segmentId: form.segmentId || null, version: d.version })), e.saved); };
+  const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), e.done[action]); };
+  const sendBack = () => { const comments = window.prompt(e.sendBackPrompt); if (comments?.trim()) act('reject', { comments: comments.trim() }); };
+  async function schedule() {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    setBusy('schedule'); setError(''); setNotice('');
+    try { const s = await companyApi<Detail>(`${url}/schedule`, send('POST', { version: d!.version, localDateTime: when, timezone: zone })); fill(await companyApi<Detail>(`${url}/send`, send('POST', { version: s.version, scheduled: true }))); setNotice(e.done.schedule); }
+    catch (err) { setError(errorText(err)); await load(); } finally { setBusy(''); }
+  }
+  const editable = r.canEdit && ['DRAFT', 'CHANGES_REQUESTED', 'IN_REVIEW', 'APPROVED'].includes(d.status);
+  const waiting = d.status === 'IN_REVIEW' || d.status === 'PENDING_APPROVAL';
+  const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
+  return <div className="company-module">
+    <button className="button button-ghost company-back" onClick={onBack}>← {c.back}</button>
+    <Flash notice={notice} error={error} onClose={() => { setError(''); setNotice(''); }} />
+    <section className="panel company-panel" aria-labelledby="company-editor-title">
+      <h3 id="company-editor-title">{d.name}</h3>
+      <p className="muted">{e.status}: <span className={`badge ${badge(d.status)}`}>{d.statusText}</span>{d.owner ? <> · {c.ownedBy(d.owner.name)}</> : null}</p>
+      {!r.canEdit && <p className="company-hint" role="note">{e.readOnly}</p>}
+      {r.canEdit && !r.canSend && <p className="company-hint" role="note">{e.noSendPermission}</p>}
+      {r.canEdit && r.canSend && r.needsAdminApproval && <p className="muted"><small>{e.needsApproval}</small></p>}
+      {r.canEdit && r.canApprove && !r.needsAdminApproval && d.mine && <p className="muted"><small>{e.selfApprove}</small></p>}
+      <form className="form-stack" onSubmit={save}>
+        <fieldset className="company-checks" disabled={!editable}><legend>{e.details}</legend>
+          <div className="company-field"><label htmlFor="ce-name">{e.name}</label><input id="ce-name" required maxLength={200} value={form.name} onChange={set('name')} /></div>
+          <div className="company-field"><label htmlFor="ce-subject">{e.subject}</label><input id="ce-subject" maxLength={300} value={form.subject} onChange={set('subject')} aria-describedby="ce-subject-help" /><small id="ce-subject-help">{e.subjectHelp}</small></div>
+          <div className="company-field"><label htmlFor="ce-heading">{e.heading}</label><input id="ce-heading" maxLength={200} value={form.heading} onChange={set('heading')} /></div>
+          <div className="company-field"><label htmlFor="ce-message">{e.message}</label><textarea id="ce-message" rows={8} maxLength={20000} value={form.message} onChange={set('message')} aria-describedby="ce-message-help" /><small id="ce-message-help">{e.messageHelp}</small></div>
+          <div className="company-two">
+            <div className="company-field"><label htmlFor="ce-sender">{e.sender}</label>{opts.addresses.length ? <select id="ce-sender" value={form.senderAddressId} onChange={set('senderAddressId')} aria-describedby="ce-sender-help"><option value="">{e.chooseSender}</option>{opts.addresses.map(a => <option key={a.id} value={a.id}>{a.displayName} &lt;{a.email}&gt;</option>)}</select> : <p className="muted" id="ce-sender">{e.noSenders}</p>}<small id="ce-sender-help">{e.senderHelp}</small></div>
+            <div className="company-field"><label htmlFor="ce-list">{e.list}</label>{opts.lists.length ? <select id="ce-list" value={form.segmentId} onChange={set('segmentId')}><option value="">{e.chooseList}</option>{opts.lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select> : <p className="muted" id="ce-list">{e.noLists}</p>}</div>
+          </div>
+        </fieldset>
+        {editable && <div className="company-actions"><button className="button button-primary" disabled={!!busy}>{busy === 'save' ? copy.saving : e.save}</button></div>}
+      </form>
+    </section>
+
+    <section className="panel company-panel company-campaign-actions" aria-label={e.status}>
+      <div className="company-actions">
+        {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={!!busy} onClick={() => act('request-approval')}>{e.askApproval}</button>}
+        {waiting && r.canApprove && <button className="button button-primary" disabled={!!busy} onClick={() => act('approve')}>{e.approve}</button>}
+        {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={!!busy} onClick={sendBack}>{e.sendBack}</button>}
+        {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={!!busy} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
+        {d.status === 'SCHEDULED' && r.canSchedule && <button className="button button-secondary" disabled={!!busy} onClick={() => act('unschedule')}>{e.unschedule}</button>}
+        {['SENDING', 'READY_TO_SEND'].includes(d.status) && r.canEdit && <button className="button button-secondary" disabled={!!busy} onClick={() => act('pause')}>{e.pause}</button>}
+        {d.status === 'PAUSED' && r.canSend && <button className="button button-secondary" disabled={!!busy} onClick={() => act('resume')}>{e.resume}</button>}
+        {r.canEdit && !['CANCELLED', 'COMPLETED'].includes(d.status) && <button className="button button-ghost" disabled={!!busy} onClick={() => act('cancel', {}, e.cancelConfirm)}>{e.cancel}</button>}
+      </div>
+      {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{e.askApprovalHelp}</small></p>}
+      {d.status === 'APPROVED' && r.canSchedule && <div className="company-inline">
+        <label htmlFor="ce-when">{e.scheduleAt}</label>
+        <input id="ce-when" type="datetime-local" value={when} onChange={ev => setWhen(ev.target.value)} aria-describedby="ce-when-help" />
+        <button className="button button-secondary" disabled={!!busy || !when} onClick={schedule}>{e.schedule}</button>
+        <small id="ce-when-help" className="muted">{e.scheduleHelp(zone)}</small>
+      </div>}
+    </section>
+
+    {r.canManage && <section className="panel company-panel" aria-labelledby="company-sharing-title">
+      <h3 id="company-sharing-title">{e.whoCanSee}</h3>
+      <fieldset className="company-radios"><legend className="sr-only">{e.whoCanSee}</legend>
+        {(['PRIVATE', 'COMPANY'] as const).map(v => <label key={v}><input type="radio" name="ce-visibility" checked={d.visibility === v} disabled={!!busy} onChange={() => run('visibility', () => companyApi<Detail>(`${url}/visibility`, send('POST', { visibility: v })), copy.saved)} /><span><strong>{v === 'PRIVATE' ? c.private : c.company}</strong></span></label>)}
+      </fieldset>
+      <h4>{e.collaborators}</h4>
+      {!d.collaborators.length ? <p className="muted">{e.noCollaborators}</p> : <div className="company-people">{d.collaborators.map(p => <span key={p.userId} className="company-chip">{p.name}<button aria-label={e.removePerson(p.name)} disabled={!!busy} onClick={() => run('unassign', () => companyApi<Detail>(`${url}/collaborators/remove`, send('POST', { userId: p.userId })), copy.saved)}><Icon name="close" /></button></span>)}</div>}
+      <div className="company-inline">
+        <label htmlFor="ce-person" className="sr-only">{e.addCollaborator}</label>
+        <select id="ce-person" value={person} onChange={ev => setPerson(ev.target.value)}><option value="">{e.addCollaborator}</option>{opts.people.filter(p => p.userId !== d.owner?.userId && !d.collaborators.some(x => x.userId === p.userId)).map(p => <option key={p.userId} value={p.userId}>{p.name}</option>)}</select>
+        <button className="button button-secondary" disabled={!!busy || !person} onClick={() => { const userId = person; setPerson(''); run('assign', () => companyApi<Detail>(`${url}/collaborators`, send('POST', { userId })), copy.saved); }}>{e.add}</button>
+      </div>
+    </section>}
+
+    {d.approvals.length > 0 && <section className="panel company-panel" aria-labelledby="company-history-title">
+      <h3 id="company-history-title">{e.history}</h3>
+      <ol className="company-activity">{d.approvals.map((a, i) => <li key={i}><span>{a.status === 'APPROVED' ? e.approvedBy(a.reviewedBy?.name || '') : a.status === 'REJECTED' ? e.changesBy(a.reviewedBy?.name || '') : a.status === 'INVALIDATED' ? e.invalidated : e.requested(a.requestedBy?.name || '')}{a.comments ? ` — “${a.comments}”` : ''}</span><time dateTime={a.createdAt}>{formatDate(a.createdAt)}</time></li>)}</ol>
+    </section>}
+  </div>;
+}
+
+export function ListsView({ companyId, canUsePlan }: { companyId: string; canUsePlan: boolean }) {
+  const t = copy.lists;
+  const [lists, setLists] = useState<List[] | null>(null);
+  const [form, setForm] = useState({ name: '', tag: '' });
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const base = `/company/${companyId}/lists`;
+  const load = useCallback(async () => { try { setLists((await companyApi<{ lists: List[] }>(base)).lists); } catch (err) { setError(errorText(err)); } }, [base]);
+  useEffect(() => { load(); }, [load]);
+  async function run(key: string, fn: () => Promise<unknown>, done: string) { setBusy(key); setError(''); setNotice(''); try { await fn(); setNotice(done); await load(); } catch (err) { setError(errorText(err)); } finally { setBusy(''); } }
+  if (!lists) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
+  return <div className="company-module">
+    <Flash notice={notice} error={error} onClose={() => { setError(''); setNotice(''); }} />
+    <section className="panel company-panel" aria-labelledby="company-lists-title">
+      <h3 id="company-lists-title">{t.title}</h3><p className="muted">{t.intro}</p>
+      {!lists.length && <p>{t.empty}</p>}
+      <ul className="company-address-list">{lists.map(l => <li key={l.id}>
+        <div><strong>{l.name}</strong>{l.mine && <> <span className="badge badge-pending">{t.mineLabel}</span></>}<br /><small>{l.owner ? c.ownedBy(l.owner.name) + ' · ' : ''}{l.visibility === 'PRIVATE' ? c.private : c.company}</small></div>
+        {l.canManage && <div className="company-actions"><button className="button button-ghost" disabled={!!busy} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: l.visibility === 'PRIVATE' ? 'COMPANY' : 'PRIVATE' })), copy.saved)}>{l.visibility === 'PRIVATE' ? t.shareCompany : t.makePrivate}</button></div>}
+      </li>)}</ul>
+    </section>
+    {canUsePlan && <section className="panel company-panel" aria-labelledby="company-list-create">
+      <h3 id="company-list-create">{t.createTitle}</h3>
+      <form className="form-stack" onSubmit={ev => { ev.preventDefault(); run('create', () => companyApi(base, send('POST', { name: form.name.trim(), ...(form.tag.trim() ? { tag: form.tag.trim() } : {}) })).then(() => setForm({ name: '', tag: '' })), t.created); }}>
+        <div className="company-field"><label htmlFor="cl-name">{t.name}</label><input id="cl-name" required maxLength={100} value={form.name} onChange={ev => setForm(f => ({ ...f, name: ev.target.value }))} /></div>
+        <div className="company-field"><label htmlFor="cl-tag">{t.tag}</label><input id="cl-tag" maxLength={120} value={form.tag} onChange={ev => setForm(f => ({ ...f, tag: ev.target.value }))} aria-describedby="cl-tag-help" /><small id="cl-tag-help">{t.tagHelp}</small></div>
+        <div className="company-actions"><button className="button button-primary" disabled={!!busy || !form.name.trim()}>{t.create}</button></div>
+      </form>
+    </section>}
+  </div>;
+}

@@ -3,6 +3,7 @@
 type Names = { person: (userId: unknown) => string; address: (senderId: unknown) => string };
 type Event = { action: string; actorUserId: string | null; metadata: any };
 
+const campaign = (m: any) => typeof m?.campaignName === 'string' && m.campaignName ? `the campaign “${m.campaignName}”` : 'a campaign';
 const role = (r: unknown) => r === 'ADMIN' ? 'an admin' : 'an employee';
 const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'a later date';
 
@@ -32,6 +33,21 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.employee.reactivated': (a, m, n) => `${a} reactivated ${n.person(m?.userId)}.`,
   'company.employee.removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} and moved their work to ${n.person(m?.reassignedTo)}.`,
   'company.policy.updated': a => `${a} changed the company sending rules.`,
+  'company.campaign.created': a => `${a} started a new campaign.`,
+  'company.campaign.visibility_changed': (a, m) => m?.visibility === 'COMPANY' ? `${a} shared a campaign with the whole company.` : `${a} made a campaign private.`,
+  'company.campaign.collaborator_added': (a, m, n) => `${a} added ${n.person(m?.userId)} to a campaign.`,
+  'company.campaign.collaborator_removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} from a campaign.`,
+  'company.campaign.request_approval': (a, m) => `${a} asked for approval of ${campaign(m)}.`,
+  'company.campaign.approve': (a, m) => `${a} approved ${campaign(m)}.`,
+  'company.campaign.reject': (a, m) => `${a} asked for changes to ${campaign(m)}.`,
+  'company.campaign.schedule': (a, m) => `${a} scheduled ${campaign(m)}.`,
+  'company.campaign.unschedule': (a, m) => `${a} removed the schedule from ${campaign(m)}.`,
+  'company.campaign.send': (a, m) => `${a} sent ${campaign(m)}.`,
+  'company.campaign.pause': (a, m) => `${a} paused ${campaign(m)}.`,
+  'company.campaign.resume': (a, m) => `${a} resumed ${campaign(m)}.`,
+  'company.campaign.cancel': (a, m) => `${a} cancelled ${campaign(m)}.`,
+  'company.list.created': (a, m) => m?.name ? `${a} created the recipient list “${m.name}”.` : `${a} created a recipient list.`,
+  'company.list.visibility_changed': (a, m) => m?.visibility === 'COMPANY' ? `${a} shared a recipient list with the whole company.` : `${a} made a recipient list private.`,
 };
 
 export function describe(event: Event, names: Names) {

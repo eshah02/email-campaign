@@ -65,6 +65,63 @@ export const companyCopy = {
   invitationClosed: 'This invitation was already accepted, cancelled or has expired.',
   inviteDeliveryUnavailable: 'Invitation emails cannot be sent right now. Please try again later.',
   invalidRequest: 'Something in this request was not valid. Check the form and try again.',
+  // A5 campaigns, lists and approvals
+  campaignNotFound: 'We could not find this campaign, or you do not have access to it.',
+  campaignReadOnly: 'Only the person who owns this campaign, people working on it and company admins can change it.',
+  campaignOwnerOrAdmin: 'Only the person who owns this campaign or a company admin can do this.',
+  noSendPermission: 'You do not have permission to send campaigns yet. Ask a company admin.',
+  noSchedulePermission: 'You do not have permission to schedule campaigns. Ask a company admin.',
+  approveOwnOnly: 'Only company admins can approve other people’s campaigns.',
+  approvalNeeded: 'Your campaigns need approval from a company admin before they are sent.',
+  rejectAdminOnly: 'Only company admins can send a campaign back for changes.',
+  senderNotYours: 'Choose one of your sender addresses. Ask a company admin if you need another one.',
+  listNotVisible: 'Choose one of the recipient lists you can use.',
+  listNotFound: 'We could not find this recipient list, or you do not have access to it.',
+  assignInvalid: 'Choose an active person in your company.',
+  visibilityInvalid: 'Choose who can see this: only you and the people working on it, or the whole company.',
+  campaignActionInvalid: 'This action is not available.',
+  messageTooLong: 'The message is too long. Keep it under 20,000 characters.',
+  headingTooLong: 'The heading is too long. Keep it under 200 characters.',
+  sendBlocked: 'This campaign could not be sent. Nothing was sent.',
+  allowanceExceeded: 'This campaign has more recipients than the sending allowance left for this period. Choose a smaller list or wait for the limit to reset.',
+  noAudience: 'Nobody on the chosen list can receive this campaign yet. People must have agreed to receive your emails.',
+  needsApprovalFirst: 'Get this campaign approved before sending or scheduling it.',
+  chooseSender: 'Choose a sender address first.',
+  chooseList: 'Choose a recipient list, save the campaign and ask for approval again.',
+  senderDetailsMissing: 'Add a sender name and make sure the company mailing address is set in Company settings.',
+  alreadySending: 'This campaign is already sending.',
+  listTagInvalid: 'Enter a tag of up to 120 characters, or leave it empty to include everyone who has agreed to receive your emails.',
+  campaignChanged: 'This campaign changed while you were looking at it. Reload the page and try again.',
 } as const;
+
+/** Plain explanations for the sending engine's safety checks, shown when a company campaign cannot be sent. */
+export const DISPATCH_TEXT: Record<string, string> = {
+  PLATFORM_SUSPENDED: 'EmailGenZ has paused all sending for now.',
+  PLATFORM_APPROVAL_REQUIRED: 'EmailGenZ still needs to approve your company for sending.',
+  WORKSPACE_SUSPENDED: 'Sending is paused for your company. A company admin can see why in Domains.',
+  COMPANY_PLAN_REQUIRED: 'Sending needs a Company Plan or early access that includes sending.',
+  DISPATCH_AUTHORIZATION_REVOKED: 'You do not have permission to send campaigns. Ask a company admin.',
+  APPROVER_AUTHORIZATION_REVOKED: 'The person who approved this campaign can no longer approve it. Ask a company admin to approve it again.',
+  APPROVAL_INVALIDATED: 'The campaign changed after it was approved. Ask for approval again.',
+  SEPARATION_OF_DUTIES: 'Someone else must approve this campaign.',
+  SENDER_NOT_AUTHORIZED_FOR_ACTOR: 'You cannot send from this address. Choose one of your addresses, or ask a company admin for access.',
+  SENDER_CLASSIFICATION_REQUIRED: 'This sender address is not set up for company use yet. Ask a company admin.',
+  SENDER_CHANGED: 'The sender address changed. Save the campaign and ask for approval again.',
+  MAILBOX_CONFIRMATION_REQUIRED: 'This sender address has not been confirmed yet.',
+  EXTERNAL_SENDING_DISABLED: 'Company sending has not been allowed yet. A company admin can allow it in Domains.',
+  DOMAIN: 'The company domain needs attention. A company admin can check it in Domains.',
+  SERVICE: 'Sending is not available on EmailGenZ at the moment.',
+  DAILY_SUBMISSION_LIMIT_REACHED: 'The daily sending limit has been reached. Try again tomorrow.',
+  COMPANY_DAILY_LIMIT_REACHED: 'Your company has reached its daily sending limit.',
+  COMPANY_MONTHLY_LIMIT_REACHED: 'Your company has reached its 30-day sending limit.',
+  EMPLOYEE_DAILY_LIMIT_REACHED: 'You have reached your daily sending limit.',
+  EMPLOYEE_MONTHLY_LIMIT_REACHED: 'You have reached your 30-day sending limit.',
+  OTHER: 'A safety check stopped this campaign.',
+};
+const DOMAIN_CODES = ['DOMAIN_NOT_OWNED', 'DOMAIN_REVERIFY_REQUIRED', 'DNS_RECHECK_REQUIRED', 'PROVIDER_AUTHENTICATION_REQUIRED', 'DNS_AUTHENTICATION_NEEDS_REVIEW', 'PROVIDER_SENDER_AUTHORIZATION_REQUIRED', 'RESEND_CONNECTION_TEST_REQUIRED', 'RELAY_TEST_REQUIRED', 'RELAY_CONFIGURATION_CHANGED'];
+const SERVICE_CODES = ['RESEND_CAMPAIGNS_DISABLED', 'PUBLIC_HTTPS_UNSUBSCRIBE_ORIGIN_REQUIRED', 'CAPTURE_CONNECTION_REQUIRED', 'DISPATCH_GATE_STOPPED'];
+export function dispatchText(code: string) {
+  return DISPATCH_TEXT[code] || (DOMAIN_CODES.includes(code) ? DISPATCH_TEXT.DOMAIN : SERVICE_CODES.includes(code) ? DISPATCH_TEXT.SERVICE : DISPATCH_TEXT.OTHER);
+}
 
 export type CompanyCopyKey = keyof typeof companyCopy;

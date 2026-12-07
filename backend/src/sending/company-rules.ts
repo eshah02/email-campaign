@@ -1,0 +1,86 @@
+// Company Campaign Sending: the sending engine's company rule (Phase A5). Called from
+// SendingService.problems() and reserve() at every dispatch step, so a change in permissions,
+// membership, access or limits stops the next message, not only the next campaign.
+//
+// Only COMPANY workspaces are affected; for every other workspace these functions return the
+// neutral result after one lookup, and the existing individual-workspace rules apply unchanged.
+//
+// Who may dispatch: an active Owner or Admin, or an active employee (EDITOR) with `canSend`.
+// Who may approve:  an active Owner or Admin, or the employee themselves when they have
+//                   `canSend` and `requiresApproval = false` and approve their own request.
+// Access:           the company must hold the `company.sending` feature (preview or plan).
+// Limits:           employee daily and 30-day limits, company daily and 30-day limits
+//                   (each capped by the access limit). Admins have no personal limit.
+import { resolveEntitlement } from '../company/entitlement';
+
+type Tx = any;
+export const DAY_MS = 86_400_000;
+export const MONTH_MS = 30 * DAY_MS;
+export type CompanyBucket = { key: string; max: number; ms: number; code: string };
+
+const min = (...v: (number | null | undefined)[]) => { const n = v.filter((x): x is number => typeof x === 'number'); return n.length ? Math.min(...n) : null; };
+
+export async function isCompanyWorkspace(tx: Tx, workspaceId: string) {
+  return (await tx.workspace.findUnique({ where: { id: workspaceId }, select: { kind: true } }))?.kind === 'COMPANY';
+}
+
+async function settingsFor(tx: Tx, workspaceId: string, userId: string | null | undefined) {
+  if (!userId) return null;
+  return tx.companyMemberSettings.findUnique({ where: { workspaceId_userId: { workspaceId, userId } } });
+}
+
+/** The company limit buckets that apply to a dispatch (keys share the engine's `delivery:` bucket table). */
+export async function companyBuckets(tx: Tx, job: { workspaceId: string; actorUserId: string }): Promise<CompanyBucket[]> {
+  if (!await isCompanyWorkspace(tx, job.workspaceId)) return [];
+  const w = job.workspaceId;
+  const [entitlement, policy, member] = await Promise.all([
+    resolveEntitlement(tx, w),
+    tx.companySendingPolicy.findUnique({ where: { workspaceId: w } }),
+    tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId: job.actorUserId } } }),
+  ]);
+  const buckets: CompanyBucket[] = [];
+  const companyDay = min(policy?.companyDailyLimit, entitlement.dailySendLimit);
+  const companyMonth = min(policy?.companyMonthlyLimit, entitlement.monthlySendLimit);
+  if (companyDay !== null) buckets.push({ key: 'company-day:' + w, max: companyDay, ms: DAY_MS, code: 'COMPANY_DAILY_LIMIT_REACHED' });
+  if (companyMonth !== null) buckets.push({ key: 'company-month:' + w, max: companyMonth, ms: MONTH_MS, code: 'COMPANY_MONTHLY_LIMIT_REACHED' });
+  if (member?.role === 'EDITOR') {
+    const s = await settingsFor(tx, w, job.actorUserId);
+    if (s?.dailyQuota) buckets.push({ key: `company-member-day:${w}:${job.actorUserId}`, max: s.dailyQuota, ms: DAY_MS, code: 'EMPLOYEE_DAILY_LIMIT_REACHED' });
+    if (s?.monthlyQuota) buckets.push({ key: `company-member-month:${w}:${job.actorUserId}`, max: s.monthlyQuota, ms: MONTH_MS, code: 'EMPLOYEE_MONTHLY_LIMIT_REACHED' });
+  }
+  return buckets;
+}
+
+/** Messages still allowed today/this period for this dispatch, or null when no company limit applies. */
+export async function companyRoom(tx: Tx, job: { workspaceId: string; actorUserId: string }, now = new Date()) {
+  const buckets = await companyBuckets(tx, job);
+  if (!buckets.length) return null;
+  let room = Infinity, code = '';
+  for (const b of buckets) {
+    const row = await tx.sendRateBucket.findUnique({ where: { key: 'delivery:' + b.key } });
+    const left = Math.max(0, b.max - (row && row.resetAt > now ? row.count : 0));
+    if (left < room) { room = left; code = b.code; }
+  }
+  return { room, code };
+}
+
+/** Company dispatch rule for one dispatch step. `company` is false for individual workspaces. */
+export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): Promise<{ company: boolean; actorCanSend: boolean; approverAllowed: boolean; errors: string[] }> {
+  if (!await isCompanyWorkspace(tx, job.workspaceId)) return { company: false, actorCanSend: false, approverAllowed: false, errors: [] };
+  const w = job.workspaceId, errors: string[] = [];
+  const entitlement = await resolveEntitlement(tx, w);
+  if (!entitlement.active || !entitlement.features.includes('company.sending')) errors.push('COMPANY_PLAN_REQUIRED');
+  const actor = await settingsFor(tx, w, job.actorUserId);
+  const actorCanSend = !!actor?.canSend;
+  const reviewer = job.approval?.reviewedBy;
+  const reviewerSettings = reviewer ? await settingsFor(tx, w, reviewer) : null;
+  const approverAllowed = !!reviewerSettings && reviewerSettings.canSend && !reviewerSettings.requiresApproval && reviewer === job.approval?.requestedBy;
+  if (checkQuota) {
+    const now = new Date();
+    for (const b of await companyBuckets(tx, job)) {
+      const row = await tx.sendRateBucket.findUnique({ where: { key: 'delivery:' + b.key } });
+      if (row && row.resetAt > now && row.count >= b.max && !errors.includes(b.code)) errors.push(b.code);
+    }
+  }
+  return { company: true, actorCanSend, approverAllowed, errors };
+}

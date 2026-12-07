@@ -322,3 +322,83 @@ test('Joining a company with an invitation code; a bad code gets a plain explana
  await expect(page.getByRole('heading',{name:'Acme',exact:true})).toBeVisible();
  expect(s.writes.map(w=>w.body)).toEqual([{token:'wrong'},{token:'good-code'}]);expect(s.errors).toEqual([]);
 });
+
+const RIGHTS={canEdit:true,canManage:true,canApprove:false,canSend:true,canSchedule:true,needsAdminApproval:true};
+const CAMPAIGN=(over:any={})=>({id:'c1',name:'Winter news',subject:'',senderName:'Acme Ltd',senderAddressId:null,segmentId:null,status:'DRAFT',statusText:'Draft',version:1,scheduledAt:null,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,heading:'',message:'',collaborators:[],approvals:[],rights:RIGHTS,...over});
+const OPTIONS={addresses:[{id:'a1',email:'jane@mail.acme.example',displayName:'Jane',mine:true}],lists:[{id:'l1',name:'Winter list'}],people:[{userId:'u3',name:'Sam'}]};
+
+test('Campaigns: an employee creates a private campaign, writes it, chooses an address and list, and asks for approval',async({page})=>{
+ let current:any=null;
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:current?[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]:[]}};
+   if(p===b+'/campaigns'&&m==='POST'){current=CAMPAIGN({name:body.name});return {status:201,json:current};}
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   if(p===b+'/campaigns/c1'&&m==='PATCH'){current={...current,...body,version:current.version+1};return {json:current};}
+   if(p===b+'/campaigns/c1/request-approval'){current={...current,status:'IN_REVIEW',statusText:'Waiting for approval',approvals:[{status:'REQUESTED',requestedBy:{userId:'u1',name:'Owner'},reviewedBy:null,comments:'',createdAt:'2026-12-07T00:00:00Z'}]};return {json:current};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await expect(page.getByText('No campaigns yet.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Waiting for your approval'})).toHaveCount(0);
+ await page.getByPlaceholder('Campaign name').fill('Winter news');await page.getByRole('button',{name:'New campaign'}).click();
+ await expect(page.getByRole('heading',{name:'Winter news'})).toBeVisible();
+ await expect(page.getByText('A company admin must approve this campaign before it is sent.')).toBeVisible();
+ await page.getByLabel('Subject line').fill('Winter is here');await page.getByLabel('Heading').fill('Hello {{first_name}}');await page.getByLabel('Message').fill('Our winter offer is live.');
+ await page.getByLabel('Send from').selectOption('a1');await page.getByLabel('Send to').selectOption('l1');
+ await page.getByRole('button',{name:'Save campaign'}).click();await expect(page.getByText('Campaign saved.')).toBeVisible();
+ await page.getByRole('button',{name:'Ask for approval'}).click();
+ await expect(page.getByText('Approval requested. A company admin will review it.')).toBeVisible();
+ await expect(page.getByText('Waiting for approval').first()).toBeVisible();
+ await expect(page.getByRole('button',{name:'Send now'})).toHaveCount(0);await expect(page.getByRole('button',{name:'Approve'})).toHaveCount(0);
+ expect(s.writes.map(w=>w.method+' '+w.path.replace(`/api/company/${CID}`,''))).toEqual(['POST /campaigns','PATCH /campaigns/c1','POST /campaigns/c1/request-approval']);
+ expect(s.writes[1].body).toEqual({name:'Winter news',subject:'Winter is here',heading:'Hello {{first_name}}',message:'Our winter offer is live.',senderAddressId:'a1',segmentId:'l1',version:1});
+ expect(s.errors).toEqual([]);
+});
+
+test('Campaigns: an admin approves from the waiting list; a blocked send is explained in plain words',async({page})=>{
+ page.on('dialog',d=>d.accept());
+ let current=CAMPAIGN({status:'IN_REVIEW',statusText:'Waiting for approval',owner:{userId:'u2',name:'Jane Employee'},mine:false,subject:'Winter is here',rights:{...RIGHTS,canApprove:true,needsAdminApproval:false}});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[]}};
+   if(p===b+'/approvals')return {json:{items:current.status==='IN_REVIEW'?[{campaignId:'c1',name:'Winter news',subject:'Winter is here',owner:{userId:'u2',name:'Jane Employee'},requestedBy:{userId:'u2',name:'Jane Employee'},requestedAt:'2026-12-07T09:00:00Z'}]:[]}};
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   if(p===b+'/campaigns/c1/approve'){current={...current,status:'APPROVED',statusText:'Approved, ready to send',version:2};return {json:current};}
+   if(p===b+'/campaigns/c1/send')return {status:400,json:{code:'SEND_BLOCKED',message:'This campaign could not be sent. Nothing was sent. EmailGenZ has paused all sending for now.'}};
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await expect(page.getByText('Requested by Jane Employee on')).toBeVisible();
+ await page.getByRole('button',{name:'Open Winter news'}).click();
+ await expect(page.getByRole('button',{name:'Ask for changes'})).toBeVisible();
+ await page.getByRole('button',{name:'Approve'}).click();await expect(page.getByText('Campaign approved.')).toBeVisible();
+ await page.getByRole('button',{name:'Send now'}).click();
+ await expect(page.locator('.flash-error')).toHaveText(/This campaign could not be sent\. Nothing was sent\. EmailGenZ has paused all sending for now\./);
+ expect(s.writes.map(w=>w.path.replace(`/api/company/${CID}`,''))).toEqual(['/campaigns/c1/approve','/campaigns/c1/send']);
+ expect(s.writes[1].body).toEqual({version:2});
+ expect(s.errors).toEqual([]);
+});
+
+test('Recipient lists: create a tagged list and share it with the company',async({page})=>{
+ let lists:any[]=[];
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}/lists`;
+   if(p===b&&m==='GET')return {json:{lists}};
+   if(p===b&&m==='POST'){lists=[{id:'l1',name:body.name,description:'',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,canManage:true}];return {status:201,json:lists[0]};}
+   if(p===b+'/l1/visibility'){lists=[{...lists[0],visibility:body.visibility}];return {json:lists[0]};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('button',{name:'Recipient lists'}).click();
+ await expect(page.getByText('No recipient lists yet.')).toBeVisible();
+ await page.getByLabel('List name').fill('Winter list');await page.getByLabel('Only people with this tag (optional)').fill('winter');
+ await page.getByRole('button',{name:'Create list'}).click();await expect(page.getByText('List created.')).toBeVisible();
+ await expect(page.getByText('Only you and the people working on it')).toBeVisible();
+ await page.getByRole('button',{name:'Share with the company'}).click();await expect(page.getByText('Everyone in the company')).toBeVisible();
+ expect(s.writes.map(w=>w.body)).toEqual([{name:'Winter list',tag:'winter'},{visibility:'COMPANY'}]);expect(s.errors).toEqual([]);
+});

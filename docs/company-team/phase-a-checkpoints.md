@@ -144,3 +144,38 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - Demoting an admin to employee revokes their address access (engine rule for non-sending roles); the owner must give addresses again.
 - The existing accept route's refusal message ("Invalid, expired or mismatched invitation") is replaced in the company UI by a plain explanation; the API message itself is unchanged to keep the individual flow identical.
 - Previously stored employee settings are kept if a person is demoted, promoted and demoted again.
+
+---
+
+## A5 — Company Campaigns, Recipient Lists, Approvals and Sending Rules
+
+### Delivered
+| Area | What was built |
+|---|---|
+| API (every member; rights per campaign) | `GET/POST /api/company/:c/campaigns`, `GET/PATCH …/campaigns/:id`, `POST …/:id/visibility`, `POST …/:id/collaborators`, `POST …/:id/collaborators/remove`, `POST …/:id/{request-approval,approve,reject,schedule,unschedule,send,pause,resume,cancel}`, `GET …/campaign-options`, `GET …/approvals`, `GET/POST …/lists`, `POST …/lists/:id/visibility`. |
+| Visibility | Admins see every campaign and list. Employees see their own, those they work on (collaborators) and those shared with the whole company. Employee campaigns and lists are **private by default** (OD-3); admin ones default to the whole company. Shared contact base with owned lists (OD-6). |
+| Rights | Edit: owner, collaborators, admins. Visibility and collaborators: owner or admin. Approve: admins; an employee only for **their own** request and only with `canSend` and `requiresApproval = false`. Ask for changes: admins. Send/resume: admins, or employees with `canSend` (plus `company.sending`). Schedule: admins, or employees with `canSend` and `canSchedule`. Employees can only choose addresses given to them and lists they can see. |
+| Simple editor | Heading + message on top of the standard validated email layout (unsubscribe block and company address always included). Sender name starts as the legal company name. |
+| Approvals | In-app only (U-5): admins have a "Waiting for your approval" list; employees see their own waiting campaigns. Uses the existing approval records, so any edit after approval needs a new approval. |
+| Engine company rule (`src/sending/company-rules.ts`, called from `SendingService.problems()` at every dispatch step) | For COMPANY workspaces only: an employee dispatcher must be active with `canSend`; an employee approver is accepted only for their own request with `canSend` and no approval requirement; the company must hold `company.sending` (`COMPANY_PLAN_REQUIRED`); full company or employee limits stop the next step. Individual workspaces: one extra lookup, otherwise unchanged. |
+| Limits (`reserve()`) | Buckets in the existing `SendRateBucket` table: employee daily, employee 30-day, company daily, company 30-day (company limits capped by the access limits). Admins have no personal limit. A send whose audience exceeds the allowance left is refused before a job is created. |
+| Plain language | Engine refusals are translated (`DISPATCH_TEXT` in `copy.ts`): codes and workspace wording never reach company users. New codes also have engine guidance entries. |
+| UI | **Campaigns** tab (all members): waiting-for-approval list (admins), filters (All, Mine, Waiting), create, editor (details, address, list, save), actions by status and rights, sharing and collaborators, approval history. **Recipient lists** tab: list, create (optional tag), share or make private. |
+| Audit actions | `company.campaign.{created,visibility_changed,collaborator_added,collaborator_removed,request_approval,approve,reject,schedule,unschedule,send,pause,resume,cancel}`, `company.list.{created,visibility_changed}`; all have activity sentences. |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 425/425 (3 new in `company-campaigns.test.cjs`; activity test extended) |
+| `company-module-postgres` | 11/11. A5 covers: private by default and hidden from other employees; admin sees all; outsider denied; employee address options; private and shared lists; sender and list restrictions; stale edit refused; message size; collaborators; visibility owner-only; approval request, self-approval refused when approval is required, employee cannot approve others or reject, approval inbox scoping, reject needs comments, approve; send refused without permission; send blocked by the platform hold with a plain message and **no job created**; engine rule (dispatcher permission, permission turned off, self-approval allowed only when trusted and only for own request, plan feature); limit buckets reserved, room calculation, full personal and company limits stop the next step; shared campaign read-only for others; activity and audit |
+| Full isolated runner (all suites, engine regression) | Pass: 18 suites, 0 failures (managed-webhook-recovery 27, domain-onboarding 26, domain-setup 12, resend-campaign 15, dispatch-activation 11, scheduled-dispatch 11, sender-authorization 22, member-admin 9, auth-integration 11, sending-controls 18, domain-authentication 8, failed-domain-reconciliation 14, phase7c-review 7, campaign-integration 10, sending-integration 17, company-module 11); 22 migrations, disposable cluster only |
+| Playwright company smoke | 16/16 (3 new) |
+| Playwright UI and dispatch regression | 89/89, 58/58 |
+
+### Self-review notes
+- Real sending was never exercised: `CAMPAIGN_SENDING_SUSPENDED=true` throughout, so every company send in tests stops at the platform hold. The company rule, limits and approvals were verified directly against `problems()`, `reserve()` and `companyRoom()`.
+- The "30-day" limits are fixed 30-day windows that start with the first message after a reset, not a true rolling window.
+- Company limit buckets are checked and reserved per message like the existing workspace and connection limits; a full limit pauses the job with a plain reason, and resuming needs the limit to reset.
+- Scheduling in the UI is two calls (save the schedule, then arm it); if arming is refused, the campaign stays scheduled-but-not-armed exactly as in the individual product, and the screen shows the reason.
+- Accessibility fix during review: every "Open" button has a name that includes the campaign name.

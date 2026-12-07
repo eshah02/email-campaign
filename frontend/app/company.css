@@ -118,3 +118,8 @@
 .company-activity time { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .company-join { margin-top: 16px; }
 .company-hint code { word-break: break-all; }
+
+/* A5 campaigns and lists */
+.company-filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.company-back { margin-bottom: 8px; }
+.company-campaign-actions .company-inline { margin-top: 12px; align-items: center; flex-wrap: wrap; }

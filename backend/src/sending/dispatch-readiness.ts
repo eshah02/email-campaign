@@ -34,6 +34,11 @@ const guidance:Record<string,string>={
   DISPATCH_AUTHORIZATION_REVOKED:'An active Owner, Admin or Campaign Manager must dispatch this campaign.',
   SEPARATION_OF_DUTIES:'A different authorized contributor must approve this revision under workspace policy.',
   DAILY_SUBMISSION_LIMIT_REACHED:'Wait for the configured daily allowance to reset before resuming.',
+  COMPANY_PLAN_REQUIRED:'This company needs a Company Plan or early access with sending included before it can send campaigns.',
+  COMPANY_DAILY_LIMIT_REACHED:'The company has reached its daily sending limit. Resume after the limit resets.',
+  COMPANY_MONTHLY_LIMIT_REACHED:'The company has reached its 30-day sending limit. Resume after the limit resets.',
+  EMPLOYEE_DAILY_LIMIT_REACHED:'The person who sent this campaign has reached their daily sending limit. Resume after the limit resets.',
+  EMPLOYEE_MONTHLY_LIMIT_REACHED:'The person who sent this campaign has reached their 30-day sending limit. Resume after the limit resets.',
 };
 export function dispatchIssues(codes:string[]){return [...new Set(codes)].map(code=>({code,message:guidance[code]||code.replaceAll('_',' ').toLowerCase()}));}
 export function dispatchBlocked(codes:string[],action:'Dispatch'|'Resume'='Dispatch'):never{

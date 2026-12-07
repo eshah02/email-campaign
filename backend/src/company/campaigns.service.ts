@@ -1,0 +1,293 @@
+import { HttpException, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Database } from '../database';
+import { AudienceService } from '../audience/audience.service';
+import { CampaignService } from '../campaigns/campaign.service';
+import { makeBlock, starterDocument } from '../campaigns/email-document';
+import { SendingService } from '../sending/sending.service';
+import { addressStatus } from './addresses.service';
+import { campaignVisibility, listVisibility, requireCompanyFeature, type CompanyContext } from './company-access';
+import { CompanyService } from './company.service';
+import { companyCopy, dispatchText } from './copy';
+import { bad, body, uuid, version } from './validate';
+
+type Visibility = 'PRIVATE' | 'COMPANY';
+const ACTIONS = ['request-approval', 'approve', 'reject', 'schedule', 'unschedule', 'send', 'pause', 'resume', 'cancel'] as const;
+type Action = typeof ACTIONS[number];
+const ACTIVE_JOBS = ['PREPARING', 'QUEUED', 'RUNNING', 'PAUSED'];
+
+/** Plain-language status for company campaign screens. */
+export const CAMPAIGN_STATUS_TEXT: Record<string, string> = {
+  DRAFT: 'Draft', IN_REVIEW: 'Waiting for approval', PENDING_APPROVAL: 'Waiting for approval', CHANGES_REQUESTED: 'Changes requested',
+  APPROVED: 'Approved, ready to send', SCHEDULED: 'Scheduled', READY_TO_SEND: 'Ready to send', SENDING: 'Sending', PAUSED: 'Paused',
+  COMPLETED: 'Sent', CANCELLED: 'Cancelled', CANCELED: 'Cancelled', FAILED: 'Could not be sent',
+};
+
+/** The simple company editor: a heading and a message on top of the standard, validated email layout. */
+export function companyDocument(heading: string, message: string) {
+  const d = starterDocument(heading || 'A message from us');
+  d.blocks = d.blocks.filter(b => b.id !== 'logo' && b.id !== 'cta');
+  const intro = d.blocks.find(b => b.id === 'intro');
+  if (intro) intro.text = message || ' ';
+  else d.blocks.splice(1, 0, { ...makeBlock('paragraph', 'intro'), text: message || ' ' });
+  return d;
+}
+function readDocument(doc: any) {
+  const blocks: any[] = doc?.blocks || [];
+  return { heading: blocks.find(b => b.id === 'title')?.text ?? '', message: blocks.find(b => b.id === 'intro')?.text?.trim() ?? '' };
+}
+
+/** Turns engine refusals into plain company language. */
+function translate(e: unknown): never {
+  if (e instanceof HttpException) {
+    const r: any = e.getResponse(), m = String(r?.message || '');
+    if (r?.code === 'DISPATCH_BLOCKED' && Array.isArray(r.errors)) {
+      const reasons = [...new Set<string>(r.errors.map((x: any) => dispatchText(x.code)))];
+      throw new HttpException({ message: `${companyCopy.sendBlocked} ${reasons.join(' ')}`, code: 'SEND_BLOCKED', reasons: r.errors.map((x: any) => ({ code: x.code, text: dispatchText(x.code) })) }, e.getStatus());
+    }
+    if (typeof r?.code === 'string' && /LIMIT_REACHED$/.test(r.code)) bad(companyCopy.allowanceExceeded, 409, r.code);
+    const known: [RegExp, string, number?][] = [
+      [/No consented, subscribed audience/, companyCopy.noAudience], [/Approve the current revision|valid approval for this revision/, companyCopy.needsApprovalFirst],
+      [/Select a sender/, companyCopy.chooseSender], [/freeze audience rules/, companyCopy.chooseList], [/Sender identification, postal address/, companyCopy.senderDetailsMissing],
+      [/dispatch job already exists|already has a dispatch job/, companyCopy.alreadySending], [/Campaign changed|changed\. Reload|Campaign version/i, companyCopy.campaignChanged, 409],
+    ];
+    for (const [re, text, status] of known) if (re.test(m)) bad(text, status ?? e.getStatus());
+  }
+  throw e;
+}
+async function engine<T>(fn: () => Promise<T>): Promise<T> { try { return await fn(); } catch (e) { translate(e); } }
+
+// Company campaigns and recipient lists (A5). Every query goes through the company visibility helpers;
+// the existing campaign, audience and sending engines do the work, so their safety rules all apply.
+@Injectable()
+export class CompanyCampaignsService {
+  constructor(private readonly db: Database, private readonly campaigns: CampaignService, private readonly sending: SendingService, private readonly audience: AudienceService, private readonly company: CompanyService) {}
+
+  private settings(c: CompanyContext) { return this.db.companyMemberSettings.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } } }); }
+
+  private viewWhere(c: CompanyContext): any {
+    const own = campaignVisibility(c) as any;
+    if (c.isAdmin) return { ...own, deletedAt: null };
+    return { workspaceId: c.workspaceId, deletedAt: null, OR: [...own.OR, { visibility: 'COMPANY', ownerUserId: { not: null } }] };
+  }
+
+  private async find(c: CompanyContext, id: unknown) {
+    const campaignId = uuid(id, companyCopy.campaignNotFound);
+    const row = await this.db.campaign.findFirst({ where: { id: campaignId, ...this.viewWhere(c) }, include: { assignments: { where: { removedAt: null } } } });
+    if (!row) bad(companyCopy.campaignNotFound, 404);
+    return row;
+  }
+
+  private rights(c: CompanyContext, row: any, settings: any) {
+    const mine = row.ownerUserId === c.userId;
+    const collaborator = row.assignments?.some((a: any) => a.userId === c.userId);
+    const canEdit = c.isAdmin || mine || !!collaborator;
+    const employeeSend = !!settings?.canSend;
+    return {
+      canEdit, canManage: c.isAdmin || mine,
+      canApprove: c.isAdmin || (mine && employeeSend && !settings?.requiresApproval),
+      canSend: canEdit && (c.isAdmin || employeeSend),
+      canSchedule: canEdit && (c.isAdmin || (employeeSend && !!settings?.canSchedule)),
+      needsAdminApproval: !c.isAdmin && (!employeeSend || !!settings?.requiresApproval),
+    };
+  }
+
+  private async names(ids: (string | null)[]) {
+    const users = await this.db.user.findMany({ where: { id: { in: ids.filter((x): x is string => !!x) } }, select: { id: true, email: true, displayName: true } });
+    return (id: string | null) => { const u = users.find((x: any) => x.id === id); return u ? { userId: u.id, name: u.displayName || u.email } : null; };
+  }
+
+  async list(c: CompanyContext, q: Record<string, string> = {}) {
+    const where = this.viewWhere(c);
+    if (q.filter === 'mine') where.ownerUserId = c.userId;
+    if (q.filter === 'waiting') where.status = { in: ['IN_REVIEW', 'PENDING_APPROVAL'] };
+    const rows = await this.db.campaign.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 100, include: { assignments: { where: { removedAt: null } } } });
+    const name = await this.names(rows.map((r: any) => r.ownerUserId));
+    const settings = await this.settings(c);
+    return { campaigns: rows.map((r: any) => ({ id: r.id, name: r.name, subject: r.subject, status: r.status, statusText: CAMPAIGN_STATUS_TEXT[r.status] || r.status, visibility: r.visibility, owner: name(r.ownerUserId), mine: r.ownerUserId === c.userId, updatedAt: r.updatedAt, scheduledAt: r.scheduledAt, canEdit: this.rights(c, r, settings).canEdit })) };
+  }
+
+  async create(c: CompanyContext, input: unknown) {
+    requireCompanyFeature(c, 'company.access');
+    const b = body(input, ['name', 'visibility']);
+    const visibility: Visibility = b.visibility === undefined ? (c.isAdmin ? 'COMPANY' : 'PRIVATE') : b.visibility;
+    if (visibility !== 'PRIVATE' && visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    const profile = await this.db.companyProfile.findUnique({ where: { workspaceId: c.workspaceId } });
+    const created: any = await engine(() => this.campaigns.create(c.workspaceId, c.userId, { name: typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 200) : 'Untitled campaign', senderName: profile?.legalName || '', document: companyDocument('', '') }));
+    await this.db.campaign.update({ where: { id: created.id }, data: { ownerUserId: c.userId, visibility } });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.created', { campaignId: created.id, visibility });
+    return this.detail(c, created.id);
+  }
+
+  async detail(c: CompanyContext, id: unknown) {
+    const row = await this.find(c, id);
+    const full: any = await this.campaigns.get(c.workspaceId, row.id);
+    const settings = await this.settings(c);
+    const name = await this.names([row.ownerUserId, ...row.assignments.map((a: any) => a.userId)]);
+    const [approvals, job] = await Promise.all([
+      this.db.campaignApproval.findMany({ where: { workspaceId: c.workspaceId, campaignId: row.id }, orderBy: { createdAt: 'desc' }, take: 10 }),
+      this.db.campaignSendJob.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, dispatchScope: 'CAMPAIGN' }, orderBy: { createdAt: 'desc' }, select: { state: true, reason: true, total: true, dueAt: true } }),
+    ]);
+    const people = await this.names(approvals.flatMap((a: any) => [a.requestedBy, a.reviewedBy]));
+    return {
+      id: row.id, name: full.name, subject: full.subject, preheader: full.preheader, senderName: full.senderName, replyTo: full.replyTo,
+      senderAddressId: full.senderAddressId, segmentId: full.segmentId, status: full.status, statusText: CAMPAIGN_STATUS_TEXT[full.status] || full.status,
+      version: full.version, scheduledAt: full.scheduledAt, visibility: row.visibility, owner: name(row.ownerUserId), mine: row.ownerUserId === c.userId,
+      ...readDocument(full.content?.document),
+      collaborators: row.assignments.map((a: any) => name(a.userId)).filter(Boolean),
+      approvals: approvals.map((a: any) => ({ status: a.status, requestedBy: people(a.requestedBy), reviewedBy: people(a.reviewedBy), comments: a.comments, createdAt: a.createdAt, reviewedAt: a.reviewedAt })),
+      delivery: job ? { state: job.state, total: job.total } : null,
+      rights: this.rights(c, row, settings),
+    };
+  }
+
+  /** The addresses and lists this person can choose in the editor. */
+  async options(c: CompanyContext) {
+    const [senders, lists, members] = await Promise.all([
+      this.db.senderAddress.findMany({ where: c.isAdmin ? { workspaceId: c.workspaceId, disabledAt: null } : { workspaceId: c.workspaceId, disabledAt: null, grants: { some: { userId: c.userId, revokedAt: null } } }, orderBy: { email: 'asc' } }),
+      this.db.segment.findMany({ where: listVisibility(c) as any, orderBy: { name: 'asc' } }),
+      this.db.membership.findMany({ where: { workspaceId: c.workspaceId, status: 'ACTIVE' }, include: { user: { select: { email: true, displayName: true } } } }),
+    ]);
+    const myGrants = new Set((await this.db.senderGrant.findMany({ where: { workspaceId: c.workspaceId, userId: c.userId, revokedAt: null }, select: { senderAddressId: true } })).map((g: any) => g.senderAddressId));
+    return {
+      addresses: senders.filter((s: any) => addressStatus(s) === 'READY').map((s: any) => ({ id: s.id, email: s.email, displayName: s.displayName, mine: myGrants.has(s.id) })),
+      lists: lists.map((l: any) => ({ id: l.id, name: l.name, mine: l.ownerUserId === c.userId, visibility: l.visibility })),
+      people: members.filter((m: any) => m.userId !== c.userId).map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email })),
+    };
+  }
+
+  async update(c: CompanyContext, id: unknown, input: unknown) {
+    const row = await this.find(c, id);
+    const settings = await this.settings(c);
+    if (!this.rights(c, row, settings).canEdit) bad(companyCopy.campaignReadOnly, 403, 'CAMPAIGN_READ_ONLY');
+    const b = body(input, ['name', 'subject', 'preheader', 'senderName', 'replyTo', 'senderAddressId', 'segmentId', 'heading', 'message', 'version']);
+    const patch: Record<string, unknown> = { version: version(b.version) };
+    for (const k of ['name', 'subject', 'preheader', 'senderName', 'replyTo'] as const) if (b[k] !== undefined) patch[k] = b[k];
+    if (b.senderAddressId !== undefined && b.senderAddressId !== null && b.senderAddressId !== '') {
+      const sid = uuid(b.senderAddressId, companyCopy.senderNotYours, 400);
+      const ok = await this.db.senderAddress.findFirst({ where: c.isAdmin ? { id: sid, workspaceId: c.workspaceId } : { id: sid, workspaceId: c.workspaceId, grants: { some: { userId: c.userId, revokedAt: null } } } });
+      if (!ok) bad(companyCopy.senderNotYours, 403, 'SENDER_NOT_YOURS');
+      patch.senderAddressId = sid;
+    } else if (b.senderAddressId !== undefined) patch.senderAddressId = null;
+    if (b.segmentId !== undefined && b.segmentId !== null && b.segmentId !== '') {
+      const lid = uuid(b.segmentId, companyCopy.listNotVisible, 400);
+      if (!await this.db.segment.findFirst({ where: { id: lid, ...(listVisibility(c) as any) } })) bad(companyCopy.listNotVisible, 403, 'LIST_NOT_VISIBLE');
+      patch.segmentId = lid;
+    } else if (b.segmentId !== undefined) patch.segmentId = null;
+    if (b.heading !== undefined || b.message !== undefined) {
+      const current = readDocument((await this.campaigns.get(c.workspaceId, row.id) as any).content?.document);
+      const heading = b.heading === undefined ? current.heading : String(b.heading ?? '');
+      const message = b.message === undefined ? current.message : String(b.message ?? '');
+      if (heading.length > 200) bad(companyCopy.headingTooLong);
+      if (message.length > 20000) bad(companyCopy.messageTooLong);
+      patch.document = companyDocument(heading, message);
+    }
+    await engine(() => this.campaigns.patch(c.workspaceId, row.id, c.userId, patch));
+    return this.detail(c, row.id);
+  }
+
+  async setVisibility(c: CompanyContext, id: unknown, input: unknown) {
+    const row = await this.find(c, id);
+    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
+    const b = body(input, ['visibility']);
+    if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    await this.db.campaign.update({ where: { id: row.id }, data: { visibility: b.visibility } });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.visibility_changed', { campaignId: row.id, visibility: b.visibility });
+    return this.detail(c, row.id);
+  }
+
+  async assign(c: CompanyContext, id: unknown, input: unknown, add: boolean) {
+    const row = await this.find(c, id);
+    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
+    const b = body(input, ['userId']);
+    const userId = uuid(b.userId, companyCopy.assignInvalid, 400);
+    const m = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId } } });
+    if (!m || (add && m.status !== 'ACTIVE') || userId === row.ownerUserId) bad(companyCopy.assignInvalid);
+    if (add) {
+      if (!row.assignments.some((a: any) => a.userId === userId)) await this.db.campaignAssignment.create({ data: { workspaceId: c.workspaceId, campaignId: row.id, userId, assignedBy: c.userId } });
+    } else {
+      const changed = await this.db.campaignAssignment.updateMany({ where: { workspaceId: c.workspaceId, campaignId: row.id, userId, removedAt: null }, data: { removedAt: new Date() } });
+      if (!changed.count) bad(companyCopy.assignInvalid, 404);
+    }
+    await this.company.audit(this.db, c.workspaceId, c.userId, add ? 'campaign.collaborator_added' : 'campaign.collaborator_removed', { campaignId: row.id, userId });
+    return this.detail(c, row.id);
+  }
+
+  async action(c: CompanyContext, id: unknown, action: string, input: unknown) {
+    if (!(ACTIONS as readonly string[]).includes(action)) bad(companyCopy.campaignActionInvalid, 404);
+    const row = await this.find(c, id);
+    const settings = await this.settings(c);
+    const r = this.rights(c, row, settings);
+    const b = body(input ?? {}, ['version', 'comments', 'localDateTime', 'timezone', 'idempotencyKey', 'scheduled']);
+    const a = action as Action;
+    if (!r.canEdit) bad(companyCopy.campaignReadOnly, 403, 'CAMPAIGN_READ_ONLY');
+    if (a === 'approve') {
+      if (!c.isAdmin) {
+        const pending = await this.db.campaignApproval.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, status: 'REQUESTED' }, orderBy: { createdAt: 'desc' } });
+        if (row.ownerUserId !== c.userId || pending?.requestedBy !== c.userId) bad(companyCopy.approveOwnOnly, 403, 'ADMIN_APPROVAL_REQUIRED');
+        if (!r.canApprove) bad(companyCopy.approvalNeeded, 403, 'ADMIN_APPROVAL_REQUIRED');
+      }
+    }
+    if (a === 'reject' && !c.isAdmin) bad(companyCopy.rejectAdminOnly, 403, 'COMPANY_ADMIN_REQUIRED');
+    if (a === 'send' || a === 'resume') { requireCompanyFeature(c, 'company.sending'); if (!r.canSend) bad(companyCopy.noSendPermission, 403, 'NO_SEND_PERMISSION'); }
+    if (a === 'schedule' || (a === 'send' && b.scheduled === true)) { if (!r.canSchedule) bad(companyCopy.noSchedulePermission, 403, 'NO_SCHEDULE_PERMISSION'); }
+    let result: any;
+    if (a === 'send') {
+      const full: any = await this.campaigns.get(c.workspaceId, row.id);
+      result = await engine(() => this.sending.start(c.workspaceId, row.id, c.userId, { version: b.version ?? full.version, idempotencyKey: typeof b.idempotencyKey === 'string' ? b.idempotencyKey : randomUUID(), ...(b.scheduled === true ? { scheduled: true } : {}) }));
+    } else if (a === 'pause' || a === 'resume' || (a === 'cancel' && await this.db.campaignSendJob.count({ where: { workspaceId: c.workspaceId, campaignId: row.id, state: { in: ACTIVE_JOBS } } }))) {
+      result = await engine(() => this.sending.control(c.workspaceId, row.id, c.userId, a));
+    } else {
+      const pass: Record<string, unknown> = { version: b.version };
+      for (const k of ['comments', 'localDateTime', 'timezone'] as const) if (b[k] !== undefined) pass[k] = b[k];
+      result = await engine(() => this.campaigns.transition(c.workspaceId, row.id, c.userId, a, pass));
+    }
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.' + a.replace('-', '_'), { campaignId: row.id, campaignName: row.name, ownerUserId: row.ownerUserId });
+    void result;
+    return this.detail(c, row.id);
+  }
+
+  /** In-app approval requests (U-5): admins see every waiting campaign; employees see their own. */
+  async approvals(c: CompanyContext) {
+    const where: any = { ...this.viewWhere(c), status: { in: ['IN_REVIEW', 'PENDING_APPROVAL'] } };
+    if (!c.isAdmin) where.ownerUserId = c.userId;
+    const rows = await this.db.campaign.findMany({ where, orderBy: { updatedAt: 'asc' }, take: 100 });
+    const requests = await this.db.campaignApproval.findMany({ where: { workspaceId: c.workspaceId, campaignId: { in: rows.map((r: any) => r.id) }, status: 'REQUESTED' }, orderBy: { createdAt: 'desc' } });
+    const name = await this.names([...rows.map((r: any) => r.ownerUserId), ...requests.map((a: any) => a.requestedBy)]);
+    return { items: rows.map((r: any) => { const req = requests.find((a: any) => a.campaignId === r.id); return { campaignId: r.id, name: r.name, subject: r.subject, owner: name(r.ownerUserId), requestedBy: req ? name(req.requestedBy) : null, requestedAt: req?.createdAt ?? r.updatedAt, comments: req?.comments ?? '' }; }) };
+  }
+
+  // Recipient lists: the shared contact base with employee-owned lists (OD-6).
+  async lists(c: CompanyContext) {
+    const rows = await this.db.segment.findMany({ where: listVisibility(c) as any, orderBy: { name: 'asc' }, take: 200 });
+    const name = await this.names(rows.map((r: any) => r.ownerUserId));
+    return { lists: rows.map((l: any) => ({ id: l.id, name: l.name, description: l.description, visibility: l.visibility, owner: name(l.ownerUserId), mine: l.ownerUserId === c.userId, canManage: c.isAdmin || l.ownerUserId === c.userId })) };
+  }
+
+  async createList(c: CompanyContext, input: unknown) {
+    requireCompanyFeature(c, 'company.access');
+    const b = body(input, ['name', 'description', 'tag', 'visibility']);
+    if (b.tag !== undefined && (typeof b.tag !== 'string' || !b.tag.trim() || b.tag.length > 120)) bad(companyCopy.listTagInvalid);
+    const subscribed = { field: 'status', operator: 'equals', value: 'SUBSCRIBED' };
+    const filter = b.tag ? { logic: 'AND', conditions: [subscribed, { field: 'tag', operator: 'equals', value: b.tag.trim() }] } : subscribed;
+    const visibility: Visibility = b.visibility === undefined ? (c.isAdmin ? 'COMPANY' : 'PRIVATE') : b.visibility;
+    if (visibility !== 'PRIVATE' && visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    const segment: any = await this.audience.save(c.workspaceId, c.userId, { name: b.name, description: b.description ?? '', filter });
+    await this.db.segment.update({ where: { id: segment.id }, data: { ownerUserId: c.userId, visibility } });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'list.created', { listId: segment.id, name: segment.name, visibility });
+    return (await this.lists(c)).lists.find((l: any) => l.id === segment.id);
+  }
+
+  async setListVisibility(c: CompanyContext, id: unknown, input: unknown) {
+    const listId = uuid(id, companyCopy.listNotFound);
+    const row = await this.db.segment.findFirst({ where: { id: listId, ...(listVisibility(c) as any) } });
+    if (!row) bad(companyCopy.listNotFound, 404);
+    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
+    const b = body(input, ['visibility']);
+    if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    await this.db.segment.update({ where: { id: row.id }, data: { visibility: b.visibility } });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'list.visibility_changed', { listId: row.id, visibility: b.visibility });
+    return (await this.lists(c)).lists.find((l: any) => l.id === row.id);
+  }
+}
+

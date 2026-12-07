@@ -7,6 +7,7 @@ import { CompanyService } from './company.service';
 import { CompanyDomainsService } from './domains.service';
 import { CompanyAddressesService } from './addresses.service';
 import { CompanyEmployeesService } from './employees.service';
+import { CompanyCampaignsService } from './campaigns.service';
 import { activityFeed } from './activity';
 import { requireAdmin } from './company-access';
 import { companyCopy } from './copy';
@@ -17,7 +18,7 @@ import { bad } from './validate';
 // workspaces by the AuthGuard.
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly setup: SendingSetupService) {}
 
   private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
@@ -74,6 +75,21 @@ export class CompanyController {
   @Get('company/:c/policy') async policy(@Req() req: Request, @Param('c') c: string) { return this.employees.getPolicy(await this.ctx(req, c, false)); }
   @Patch('company/:c/policy') async updatePolicy(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.employees.updatePolicy(await this.ctx(req, c, true), b); }
   @Get('company/:c/activity') async activity(@Req() req: Request, @Param('c') c: string) { const ctx = await this.ctx(req, c, false); requireAdmin(ctx); return { items: await activityFeed(this.company.db, ctx.workspaceId) }; }
+
+  // A5 Campaigns, recipient lists and approvals (every member; rights decided per campaign in the service).
+  @Get('company/:c/campaigns') async campaignList(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.campaigns.list(await this.ctx(req, c, false), q); }
+  @Post('company/:c/campaigns') async campaignCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.campaigns.create(await this.ctx(req, c, true), b); }
+  @Get('company/:c/campaign-options') async campaignOptions(@Req() req: Request, @Param('c') c: string) { return this.campaigns.options(await this.ctx(req, c, false)); }
+  @Get('company/:c/approvals') async approvals(@Req() req: Request, @Param('c') c: string) { return this.campaigns.approvals(await this.ctx(req, c, false)); }
+  @Get('company/:c/campaigns/:id') async campaignDetail(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.campaigns.detail(await this.ctx(req, c, false), id); }
+  @Patch('company/:c/campaigns/:id') async campaignUpdate(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.update(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/campaigns/:id/visibility') async campaignVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setVisibility(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/campaigns/:id/collaborators') async addCollaborator(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.assign(await this.ctx(req, c, true), id, b, true); }
+  @Post('company/:c/campaigns/:id/collaborators/remove') async removeCollaborator(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.assign(await this.ctx(req, c, true), id, b, false); }
+  @Post('company/:c/campaigns/:id/:action') async campaignAction(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Param('action') action: string, @Body() b: unknown) { return this.campaigns.action(await this.ctx(req, c, true), id, action, b); }
+  @Get('company/:c/lists') async lists(@Req() req: Request, @Param('c') c: string) { return this.campaigns.lists(await this.ctx(req, c, false)); }
+  @Post('company/:c/lists') async listCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.campaigns.createList(await this.ctx(req, c, true), b); }
+  @Post('company/:c/lists/:id/visibility') async listVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setListVisibility(await this.ctx(req, c, true), id, b); }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }

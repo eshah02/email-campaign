@@ -16,9 +16,11 @@ test('personal quotas: unchanged, cleared, or a whole number within the company 
 
 test('every company audit action written in the code has a plain activity sentence',()=>{
   const dir=path.join(__dirname,'../src/company'),src=fs.readdirSync(dir).filter(f=>f.endsWith('.ts')).map(f=>fs.readFileSync(path.join(dir,f),'utf8')).join('\n');
-  const written=new Set([...src.matchAll(/audit\([^,]+,[^,]+,[^,]+,\s*'([a-z._]+)'/g)].map(m=>'company.'+m[1]).concat([...src.matchAll(/action:\s*'(company\.[a-z._]+)'/g)].map(m=>m[1])));
+  const written=new Set([...src.matchAll(/audit\([^,]+,[^,]+,[^,]+,\s*'([a-z_]+(?:\.[a-z_]+)+)'/g)].map(m=>'company.'+m[1]).concat([...src.matchAll(/action:\s*'(company\.[a-z._]+)'/g)].map(m=>m[1])));
   assert.ok(written.size>=15,'parsed '+written.size);
   for(const a of written)assert.ok(ACTIVITY_TEXT[a],'missing activity text for '+a);
+  // Campaign actions are audited as 'campaign.' + action (campaigns.service.ts).
+  for(const a of ['request_approval','approve','reject','schedule','unschedule','send','pause','resume','cancel'])assert.ok(ACTIVITY_TEXT['company.campaign.'+a],a);
 });
 
 test('activity sentences are complete, plain English with sensible fallbacks',()=>{

@@ -312,6 +312,115 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await resetLimits();
   });
 
+  await t.test('A5: company campaigns and lists with visibility, approvals, the engine company rule and company limits',async()=>{
+   const cp='/company/'+company.id,adminId=await userId('co-admin@example.test');
+   await resetLimits();
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{canSend:true,requiresApproval:true,canSchedule:true,dailyQuota:null,monthlyQuota:null}});
+   const addrs=(await good('owner',cp+'/addresses')).addresses,jane=addrs.find(a=>a.email==='jane@mail.acme.example.test'),team=addrs.find(a=>a.email==='team@mail.acme.example.test');
+   // Drafts: employee campaigns are private by default (OD-3).
+   let d=await good('employee',cp+'/campaigns','POST',{name:'Winter news'});
+   assert.equal(d.visibility,'PRIVATE');assert.equal(d.owner.userId,employeeId);assert.equal(d.mine,true);assert.equal(d.status,'DRAFT');assert.equal(d.statusText,'Draft');
+   assert.deepEqual([d.rights.canEdit,d.rights.canApprove,d.rights.needsAdminApproval],[true,false,true]);
+   assert.equal(d.senderName,(await db.companyProfile.findUniqueOrThrow({where:{workspaceId:company.id}})).legalName,'the sender name starts as the legal company name');
+   assert.equal((await request('admin',cp+'/campaigns/'+d.id)).status,404,'another employee cannot see a private campaign');
+   assert.ok(!(await good('admin',cp+'/campaigns')).campaigns.some(x=>x.id===d.id));
+   assert.ok((await good('owner',cp+'/campaigns')).campaigns.some(x=>x.id===d.id&&x.owner.userId===employeeId),'admins see every campaign');
+   assert.equal((await request('outsider',cp+'/campaigns')).status,404);
+   // Editor options: an employee only sees their own addresses.
+   const opts=await good('employee',cp+'/campaign-options');assert.deepEqual(opts.addresses.map(a=>a.email),['jane@mail.acme.example.test']);
+   // Lists: private by default for employees, shared contact base.
+   const list=await good('employee',cp+'/lists','POST',{name:'Winter list',tag:'winter'});assert.equal(list.visibility,'PRIVATE');assert.equal(list.mine,true);
+   assert.equal((await request('employee',cp+'/lists','POST',{name:'Bad',tag:''})).status,400);
+   assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id),'another employee cannot see a private list');
+   assert.ok((await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id));
+   const ownerList=await good('owner',cp+'/lists','POST',{name:'Everyone'});assert.equal(ownerList.visibility,'COMPANY');
+   assert.ok((await good('admin',cp+'/lists')).lists.some(l=>l.id===ownerList.id),'company lists are visible to employees');
+   assert.equal((await request('admin',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'PRIVATE'})).status,403);
+   // Editing.
+   const notMine=await request('employee',cp+'/campaigns/'+d.id,'PATCH',{senderAddressId:team.id,version:d.version});assert.equal(notMine.status,403);assert.equal(notMine.data.code,'SENDER_NOT_YOURS');
+   const hidden=await request('admin',cp+'/campaigns/'+d.id,'PATCH',{subject:'x',version:d.version});assert.equal(hidden.status,404);
+   d=await good('employee',cp+'/campaigns/'+d.id,'PATCH',{subject:'Winter is here',heading:'Hello {{first_name}}',message:'Our winter offer is live.',senderAddressId:jane.id,segmentId:list.id,version:d.version});
+   assert.deepEqual([d.subject,d.heading,d.message,d.senderAddressId,d.segmentId],['Winter is here','Hello {{first_name}}','Our winter offer is live.',jane.id,list.id]);
+   const stale=await request('employee',cp+'/campaigns/'+d.id,'PATCH',{subject:'Old',version:d.version-1});assert.equal(stale.status,409);
+   assert.equal((await request('employee',cp+'/campaigns/'+d.id,'PATCH',{message:'x'.repeat(20001),version:d.version})).status,400);
+   // Collaborators.
+   assert.equal((await request('employee',cp+'/campaigns/'+d.id+'/collaborators','POST',{userId:company.id})).status,400);
+   d=await good('employee',cp+'/campaigns/'+d.id+'/collaborators','POST',{userId:adminId});assert.deepEqual(d.collaborators.map(x=>x.userId),[adminId]);
+   const asCollab=await good('admin',cp+'/campaigns/'+d.id);assert.equal(asCollab.rights.canEdit,true);assert.equal(asCollab.rights.canSend,false,'this collaborator has no permission to send');
+   assert.equal((await request('admin',cp+'/campaigns/'+d.id+'/visibility','POST',{visibility:'COMPANY'})).status,403,'only the campaign owner or an admin changes who can see it');
+   // Approvals (in-app only).
+   d=await good('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});assert.equal(d.status,'IN_REVIEW');assert.equal(d.statusText,'Waiting for approval');
+   const self=await request('employee',cp+'/campaigns/'+d.id+'/approve','POST',{version:d.version});assert.equal(self.status,403);assert.equal(self.data.code,'ADMIN_APPROVAL_REQUIRED');
+   assert.equal((await request('admin',cp+'/campaigns/'+d.id+'/approve','POST',{version:d.version})).status,403,'an employee cannot approve someone else’s campaign');
+   assert.equal((await request('employee',cp+'/campaigns/'+d.id+'/reject','POST',{version:d.version,comments:'no'})).status,403);
+   const inbox=await good('owner',cp+'/approvals');assert.deepEqual(inbox.items.map(i=>[i.campaignId,i.requestedBy.userId]),[[d.id,employeeId]]);
+   assert.deepEqual((await good('admin',cp+'/approvals')).items,[],'employees only see their own waiting campaigns');
+   assert.equal((await good('employee',cp+'/approvals')).items.length,1);
+   assert.equal((await request('owner',cp+'/campaigns/'+d.id+'/reject','POST',{version:d.version})).status,400,'changes need an explanation');
+   d=await good('owner',cp+'/campaigns/'+d.id+'/reject','POST',{version:d.version,comments:'Please add the store hours.'});assert.equal(d.status,'CHANGES_REQUESTED');assert.equal(d.approvals[0].comments,'Please add the store hours.');
+   d=await good('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});
+   d=await good('owner',cp+'/campaigns/'+d.id+'/approve','POST',{version:d.version});assert.equal(d.status,'APPROVED');assert.equal(d.approvals[0].reviewedBy.userId,ownerId);
+   // Sending: permission first, then every engine safety check. The platform hold stays on, so nothing is sent.
+   const noPerm=await request('admin',cp+'/campaigns/'+d.id+'/send','POST',{version:d.version});assert.equal(noPerm.status,403);assert.equal(noPerm.data.code,'NO_SEND_PERMISSION');
+   const blocked=await request('employee',cp+'/campaigns/'+d.id+'/send','POST',{version:d.version});
+   assert.equal(blocked.status,400);assert.equal(blocked.data.code,'SEND_BLOCKED');assert.match(blocked.data.message,/^This campaign could not be sent\. Nothing was sent\. .*EmailGenZ has paused all sending for now\./);
+   assert.doesNotMatch(blocked.data.message,/[A-Z]{3,}_[A-Z_]+|workspace|Owner, Admin/,'no codes or workspace wording');
+   assert.equal(await db.campaignSendJob.count({where:{workspaceId:company.id}}),0,'no dispatch job was created');
+   // The engine company rule, checked directly at the dispatch gate.
+   const sending=app.get(SendingService);
+   const camp=await db.campaign.findUniqueOrThrow({where:{id:d.id}}),revision=await db.campaignRevision.findUniqueOrThrow({where:{campaignId_version:{campaignId:camp.id,version:camp.version}}}),approval=await db.campaignApproval.findFirstOrThrow({where:{campaignId:camp.id,status:'APPROVED'}});
+   const sender=await db.senderAddress.findUniqueOrThrow({where:{id:jane.id},include:{sendingDomain:true,relay:true}});
+   const job=(actor,appr=approval)=>({workspaceId:company.id,campaign:camp,approval:appr,revision,sender,relay:sender.relay,relayId:sender.relay.id,relayVersion:sender.relay.version,actorUserId:actor,mode:sender.relay.mode,snapshot:{sender:{email:sender.email,version:sender.version}}});
+   const codes=async(...a)=>(await sending.problems(job(...a))).errors;
+   let e=await codes(employeeId);assert.ok(e.includes('PLATFORM_SUSPENDED'));for(const c of ['DISPATCH_AUTHORIZATION_REVOKED','APPROVER_AUTHORIZATION_REVOKED','COMPANY_PLAN_REQUIRED'])assert.ok(!e.includes(c),c+' '+e);
+   assert.ok((await codes(adminId)).includes('DISPATCH_AUTHORIZATION_REVOKED'),'an employee without permission to send is refused by the engine');
+   assert.ok(!(await codes(ownerId)).includes('DISPATCH_AUTHORIZATION_REVOKED'));
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{canSend:false}});
+   assert.ok((await codes(employeeId)).includes('DISPATCH_AUTHORIZATION_REVOKED'),'turning permission off stops the next dispatch step');
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{canSend:true}});
+   const selfApproved={...approval,reviewedBy:employeeId,requestedBy:employeeId};
+   assert.ok((await codes(employeeId,selfApproved)).includes('APPROVER_AUTHORIZATION_REVOKED'),'an employee who needs approval cannot approve themselves');
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{requiresApproval:false}});
+   assert.ok(!(await codes(employeeId,selfApproved)).includes('APPROVER_AUTHORIZATION_REVOKED'),'an employee trusted to send without approval may approve their own campaign');
+   assert.ok((await codes(employeeId,{...approval,reviewedBy:employeeId,requestedBy:adminId})).includes('APPROVER_AUTHORIZATION_REVOKED'),'but never someone else’s');
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{requiresApproval:true}});
+   const grant=await db.companyEntitlementGrant.findFirstOrThrow({where:{workspaceId:company.id,revokedAt:null}});
+   await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features.filter(f=>f!=='company.sending')}});
+   assert.ok((await codes(ownerId)).includes('COMPANY_PLAN_REQUIRED'),'the engine requires the company sending feature');
+   const planless=await request('employee',cp+'/campaigns/'+d.id+'/send','POST',{version:d.version});assert.equal(planless.status,403);assert.equal(planless.data.code,'COMPANY_PLAN_REQUIRED');
+   await db.companyEntitlementGrant.update({where:{id:grant.id},data:{features:grant.features}});
+   // Company limits: buckets are reserved per message and checked at every dispatch step.
+   const rules=require('../dist/sending/company-rules');
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:2}});
+   assert.deepEqual((await rules.companyBuckets(db,job(employeeId))).map(b=>[b.code,b.max]),[['COMPANY_DAILY_LIMIT_REACHED',500],['COMPANY_MONTHLY_LIMIT_REACHED',10000],['EMPLOYEE_DAILY_LIMIT_REACHED',2]],'company limits never exceed the access limits; personal limits apply to employees');
+   assert.deepEqual((await rules.companyBuckets(db,job(ownerId))).map(b=>b.code),['COMPANY_DAILY_LIMIT_REACHED','COMPANY_MONTHLY_LIMIT_REACHED'],'admins have no personal limit');
+   const setting=await db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:company.id}});
+   const rjob={...job(employeeId),mode:'RESEND',relay:{...sender.relay,perMinute:1000,perDay:100000,maxConnections:5}};
+   assert.equal(await db.$transaction(tx=>sending.reserve(tx,rjob,{id:randomUUID(),destinationDomain:'one.example'},{...setting,perMinute:1000,perDay:100000})),true);
+   for(const key of ['company-day:'+company.id,'company-month:'+company.id,`company-member-day:${company.id}:${employeeId}`])assert.equal((await db.sendRateBucket.findUniqueOrThrow({where:{key:'delivery:'+key}})).count,1,key);
+   assert.deepEqual(await rules.companyRoom(db,job(employeeId)),{room:1,code:'EMPLOYEE_DAILY_LIMIT_REACHED'});
+   await db.sendRateBucket.update({where:{key:`delivery:company-member-day:${company.id}:${employeeId}`},data:{count:2}});
+   assert.ok((await codes(employeeId)).includes('EMPLOYEE_DAILY_LIMIT_REACHED'),'a full personal limit pauses the next dispatch step');
+   assert.ok(!(await codes(ownerId)).includes('EMPLOYEE_DAILY_LIMIT_REACHED'));
+   assert.equal(await db.$transaction(tx=>sending.reserve(tx,{...rjob},{id:randomUUID(),destinationDomain:'two.example'},{...setting,perMinute:1000,perDay:100000})),false);
+   await db.sendRateBucket.update({where:{key:'delivery:company-day:'+company.id},data:{count:500}});
+   assert.ok((await codes(ownerId)).includes('COMPANY_DAILY_LIMIT_REACHED'));
+   await resetLimits();await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:null}});
+   // Sharing with the company: visible to everyone, editable only by the owner, collaborators and admins.
+   d=await good('employee',cp+'/campaigns/'+d.id+'/collaborators/remove','POST',{userId:adminId});assert.deepEqual(d.collaborators,[]);
+   d=await good('employee',cp+'/campaigns/'+d.id+'/visibility','POST',{visibility:'COMPANY'});
+   const viewer=await good('admin',cp+'/campaigns/'+d.id);assert.equal(viewer.rights.canEdit,false);
+   const ro=await request('admin',cp+'/campaigns/'+d.id,'PATCH',{subject:'x',version:d.version});assert.equal(ro.status,403);assert.equal(ro.data.code,'CAMPAIGN_READ_ONLY');
+   assert.equal((await request('admin',cp+'/campaigns/'+d.id+'/cancel','POST',{version:d.version})).status,403);
+   assert.equal((await request('employee',cp+'/campaigns/'+d.id+'/explode','POST',{})).status,404);
+   // Activity and audit.
+   const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
+   assert.ok(feed.includes('Company employee asked for approval of the campaign “Winter news”.'),feed.slice(0,12).join('\n'));
+   assert.ok(feed.includes('Company owner approved the campaign “Winter news”.'));
+   assert.ok(feed.includes('Company employee created the recipient list “Winter list”.'));
+   for(const action of ['company.campaign.created','company.campaign.request_approval','company.campaign.approve','company.campaign.reject','company.campaign.collaborator_added','company.campaign.visibility_changed','company.list.created'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action}}),action);
+  });
+
   await t.test('A1: an owner can create at most five companies',async()=>{
    await resetLimits();
    for(let i=0;i<4;i++)await good('owner','/company','POST',{name:'Extra '+i});

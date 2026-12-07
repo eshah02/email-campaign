@@ -1,6 +1,6 @@
 import { effectiveThresholds, healthSince, platformSuspend, platformApprovalRequired } from './sending-policy';
 import { TrackingService } from '../analytics/tracking.service';
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { HttpException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { Database } from '../database';
@@ -26,6 +26,7 @@ const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
 /** L1: no recipient is claimed more than this many times, whatever the reason. */
 export const ABSOLUTE_CLAIM_LIMIT=50;
 const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED','FAILED','CANCELLED','UNKNOWN','DELIVERED','COMPLAINED','UNSUBSCRIBED','SUPPRESSED'];
+import { companyBuckets, companyDispatchRule, companyRoom } from './company-rules';
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
 export function approvedWhere(w:string,snapshot:any):Prisma.ContactWhereInput{const filter=snapshot.audienceFilter?buildSegmentWhere(snapshot.audienceFilter,w):{workspaceId:w};return {AND:[filter,{workspaceId:w,status:'SUBSCRIBED',consentAt:{not:null,lte:new Date()},consentSource:{not:null},consentEvents:{some:{status:'SUBSCRIBED',source:{not:''},occurredAt:{lte:new Date()}}},...(snapshot.verificationFilter?{verificationStatus:snapshot.verificationFilter}:{})}]};}
@@ -103,7 +104,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:job.workspaceId},create:{workspaceId:job.workspaceId},update:{}});
     const platform=await tx.platformSendingControl.findUnique({where:{id:'global'}});
     const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.actorUserId}}});
-    if(!member||member.status!=='ACTIVE'||!operators.includes(member.role))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
+    // Company Campaign Sending (A5): employees with permission to send also dispatch; plan and limits are checked here too.
+    const company=await companyDispatchRule(tx,job,checkQuota);errors.push(...company.errors);
+    if(!member||member.status!=='ACTIVE'||!(operators.includes(member.role)||company.company&&member.role==='EDITOR'&&company.actorCanSend))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
     // Per-sender authorization. Enforced: evaluated in this transaction and fails closed (a lookup
     // error fails this dispatch step). Shadow (default): observational only, on the root client,
     // outside this transaction and not awaited, so it can never abort, delay or fail dispatch.
@@ -115,7 +118,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');
     if(job.campaign.version!==job.revision.version||job.approval.revisionId!==job.revision.id||job.approval.status!=='APPROVED')errors.push('APPROVAL_INVALIDATED');
     const approvalMember=job.approval.reviewedBy?await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.approval.reviewedBy}}}):null;
-    if(!approvalMember||approvalMember.status!=='ACTIVE'||!operators.includes(approvalMember.role))errors.push('APPROVER_AUTHORIZATION_REVOKED');
+    if(!approvalMember||approvalMember.status!=='ACTIVE'||!(operators.includes(approvalMember.role)||company.company&&approvalMember.role==='EDITOR'&&company.approverAllowed))errors.push('APPROVER_AUTHORIZATION_REVOKED');
     const policy=await tx.workspace.findUniqueOrThrow({where:{id:job.workspaceId},select:{campaignSeparationOfDuties:true}});
     if(policy.campaignSeparationOfDuties&&(job.approval.reviewedBy===job.approval.requestedBy||job.approval.reviewedBy===job.revision.actorUserId))errors.push('SEPARATION_OF_DUTIES');
     if(job.sender.disabledAt||job.sender.version!==snapshot.sender.version||job.sender.email!==snapshot.sender.email||job.sender.relayId!==job.relayId)errors.push('SENDER_CHANGED');
@@ -156,6 +159,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       const checks=await this.problems(candidate,tx);if(checks.errors.length)dispatchBlocked(checks.errors);
       const existing=await tx.campaignSendJob.findFirst({where:{campaignId:id,revisionId:revision!.id,mode,dispatchScope:'CAMPAIGN'}});if(existing)fail('This revision already has a dispatch job. Duplicate the campaign for a deliberate new send.',409);
       const total=await tx.contact.count({where:approvedWhere(w,snapshot)});if(!total)fail('No consented, subscribed audience matches');if(total>checks.setting.maxRecipients||total>10000)fail('Audience exceeds the configured campaign limit');
+      if(mode!=='CAPTURE'){const room=await companyRoom(tx,candidate);if(room&&total>room.room)throw new HttpException({code:room.code,message:'This campaign has more recipients than the sending allowance left for this period.',errors:[{code:room.code,message:'Allowance left: '+room.room}]},409);}
       if(mode==='GMAIL')await this.google.checkAudience(tx,candidate,total);
       const job=await tx.campaignSendJob.create({data:{workspaceId:w,campaignId:id,revisionId:revision!.id,approvalId:approval!.id,senderId:sender!.id,relayId:sender!.relay!.id,relayVersion:sender!.relay!.version,actorUserId:actor,mode,snapshot,idempotencyKey:key,dueAt}});
       const supersede=b.scheduled!==true&&mode!=='CAPTURE';if(supersede)await tx.campaignSchedule.updateMany({where:{workspaceId:w,campaignId:id,status:'SCHEDULED'},data:{status:'CANCELLED',cancelledAt:new Date()}});
@@ -190,7 +194,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       if(contacts.length<250&&!total)await tx.campaign.updateMany({where:{id:job.campaignId,status:{in:['SENDING','READY_TO_SEND','SCHEDULED']}},data:{status:job.mode==='CAPTURE'?'APPROVED':'COMPLETED'}});
     },{timeout:15000});
   }
-  async reserve(tx:Tx,job:any,recipient:any,setting:any){if(job.mode==='CAPTURE')return true;const now=new Date();const limits=[['global-minute',numberSetting('SENDING_GLOBAL_PER_MINUTE',60,1,1000),60000],['workspace-minute:'+job.workspaceId,setting.perMinute,60000],['workspace-day:'+job.workspaceId,setting.perDay,86400000],['relay-minute:'+job.relayId,job.relay.perMinute,60000],['relay-day:'+job.relayId,job.relay.perDay,86400000],['destination:'+recipient.destinationDomain,numberSetting('SENDING_DESTINATION_PER_MINUTE',10,1,120),60000]] as const;
+  async reserve(tx:Tx,job:any,recipient:any,setting:any){if(job.mode==='CAPTURE')return true;const now=new Date();const limits=[['global-minute',numberSetting('SENDING_GLOBAL_PER_MINUTE',60,1,1000),60000],['workspace-minute:'+job.workspaceId,setting.perMinute,60000],['workspace-day:'+job.workspaceId,setting.perDay,86400000],['relay-minute:'+job.relayId,job.relay.perMinute,60000],['relay-day:'+job.relayId,job.relay.perDay,86400000],['destination:'+recipient.destinationDomain,numberSetting('SENDING_DESTINATION_PER_MINUTE',10,1,120),60000],...(await companyBuckets(tx,job)).map(b=>[b.key,b.max,b.ms] as const)] as const;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},id:{not:recipient.id}}})>=numberSetting('SENDING_MAX_CONNECTIONS',3,1,10))return false;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},job:{relayId:job.relayId},id:{not:recipient.id}}})>=job.relay.maxConnections)return false;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},destinationDomain:recipient.destinationDomain,id:{not:recipient.id}}})>=2)return false;
