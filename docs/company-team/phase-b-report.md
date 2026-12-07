@@ -450,3 +450,20 @@ CI runs after the push, so its results for this commit are recorded in §16.7, a
 | Merge readiness | Technically reviewed and verified (see §16.3–§16.4). **Not approved for merge.** Merging deploys production, which is NOT READY. The PR stays a draft until the owner decides. |
 | Phase B verdict | **CONDITIONAL** |
 | Production | **NOT READY** |
+
+### 16.7 GitHub CI on the revision 4 commit
+
+Workflow **CI**, run `47918810436` (event `pull_request`), head SHA `20de7ba326b4d3c40cacb48e9eb5c6acd4ea05e6`: **completed / success**.
+
+| Job | Result on `20de7ba` | Counts from the job log |
+|---|---|---|
+| Backend | success | Prisma schema valid, typecheck, unit tests 437 / 437, 0 failed, 0 skipped |
+| Frontend | success | typecheck, `next build`, Playwright UI 89 / 89, dispatch 58 / 58 |
+| Database | success | migration check pass (24 migrations, 93 tables); read-only role, app role and encrypted backup drills pass on a disposable CI cluster |
+| PostgreSQL integration | success | 17 suites, 245 / 245, 0 failed, 0 skipped (company-module 14/14, company-phase-b 13/13) |
+
+**Not covered by CI:** the company-module Playwright suite (`playwright.company.config.ts`) is not in the workflow. It passed locally, 26/26 (§16.3).
+
+**Not a required check:** the combined commit status includes Vercel's preview deployment, which fails for this repository on every branch. Branch protection is unavailable on the current plan, so GitHub enforces no required checks.
+
+This docs-only commit gets its own CI run, recorded on the PR.
