@@ -52,6 +52,8 @@ function evaluate(staging, production) {
   // Catch-all: any other long value copied verbatim from production is treated as a copied secret.
   const copied = Object.keys(staging).filter(k => !MUST_DIFFER.includes(k) && !MAY_MATCH.test(k) && production[k] !== undefined && staging[k] === production[k] && String(staging[k]).length >= 16);
   add('no other long value copied from production', copied.length ? 'FAIL' : 'PASS', copied.length ? 'copied: ' + copied.join(', ') : '');
+  // R-13: staff sender confirmation (no email) is testing-only; production must never enable it.
+  add('production COMPANY_STAFF_SENDER_CONFIRMATION is not "true" (testing-only feature)', production.COMPANY_STAFF_SENDER_CONFIRMATION === 'true' ? 'FAIL' : 'PASS', production.COMPANY_STAFF_SENDER_CONFIRMATION === undefined ? 'not set' : 'set');
   if (staging.AUTH_EMAIL_DELIVERY_ENABLED === 'true') add('account emails are delivered (verification/reset) — use a staging-only sender and API key', 'WARN', 'AUTH_EMAIL_DELIVERY_ENABLED is true');
   if (staging.NODE_ENV !== 'production') add('NODE_ENV should be "production" so staging matches production behaviour', 'WARN', '');
   return results;

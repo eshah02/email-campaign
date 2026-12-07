@@ -356,6 +356,7 @@ editor.scheduleAt = Send on
 editor.scheduleHelp = Times are in your time zone ({zone}).   [template]
 editor.unschedule = Remove schedule
 editor.confirmSchedule = Confirm schedule
+editor.privateListBlocked = This campaign goes to the private contacts of the person who owns it. Only they can send or schedule it, unless they choose to share their contacts.
 editor.unsavedFirst = You have unsaved changes. Save them before asking for approval, approving, scheduling or sending.
 editor.scheduledWhilePaused = Campaign scheduled. Sending is paused on EmailGenZ right now, so it will not go out until sending resumes and the schedule is confirmed.
 editor.scheduleWaitingPaused = Sending is paused on EmailGenZ right now. This campaign is scheduled, but it will not go out until sending resumes and someone confirms the schedule.
@@ -399,8 +400,16 @@ lists.kindLabel = People you choose   [template]
 lists.openContacts = Manage people
 lists.privateNote = Lists are private to the person who made them. Only company admins can share their own lists with the company.
 contacts.title = Contacts
-contacts.intro = Your contacts are private to you. Other employees cannot see them or send to them.
-contacts.adminIntro = Your contacts are private to you. As an admin you can also look at everyone’s contacts, but you cannot change them.
+contacts.intro = Your contacts are private to you. Nobody else in your company can see them or send to them unless you choose to share them.
+contacts.adminIntro = Your contacts are private to you. You can look at other people’s contacts only if they choose to share them, and you cannot change them.
+contacts.sharingOff = Your contacts are private. Company admins cannot see them, and only you can send campaigns to your lists.
+contacts.sharingOn = You share your contacts. Company admins can look at them (but not change them), and people you add to your campaigns can send those campaigns to your lists.
+contacts.share = Share my contacts
+contacts.stopSharing = Stop sharing
+contacts.shareConfirm = Share your contacts? Company admins will be able to look at them, and people you add to your campaigns will be able to send those campaigns to your lists. You can stop sharing at any time.
+contacts.sharedNow = Your contacts are now shared.
+contacts.unsharedNow = Your contacts are private again.
+contacts.noneShared = Nobody has shared their contacts with admins. Other people’s contacts stay private unless they share them.
 contacts.count = 7 of 7 contacts   [template]
 contacts.showing = Show contacts of
 contacts.showMine = Me
@@ -632,6 +641,7 @@ addressExists = This address already exists in your company. Find it in the list
 addressAlreadyOff = This address is already turned off.
 addressAlreadyOn = This address is already turned on.
 staffConfirmationOff = Staff confirmation of sender addresses is turned off on this server.
+staffConfirmationProduction = Staff confirmation of sender addresses is only for testing and is never available in production.
 staffConfirmationNeedsHold = Staff confirmation is only available while campaign sending is suspended on this server.
 staffConfirmationNotCompany = Staff confirmation is only available for company sender addresses.
 staffConfirmationReason = Explain why you are confirming this address (at least 10 characters).
@@ -695,6 +705,7 @@ listShareOwnOnly = You can only share your own recipient lists. Sharing someone 
 manualListOnly = Choose one of your own lists that you add people to yourself.
 noContactPermission = You do not have permission to add or import contacts yet. Ask a company admin.
 contactOwnerInvalid = Choose a person in your company.
+contactsNotShared = This person has not shared their contacts. Their contacts are private to them.
 contactNotFound = We could not find this contact in your contacts.
 contactEmailInvalid = Enter a valid email address, for example jane@example.com.
 contactNameInvalid = Names can be up to 100 characters.
@@ -728,6 +739,7 @@ COMPANY_SCHEDULE_NOT_ALLOWED = The person who scheduled this campaign is no long
 COMPANY_AUDIENCE_CHANGED = Contacts were moved to the owner of this campaign’s recipient list after it was approved. Check the recipients and ask for approval again.
 COMPANY_LIST_UNSCOPED = This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.
 COMPANY_PLAN_REQUIRED = Sending needs a Company Plan or early access that includes sending.
+COMPANY_PRIVATE_CONTACTS_NOT_SHARED = This campaign goes to someone’s private contacts. Only that person can send it, unless they choose to share their contacts.
 COMPANY_MODULE_DISABLED = Company sending is turned off on EmailGenZ right now. Nothing will be sent until it is turned back on.
 DISPATCH_AUTHORIZATION_REVOKED = You do not have permission to send campaigns. Ask a company admin.
 APPROVER_AUTHORIZATION_REVOKED = The person who approved this campaign can no longer approve it. Ask a company admin to approve it again.
@@ -963,11 +975,13 @@ agreement record = Agreement confirmed by a company member when ${how === 'impor
 40 = company.list.contacts_added = ${a} added ${count(m?.count)} to ${m?.name ? 
 41 = company.list.contacts_removed = ${a} removed ${count(m?.count)} from ${m?.name ? 
 42 = company.contact.added = ${a} added a contact.
-43 = company.contact.removed = ${a} deleted a contact.
-44 = company.contact.imported = ${a} imported a file and added ${count(m?.added)}.
-45 = company.suppression.added = ${a} added an address to the company do-not-email list.
-46 = company.suppression.removed = ${a} took an address off the company do-not-email list.
-47 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
+43 = company.contacts.sharing_changed = ${a} shared their contacts with company admins and campaign collaborators.
+44 = company.contact.private_viewed = ${a} looked at the contacts of everyone who shares them.
+45 = company.contact.removed = ${a} deleted a contact.
+46 = company.contact.imported = ${a} imported a file and added ${count(m?.added)}.
+47 = company.suppression.added = ${a} added an address to the company do-not-email list.
+48 = company.suppression.removed = ${a} took an address off the company do-not-email list.
+49 = company.list.visibility_changed = ${a} shared a recipient list with the whole company.
 
 === Plain-language safety net (plain-errors.ts) ===
 

@@ -73,16 +73,37 @@ export function companyListOwner(filter: any): string | null {
   return rule ? rule.value : null;
 }
 
-/** Whether a company campaign owned by `campaignOwner` may draw from list `segmentId`, frozen with the
- *  owner rule `owner = listOwner`. Used by the engine at every dispatch step and by the campaign editor. */
-export async function companyListAllowed(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined) {
-  if (typeof segmentId !== 'string' || !segmentId) return false;
+/** R-14: whether an active member has explicitly shared their private contacts. */
+export async function privateContactsShared(tx: Tx, workspaceId: string, userId: string) {
+  const s = await tx.companyMemberSettings.findUnique({ where: { workspaceId_userId: { workspaceId, userId } }, select: { contactsShared: true, membership: { select: { status: true } } } });
+  return !!s?.contactsShared && s.membership?.status === 'ACTIVE';
+}
+/** R-14: the active members of a company who currently share their private contacts. */
+export async function sharedContactOwners(tx: Tx, workspaceId: string): Promise<string[]> {
+  const rows = await tx.companyMemberSettings.findMany({ where: { workspaceId, contactsShared: true, membership: { status: 'ACTIVE' } }, select: { userId: true } });
+  return rows.map((r: any) => r.userId);
+}
+
+/** Whether a company campaign owned by `campaignOwner`, dispatched (or edited) by `actor`, may draw from list
+ *  `segmentId`, frozen with the owner rule `owner = listOwner`. Used by the engine at every dispatch step and by
+ *  the campaign editor.
+ *  - A list an active admin shares with the company (company-managed contacts): any campaign.
+ *  - A private list: only its owner's own campaigns (PB-1), and (R-14) only dispatched by the owner, unless
+ *    the owner explicitly shares their contacts. Being an admin or a collaborator never grants access. */
+export async function companyListAccess(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined, actor?: string | null): Promise<'OK' | 'NOT_ALLOWED' | 'NOT_SHARED'> {
+  if (typeof segmentId !== 'string' || !segmentId) return 'NOT_ALLOWED';
   const seg = await tx.segment.findFirst({ where: { id: segmentId, workspaceId }, select: { ownerUserId: true, visibility: true } });
-  if (!seg || seg.ownerUserId !== listOwner) return false;
-  if (campaignOwner && listOwner === campaignOwner) return true;
-  if (seg.visibility !== 'COMPANY') return false;
-  const m = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: listOwner } } });
-  return !!m && m.status === 'ACTIVE' && (m.role === 'OWNER' || m.role === 'ADMIN');
+  if (!seg || seg.ownerUserId !== listOwner) return 'NOT_ALLOWED';
+  if (seg.visibility === 'COMPANY') {
+    const m = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: listOwner } } });
+    if (m && m.status === 'ACTIVE' && (m.role === 'OWNER' || m.role === 'ADMIN')) return 'OK';
+  }
+  if (!campaignOwner || listOwner !== campaignOwner) return 'NOT_ALLOWED';
+  if (!actor || actor === listOwner) return 'OK';
+  return await privateContactsShared(tx, workspaceId, listOwner) ? 'OK' : 'NOT_SHARED';
+}
+export async function companyListAllowed(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined, actor?: string | null) {
+  return await companyListAccess(tx, workspaceId, segmentId, listOwner, campaignOwner, actor) === 'OK';
 }
 
 /** Company dispatch rule for one dispatch step. `company` is false for individual workspaces. */
@@ -100,13 +121,17 @@ export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): 
     // Phase B: the list must still belong to the frozen owner, and be either the campaign owner's own
     // list or a list an active admin shares with the company. Stops an admin sending to an employee's
     // private list, a list unshared or moved after approval, and lists of a demoted or removed admin.
-    else if (!await companyListAllowed(tx, w, job.snapshot.segmentId, listOwner, job.campaign?.ownerUserId)) errors.push('COMPANY_LIST_NOT_ALLOWED');
-    // Phase B (O1): contacts were moved to the list owner after this campaign was approved. Until its
-    // recipients are fixed (preparation finished), the campaign must be checked and approved again.
-    else if (!job.preparedAt) {
-      const seg = await tx.segment.findFirst({ where: { id: job.snapshot.segmentId, workspaceId: w }, select: { audienceChangedAt: true } });
-      const approvedAt = job.approval?.reviewedAt ?? job.approval?.createdAt ?? null;
-      if (seg?.audienceChangedAt && (!approvedAt || new Date(approvedAt) <= seg.audienceChangedAt)) errors.push('COMPANY_AUDIENCE_CHANGED');
+    else {
+      const access = await companyListAccess(tx, w, job.snapshot.segmentId, listOwner, job.campaign?.ownerUserId, job.actorUserId);
+      if (access === 'NOT_ALLOWED') errors.push('COMPANY_LIST_NOT_ALLOWED');
+      else if (access === 'NOT_SHARED') errors.push('COMPANY_PRIVATE_CONTACTS_NOT_SHARED');
+      // Phase B (O1): contacts were moved to the list owner after this campaign was approved. Until its
+      // recipients are fixed (preparation finished), the campaign must be checked and approved again.
+      else if (!job.preparedAt) {
+        const seg = await tx.segment.findFirst({ where: { id: job.snapshot.segmentId, workspaceId: w }, select: { audienceChangedAt: true } });
+        const approvedAt = job.approval?.reviewedAt ?? job.approval?.createdAt ?? null;
+        if (seg?.audienceChangedAt && (!approvedAt || new Date(approvedAt) <= seg.audienceChangedAt)) errors.push('COMPANY_AUDIENCE_CHANGED');
+      }
     }
   }
   const actor = await settingsFor(tx, w, job.actorUserId);

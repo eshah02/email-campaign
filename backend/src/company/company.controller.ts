@@ -96,6 +96,8 @@ export class CompanyController {
   @Post('company/:c/lists/:id/visibility') async listVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setListVisibility(await this.ctx(req, c, true), id, b); }
 
   // Contacts (private to each member), manual list membership and the company-wide do-not-email list.
+  // R-14: a member shares or stops sharing their own private contacts (nobody else can change it).
+  @Post('company/:c/contacts/sharing') async contactSharing(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.contacts.setSharing(await this.ctx(req, c, true), b); }
   @Get('company/:c/contacts') async contactList(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.contacts.list(await this.ctx(req, c, false), q); }
   @Post('company/:c/contacts') async contactAdd(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-contact-add:' + ctx.userId, 300, 60 * 60 * 1000); return this.contacts.add(ctx, b); }
   @Post('company/:c/contacts/import/preview') async contactImportPreview(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-import-preview:' + ctx.userId, 60, 60 * 60 * 1000); return this.contacts.importPreview(ctx, b); }

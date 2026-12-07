@@ -1744,6 +1744,10 @@ model CompanyMemberSettings {
   canImportRecipients Boolean    @default(true)
   dailyQuota          Int?
   monthlyQuota        Int?
+  // R-14: the member explicitly shares their private contacts (admins read only; others may dispatch
+  // the member's own campaigns to the member's lists). Off by default; revoking applies at once.
+  contactsShared      Boolean    @default(false)
+  contactsSharedAt    DateTime?
   version             Int        @default(1)
   updatedBy           String?
   createdAt           DateTime   @default(now())

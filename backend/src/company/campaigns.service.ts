@@ -6,7 +6,7 @@ import { CampaignService } from '../campaigns/campaign.service';
 import { makeBlock, starterDocument } from '../campaigns/email-document';
 import { SendingService } from '../sending/sending.service';
 import { addressStatus } from './addresses.service';
-import { companyListAllowed } from '../sending/company-rules';
+import { companyListAccess, companyListAllowed, sharedContactOwners } from '../sending/company-rules';
 import { compileRules } from '../audience/rules';
 import { consentWhere } from '../audience/audience.service';
 import { campaignVisibility, listVisibility, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
@@ -136,6 +136,9 @@ export class CompanyCampaignsService {
     ]);
     // Staging readiness: while sending is suspended a schedule can be saved but not armed. The editor
     // says so instead of failing, and offers to confirm (arm) the saved schedule once sending resumes.
+    // R-14: someone other than the list owner may send to a private list only while the owner shares their contacts.
+    const seg = full.segmentId ? await this.db.segment.findFirst({ where: { id: full.segmentId, workspaceId: c.workspaceId }, select: { ownerUserId: true } }) : null;
+    const listBlocked = !!seg?.ownerUserId && seg.ownerUserId !== c.userId && await companyListAccess(this.db, c.workspaceId, full.segmentId, seg.ownerUserId, row.ownerUserId, c.userId) === 'NOT_SHARED';
     const sendingPaused = process.env.CAMPAIGN_SENDING_SUSPENDED === 'true' || !!control?.suspended || !!workspaceSending?.suspended;
     const scheduleArmed = full.status === 'SCHEDULED' && !!job && ACTIVE_JOBS.includes(job.state);
     const scheduleOverdue = full.status === 'SCHEDULED' && !scheduleArmed && !!full.scheduledAt && new Date(full.scheduledAt) <= new Date();
@@ -152,16 +155,20 @@ export class CompanyCampaignsService {
       collaborators: row.assignments.map((a: any) => name(a.userId)).filter(Boolean),
       approvals: approvals.map((a: any) => ({ status: a.status, requestedBy: people(a.requestedBy), reviewedBy: people(a.reviewedBy), comments: a.comments, createdAt: a.createdAt, reviewedAt: a.reviewedAt })),
       delivery: job ? { state: job.state, total: job.total } : null,
-      sendingPaused, schedule: full.status === 'SCHEDULED' ? { armed: scheduleArmed, overdue: scheduleOverdue } : null,
+      sendingPaused, listBlocked, schedule: full.status === 'SCHEDULED' ? { armed: scheduleArmed, overdue: scheduleOverdue } : null,
       rights: this.rights(c, row, settings),
     };
   }
 
+  /** R-14: admins see other members' private lists only while those members share their contacts. */
+  private async visibleLists(c: CompanyContext) { return listVisibility(c, c.isAdmin ? await sharedContactOwners(this.db, c.workspaceId) : []); }
+
   /** The addresses and lists this person can choose in the editor. */
   async options(c: CompanyContext) {
+    const visible = await this.visibleLists(c);
     const [senders, lists, members] = await Promise.all([
       this.db.senderAddress.findMany({ where: c.isAdmin ? { workspaceId: c.workspaceId, disabledAt: null } : { workspaceId: c.workspaceId, disabledAt: null, grants: { some: { userId: c.userId, revokedAt: null } } }, orderBy: { email: 'asc' } }),
-      this.db.segment.findMany({ where: listVisibility(c) as any, orderBy: { name: 'asc' } }),
+      this.db.segment.findMany({ where: visible as any, orderBy: { name: 'asc' } }),
       this.db.membership.findMany({ where: { workspaceId: c.workspaceId, status: 'ACTIVE' }, include: { user: { select: { email: true, displayName: true } } } }),
     ]);
     const myGrants = new Set((await this.db.senderGrant.findMany({ where: { workspaceId: c.workspaceId, userId: c.userId, revokedAt: null }, select: { senderAddressId: true } })).map((g: any) => g.senderAddressId));
@@ -191,8 +198,8 @@ export class CompanyCampaignsService {
       // Phase B: a campaign may use its owner's own lists or lists an active admin shares (same rule as the engine).
       // An unchanged list is kept so an admin can edit someone else's campaign without re-picking it.
       if (lid !== row.segmentId) {
-        const seg = await this.db.segment.findFirst({ where: { id: lid, ...(listVisibility(c) as any) } });
-        if (!seg || !seg.ownerUserId || !await companyListAllowed(this.db, c.workspaceId, lid, seg.ownerUserId, row.ownerUserId)) bad(companyCopy.listNotVisible, 403, 'LIST_NOT_VISIBLE');
+        const seg = await this.db.segment.findFirst({ where: { id: lid, ...(await this.visibleLists(c) as any) } });
+        if (!seg || !seg.ownerUserId || !await companyListAllowed(this.db, c.workspaceId, lid, seg.ownerUserId, row.ownerUserId, c.userId)) bad(companyCopy.listNotVisible, 403, 'LIST_NOT_VISIBLE');
       }
       patch.segmentId = lid;
     } else if (b.segmentId !== undefined) patch.segmentId = null;
@@ -293,7 +300,7 @@ export class CompanyCampaignsService {
   }
 
   async lists(c: CompanyContext) {
-    const rows = await this.db.segment.findMany({ where: listVisibility(c) as any, orderBy: { name: 'asc' }, take: 200 });
+    const rows = await this.db.segment.findMany({ where: await this.visibleLists(c) as any, orderBy: { name: 'asc' }, take: 200 });
     const name = await this.names(rows.map((r: any) => r.ownerUserId));
     const counts = await this.listCounts(rows);
     return { lists: rows.map((l: any) => {
@@ -332,7 +339,7 @@ export class CompanyCampaignsService {
   async setListVisibility(c: CompanyContext, id: unknown, input: unknown) {
     requireAdmin(c);
     const listId = uuid(id, companyCopy.listNotFound);
-    const row = await this.db.segment.findFirst({ where: { id: listId, ...(listVisibility(c) as any) } });
+    const row = await this.db.segment.findFirst({ where: { id: listId, ...(await this.visibleLists(c) as any) } });
     if (!row) bad(companyCopy.listNotFound, 404);
     const b = body(input, ['visibility']);
     if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);

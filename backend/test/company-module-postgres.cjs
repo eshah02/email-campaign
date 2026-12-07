@@ -334,9 +334,9 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const empShare=await request('employee',cp+'/lists','POST',{name:'Shared by employee',visibility:'COMPANY'});assert.equal(empShare.status,403,'employees cannot share lists');assert.equal(empShare.data.code,'COMPANY_ADMIN_REQUIRED');
    assert.equal((await request('employee',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'})).status,403);
    assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id),'another employee cannot see a private list');
-   assert.ok((await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id));
+   assert.ok(!(await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id),'R-14: admins do not see an employee’s private list unless the employee shares');
    let ownerList=await good('owner',cp+'/lists','POST',{name:'Everyone',kind:'ALL'});assert.equal(ownerList.visibility,'PRIVATE','admin lists start private too');assert.equal(ownerList.kind,'ALL');
-   const notOwn=await request('owner',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(notOwn.status,403,'an admin cannot share an employee’s list');assert.equal(notOwn.data.code,'LIST_SHARE_OWN_ONLY');
+   const notOwn=await request('owner',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(notOwn.status,404,'an admin cannot share (or even find) an employee’s private list');
    ownerList=await good('owner',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(ownerList.visibility,'COMPANY');
    assert.ok((await good('admin',cp+'/lists')).lists.some(l=>l.id===ownerList.id),'company lists are visible to employees');
    assert.equal((await request('admin',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'PRIVATE'})).status,403);
@@ -523,11 +523,15 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('employee',cp+'/contacts/'+theirs.id,'PATCH',{firstName:'Hacked'})).status,404);
    assert.equal((await request('employee',cp+'/contacts/'+theirs.id+'/remove','POST')).status,404);
    assert.equal((await request('outsider',cp+'/contacts')).status,404);
-   // Admin oversight: their own contacts by default, everyone's on request, read-only.
+   // Admin oversight (R-14): their own contacts by default; other people's only when those people share them, read-only.
    let view=await good('owner',cp+'/contacts');assert.equal(view.total,0);assert.equal(view.viewing,ownerId);
-   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,2);assert.ok(view.contacts.every(c=>!c.mine));
-   assert.deepEqual(view.people.map(p=>[p.userId,p.contacts]).sort(),[[employeeId,1],[secondId,1]].sort());
+   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,0,'nobody shares yet');assert.deepEqual(view.people,[]);
+   assert.equal((await request('owner',cp+'/contacts?owner='+employeeId)).status,403);
+   await good('employee',cp+'/contacts/sharing','POST',{shared:true});
+   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,1);assert.ok(view.contacts.every(c=>!c.mine));
+   assert.deepEqual(view.people.map(p=>[p.userId,p.contacts]),[[employeeId,1]]);
    assert.deepEqual((await good('owner',cp+'/contacts?owner='+employeeId)).contacts.map(c=>c.firstName),['Sam']);
+   assert.equal((await request('owner',cp+'/contacts?owner='+secondId)).status,403,'a member who does not share stays private');
    assert.equal((await request('owner',cp+'/contacts/'+added.id,'PATCH',{firstName:'X'})).status,404,'admins cannot change an employee’s contacts');
    // Manual list + file import into it.
    const spring=await good('employee',cp+'/lists','POST',{name:'May list'});assert.equal(spring.kind,'MANUAL');assert.equal(spring.canAddContacts,true);assert.equal(spring.canReceive,0);

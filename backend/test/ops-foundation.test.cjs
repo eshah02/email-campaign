@@ -81,6 +81,11 @@ test('staging check: production target, lifted hold, copied unknown secret and o
   assert.equal(printed.includes('n'.repeat(40)), false);
 });
 
+test('staging check: R-13 staff sender confirmation enabled in production is reported unsafe; enabled in staging is fine', () => {
+  assert.match(fails(evaluate(safeStaging, { ...production, COMPANY_STAFF_SENDER_CONFIRMATION: 'true' })).join(), /production COMPANY_STAFF_SENDER_CONFIRMATION/);
+  assert.deepEqual(fails(evaluate({ ...safeStaging, COMPANY_STAFF_SENDER_CONFIRMATION: 'true' }, production)), []);
+});
+
 const run = (name, status, conclusion, started_at = '2026-11-29T10:00:00Z') => ({ name, status, conclusion, started_at });
 test('deploy gate: allows only when every required job succeeded on the commit', () => {
   assert.equal(decide(REQUIRED.map(n => run(n, 'completed', 'success'))).ok, true);

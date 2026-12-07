@@ -496,10 +496,11 @@ test('Recipient lists: an admin creates a list of chosen people and shares it; l
 });
 
 const contact=(id:string,email:string,extra:any={})=>({id,email,firstName:'',lastName:'',status:'SUBSCRIBED',statusText:'Can receive your emails',canReceive:true,lists:[],owner:{userId:'u1',name:'Owner'},mine:true,addedAt:'2026-12-05T00:00:00Z',...extra});
-function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;people?:any[]}){
+function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;people?:any[];shared?:boolean}){
  return async(m:string,p:string,body:any)=>{
   const b=`/api/company/${CID}`;
-  if(p===b+'/contacts'&&m==='GET')return {json:{contacts:state.contacts,total:state.contacts.length,page:1,pageSize:50,viewing:'u1',myContacts:state.contacts.filter(c=>c.mine).length,contactLimit:50000,canAdd:state.canAdd,people:state.people||[]}};
+  if(p===b+'/contacts'&&m==='GET')return {json:{contacts:state.contacts,total:state.contacts.length,page:1,pageSize:50,viewing:'u1',myContacts:state.contacts.filter(c=>c.mine).length,contactLimit:50000,canAdd:state.canAdd,people:state.people||[],sharing:{shared:!!state.shared,since:state.shared?'2026-12-08T09:00:00Z':null}}};
+  if(p===b+'/contacts/sharing'&&m==='POST'){state.shared=body.shared===true;return {status:201,json:{shared:state.shared,since:state.shared?'2026-12-08T09:00:00Z':null}};}
   if(p===b+'/lists'&&m==='GET')return {json:{lists:state.lists}};
   if(p===b+'/contacts'&&m==='POST'){state.contacts=[contact('c'+(state.contacts.length+1),body.email,{firstName:body.firstName}),...state.contacts];return {status:201,json:{id:'cx',doNotEmail:false,message:'Contact added.'}};}
   if(p===b+'/contacts/import/preview')return {status:201,json:{filename:body.filename,headers:['Email','First name','Phone'],total:3,sample:[['ann@example.test','Ann','1'],['ben@example.test','Ben','2'],['bad','X','3']],mapping:{email:'Email',firstName:'First name'}}};
@@ -516,7 +517,7 @@ test('Contacts (employee): add with agreement, import a file into a list, add pe
  const state={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true},{id:'l9',name:'Company list',kind:'ALL',mine:false}],dne:{total:3,canView:false,canRemove:false,entries:[]}};
  const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
- await expect(page.getByText('Your contacts are private to you. Other employees cannot see them or send to them.')).toBeVisible();
+ await expect(page.getByText('Your contacts are private to you. Nobody else in your company can see them or send to them unless you choose to share them.')).toBeVisible();
  await expect(page.getByText('1 of 50,000 contacts')).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Show contacts of'})).toHaveCount(0);
  // Add one contact: the button stays off until agreement is confirmed and explained.
@@ -567,12 +568,49 @@ test('Phone size (390 px): contacts and lists fit the screen; wide tables scroll
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('R-14 Contacts: an employee explicitly shares and stops sharing their contacts; admins with nobody sharing see a plain note',async({page})=>{
+ page.on('dialog',d=>d.accept());
+ const state:any={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[],dne:{total:0,canView:false,canRemove:false,entries:[]},shared:false};
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
+ await expect(page.getByText('Your contacts are private. Company admins cannot see them, and only you can send campaigns to your lists.')).toBeVisible();
+ await page.getByRole('button',{name:'Share my contacts'}).click();
+ await expect(page.locator('.flash-success')).toHaveText('Your contacts are now shared.');
+ await expect(page.getByText(/^You share your contacts\. Company admins can look at them/)).toBeVisible();
+ await page.getByRole('button',{name:'Stop sharing'}).click();
+ await expect(page.locator('.flash-success')).toHaveText('Your contacts are private again.');
+ await expect(page.getByRole('button',{name:'Share my contacts'})).toBeVisible();
+ expect(s.writes.filter(w=>w.path.endsWith('/contacts/sharing')).map(w=>w.body)).toEqual([{shared:true},{shared:false}]);
+ expect(s.errors).toEqual([]);
+});
+
+test('R-14 Campaigns: a collaborator cannot send or schedule a campaign that goes to someone else’s private contacts',async({page})=>{
+ const current=CAMPAIGN({status:'APPROVED',statusText:'Approved, ready to send',subject:'Hello',senderAddressId:'a1',segmentId:'l1',version:2,mine:false,owner:{userId:'u2',name:'Jane Employee'},listBlocked:true,sendingPaused:false,schedule:null,rights:{...RIGHTS,canSchedule:true,canSend:true}});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:current.owner,mine:false,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/approvals')return {json:{items:[]}};
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByRole('note').filter({hasText:'This campaign goes to the private contacts of the person who owns it.'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Send now'})).toBeDisabled();
+ await page.getByLabel('Send on').fill('2026-12-20T09:00');
+ await expect(page.getByRole('button',{name:'Schedule',exact:true})).toBeDisabled();
+ expect(s.writes).toEqual([]);
+ expect(s.errors).toEqual([]);
+});
+
 test('Contacts (admin): look at everyone read-only, manage the do-not-email list; without permission employees cannot add',async({page})=>{
  const state={contacts:[contact('c1','sam@example.test',{mine:false,owner:{userId:'u2',name:'Jane'},status:'DO_NOT_EMAIL',statusText:'On the company do-not-email list',canReceive:false})],canAdd:true,lists:[],people:[{userId:'u2',name:'Jane',contacts:1}],
   dne:{total:2,canView:true,canRemove:true,matching:2,page:1,pageSize:50,entries:[{email:'sam@example.test',reason:'manual',reasonText:'Added by your company',canRemove:true,addedAt:'2026-12-05T00:00:00Z'},{email:'gone@example.test',reason:'unsubscribed',reasonText:'Unsubscribed',canRemove:false,addedAt:'2026-12-04T00:00:00Z'}]}};
  const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
- await expect(page.getByText(/As an admin you can also look at everyone’s contacts, but you cannot change them\./)).toBeVisible();
+ await expect(page.getByText(/You can look at other people’s contacts only if they choose to share them, and you cannot change them\./)).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Show contacts of'}).locator('option')).toHaveText(['Me','Everyone','Jane (1)']);
  await page.getByRole('combobox',{name:'Show contacts of'}).selectOption('all');
  await expect(page.getByText('You are looking at someone else’s contacts. You cannot change them.')).toBeVisible();

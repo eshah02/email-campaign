@@ -23,6 +23,17 @@ export const NO_ENTITLEMENT: Entitlement = { active: false, source: 'NONE', feat
 
 export function companyModuleEnabled(env: NodeJS.ProcessEnv = process.env) { return env.COMPANY_MODULE_ENABLED === 'true'; }
 
+/** R-13 production safeguard. Staff sender confirmation (no confirmation email) is for testing only.
+ *  It is refused in production even if COMPANY_STAFF_SENDER_CONFIRMATION is set there by mistake:
+ *  a production-mode process must positively identify a non-production Railway environment. */
+export function staffSenderConfirmation(env: NodeJS.ProcessEnv = process.env): 'ALLOWED' | 'OFF' | 'PRODUCTION' {
+  if (env.COMPANY_STAFF_SENDER_CONFIRMATION !== 'true') return 'OFF';
+  const railway = (env.RAILWAY_ENVIRONMENT_NAME || '').trim().toLowerCase();
+  if (railway === 'production' || railway.startsWith('production')) return 'PRODUCTION';
+  if (env.NODE_ENV === 'production' && !railway) return 'PRODUCTION';
+  return 'ALLOWED';
+}
+
 export async function resolveEntitlement(db: any, workspaceId: string, now = new Date()): Promise<Entitlement> {
   const grant = await db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: now }, expiresAt: { gt: now } }, orderBy: { expiresAt: 'desc' } });
   if (!grant) return NO_ENTITLEMENT;

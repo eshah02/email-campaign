@@ -9,7 +9,7 @@ import { copy } from './copy';
 // contacts (read-only). The do-not-email list applies to the whole company.
 type Person = { userId: string; name: string };
 type Contact = { id: string; email: string; firstName: string; lastName: string; status: string; statusText: string; canReceive: boolean; lists: { id: string; name: string }[]; owner: Person; mine: boolean; addedAt: string };
-type Page = { contacts: Contact[]; total: number; page: number; pageSize: number; viewing: string; myContacts: number; contactLimit: number; canAdd: boolean; people: (Person & { contacts: number })[] };
+type Page = { contacts: Contact[]; total: number; page: number; pageSize: number; viewing: string; myContacts: number; contactLimit: number; canAdd: boolean; people: (Person & { contacts: number })[]; sharing?: { shared: boolean; since: string | null } };
 type List = { id: string; name: string; kind: 'MANUAL' | 'ALL'; mine: boolean };
 type Preview = { filename: string; headers: string[]; total: number; sample: string[][]; mapping: { email?: string; firstName?: string; lastName?: string } };
 type ImportResult = { added: number; alreadyThere: number; doNotEmail: number; invalid: number; repeated: number; total: number; problems: { row: number; email?: string; problem: string }[]; moreProblems: number };
@@ -87,6 +87,11 @@ export function ContactsView({ companyId, isAdmin, canUsePlan, initialList = '' 
       <h3 id="company-contacts-title">{t.title}</h3>
       <p className="muted">{isAdmin ? t.adminIntro : t.intro}</p>
       <p><strong>{t.count(data.myContacts, data.contactLimit)}</strong></p>
+      {data.sharing && <div className="company-inline company-sharing" role="group" aria-label={t.share}>
+        <p className="muted" role="status">{data.sharing.shared ? t.sharingOn : t.sharingOff}</p>
+        <button className="button button-secondary" disabled={!!busy} onClick={() => { const next = !data.sharing!.shared; if (next && !window.confirm(t.shareConfirm)) return; run('share', () => companyApi<{ shared: boolean }>(`${base}/contacts/sharing`, send('POST', { shared: next })), r => r.shared ? t.sharedNow : t.unsharedNow); }}>{data.sharing.shared ? t.stopSharing : t.share}</button>
+      </div>}
+      {isAdmin && !data.people.length && <p className="muted" role="note">{t.noneShared}</p>}
       <form className="company-inline" role="search" onSubmit={(e: FormEvent) => { e.preventDefault(); setPage(1); setSearch(query.trim()); }}>
         {isAdmin && <><label htmlFor="cc-owner">{t.showing}</label>
           <select id="cc-owner" value={owner} onChange={e => { setOwner(e.target.value); setListFilter(''); setPage(1); }}>

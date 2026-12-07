@@ -5,6 +5,7 @@ import { SenderGrants, effectiveMailboxType, personalOwnerConfirmed, sharedMailb
 import { requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
+import { staffSenderConfirmation } from './entitlement';
 import { simpleStatus, usableStatus } from './domain-catalogue';
 import { bad, body, optionalEmail, text, uuid } from './validate';
 
@@ -164,7 +165,9 @@ export class CompanyAddressesService {
    * to the current relay version and classification, and is audited for the company and the platform.
    */
   async staffConfirm(actor: string, id: unknown, input: unknown) {
-    if (process.env.COMPANY_STAFF_SENDER_CONFIRMATION !== 'true') bad(companyCopy.staffConfirmationOff, 403, 'STAFF_CONFIRMATION_OFF');
+    const mode = staffSenderConfirmation();
+    if (mode === 'PRODUCTION') bad(companyCopy.staffConfirmationProduction, 403, 'STAFF_CONFIRMATION_PRODUCTION_BLOCKED');
+    if (mode !== 'ALLOWED') bad(companyCopy.staffConfirmationOff, 403, 'STAFF_CONFIRMATION_OFF');
     if (process.env.CAMPAIGN_SENDING_SUSPENDED !== 'true') bad(companyCopy.staffConfirmationNeedsHold, 409, 'SENDING_SUSPENSION_REQUIRED');
     const senderId = uuid(id, companyCopy.addressNotFound);
     const b = body(input, ['reason']);

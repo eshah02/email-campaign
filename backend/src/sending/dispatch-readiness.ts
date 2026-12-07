@@ -38,6 +38,7 @@ const guidance:Record<string,string>={
   COMPANY_SCHEDULE_NOT_ALLOWED:'The person who scheduled this company campaign is no longer allowed to schedule campaigns. Ask a company admin.',
   COMPANY_AUDIENCE_CHANGED:'Contacts were reassigned to the recipient list owner after this company campaign was approved. Review the recipients and approve the campaign again.',
   COMPANY_LIST_UNSCOPED:'This company campaign uses a recipient list that is not limited to one person’s contacts. Choose one of the company recipient lists and save the campaign again.',
+  COMPANY_PRIVATE_CONTACTS_NOT_SHARED:'This company campaign uses a member’s private contacts. Only that member can send it unless they have shared their contacts.',
   COMPANY_MODULE_DISABLED:'Company Campaign Sending is turned off on this platform, so company campaigns cannot be sent.',
   COMPANY_PLAN_REQUIRED:'This company needs a Company Plan or early access with sending included before it can send campaigns.',
   COMPANY_DAILY_LIMIT_REACHED:'The company has reached its daily sending limit. Resume after the limit resets.',

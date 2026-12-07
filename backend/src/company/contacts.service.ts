@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Database } from '../database';
 import { importEmail, parseImportFile } from '../import-file';
 import { SendingService } from '../sending/sending.service';
+import { sharedContactOwners } from '../sending/company-rules';
 import { requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
@@ -80,15 +81,30 @@ export class CompanyContactsService {
     return tag.id as string;
   }
 
-  /** Contacts screen. Employees: their own contacts only. Admins: their own by default, or `owner` = a member's id or "all". */
+  /** R-14: a member explicitly shares (or stops sharing) their own private contacts. Only the member can change it. */
+  async setSharing(c: CompanyContext, input: unknown) {
+    const b = body(input, ['shared']);
+    if (typeof b.shared !== 'boolean') bad(companyCopy.invalidRequest);
+    const now = new Date(), key = { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } };
+    const data = { contactsShared: b.shared, contactsSharedAt: b.shared ? now : null };
+    await this.db.companyMemberSettings.upsert({ where: key, create: { workspaceId: c.workspaceId, userId: c.userId, ...data }, update: data });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'contacts.sharing_changed', { shared: b.shared });
+    return { shared: b.shared, since: b.shared ? now : null };
+  }
+
+  /** Contacts screen. Employees: their own contacts only. Admins: their own by default, or (R-14, read only)
+   *  `owner` = a member who explicitly shares their contacts, or "all" = everyone who shares. Private contacts of
+   *  members who do not share are never returned, counted per person or searchable by anyone else. */
   async list(c: CompanyContext, q: Record<string, string> = {}) {
     let ownerFilter: string | null = c.userId;
+    const shared = c.isAdmin ? (await sharedContactOwners(this.db, c.workspaceId)).filter(id => id !== c.userId) : [];
     if (q.owner && q.owner !== c.userId) {
       requireAdmin(c);
       ownerFilter = q.owner === 'all' ? null : uuid(q.owner, companyCopy.contactOwnerInvalid, 400);
+      if (ownerFilter && !shared.includes(ownerFilter)) bad(companyCopy.contactsNotShared, 403, 'PRIVATE_CONTACTS_NOT_SHARED');
     }
     const page = Math.max(1, Math.min(10000, Number.parseInt(q.page || '1', 10) || 1));
-    const where: any = ownerFilter ? { workspaceId: c.workspaceId, ownerKey: ownerFilter } : { workspaceId: c.workspaceId, ownerKey: { not: '' } };
+    const where: any = ownerFilter ? { workspaceId: c.workspaceId, ownerKey: ownerFilter } : { workspaceId: c.workspaceId, ownerKey: { in: [c.userId, ...shared] } };
     const search = typeof q.q === 'string' ? q.q.trim().slice(0, 100) : '';
     if (search) where.OR = ['email', 'firstName', 'lastName'].map(f => ({ [f]: { contains: search, mode: 'insensitive' } }));
     if (q.list) {
@@ -110,11 +126,15 @@ export class CompanyContactsService {
     for (const o of new Set(rows.map((r: any) => r.ownerKey as string))) listsByOwner.set(o, await this.manualLists(c, o));
     const name = await this.names([...new Set(rows.map((r: any) => r.ownerKey as string))]);
     let people: { userId: string; name: string }[] = [];
-    if (c.isAdmin) {
-      const owners = await this.db.contact.groupBy({ by: ['ownerKey'], where: { workspaceId: c.workspaceId, ownerKey: { not: '' } }, _count: { _all: true } });
-      const n = await this.names(owners.map((o: any) => o.ownerKey));
-      people = owners.map((o: any) => ({ ...n(o.ownerKey), contacts: o._count._all })).sort((a: any, b: any) => a.name.localeCompare(b.name));
+    if (c.isAdmin && shared.length) {
+      const owners = await this.db.contact.groupBy({ by: ['ownerKey'], where: { workspaceId: c.workspaceId, ownerKey: { in: shared } }, _count: { _all: true } });
+      const count = new Map(owners.map((o: any) => [o.ownerKey, o._count._all]));
+      const n = await this.names(shared);
+      people = shared.map(id => ({ ...n(id), contacts: count.get(id) ?? 0 })).sort((a: any, b: any) => a.name.localeCompare(b.name));
     }
+    // R-14: looking at someone else's shared contacts is recorded in the company's activity.
+    if (ownerFilter !== c.userId && (ownerFilter || shared.length)) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.private_viewed', ownerFilter ? { userId: ownerFilter } : { allMembers: true, members: shared.length });
+    const mySettings = c.isAdmin ? await this.settings(c) : settings;
     return {
       contacts: rows.map((r: any) => {
         const lists = listsByOwner.get(r.ownerKey)!;
@@ -131,6 +151,7 @@ export class CompanyContactsService {
       myContacts: mine, contactLimit: limit,
       canAdd: c.isAdmin || !!settings?.canImportRecipients,
       people,
+      sharing: { shared: !!mySettings?.contactsShared, since: mySettings?.contactsShared ? mySettings.contactsSharedAt : null },
     };
   }
 

@@ -3,6 +3,15 @@ const E=require('../dist/company/entitlement.js'),A=require('../dist/company/com
 const status=e=>e.getStatus(),payload=e=>e.getResponse();
 const throwsWith=(fn,code,st)=>{try{fn();}catch(e){assert.equal(status(e),st);if(code)assert.equal(payload(e).code,code);return payload(e);}assert.fail('expected an error');};
 
+test('R-13: staff sender confirmation is testing-only and refused in production even when the flag is set',()=>{
+  const f=E.staffSenderConfirmation;
+  assert.equal(f({}),'OFF');assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'1'}),'OFF');
+  assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',RAILWAY_ENVIRONMENT_NAME:'staging',NODE_ENV:'production'}),'ALLOWED');
+  assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',NODE_ENV:'test'}),'ALLOWED','local and test processes');
+  assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',RAILWAY_ENVIRONMENT_NAME:'production',NODE_ENV:'production'}),'PRODUCTION');
+  assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',RAILWAY_ENVIRONMENT_NAME:' Production '}),'PRODUCTION','case and spaces');
+  assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',NODE_ENV:'production'}),'PRODUCTION','a production process that cannot prove it is not production is refused');
+});
 test('module switch is off unless COMPANY_MODULE_ENABLED is exactly true',()=>{
   assert.equal(E.companyModuleEnabled({}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'1'}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'TRUE'}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'true'}),true);
 });

@@ -44,6 +44,7 @@ export const companyCopy = {
   addressAlreadyOff: 'This address is already turned off.',
   addressAlreadyOn: 'This address is already turned on.',
   staffConfirmationOff: 'Staff confirmation of sender addresses is turned off on this server.',
+  staffConfirmationProduction: 'Staff confirmation of sender addresses is only for testing and is never available in production.',
   staffConfirmationNeedsHold: 'Staff confirmation is only available while campaign sending is suspended on this server.',
   staffConfirmationNotCompany: 'Staff confirmation is only available for company sender addresses.',
   staffConfirmationReason: 'Explain why you are confirming this address (at least 10 characters).',
@@ -109,6 +110,7 @@ export const companyCopy = {
   // Contacts and the do-not-email list
   noContactPermission: 'You do not have permission to add or import contacts yet. Ask a company admin.',
   contactOwnerInvalid: 'Choose a person in your company.',
+  contactsNotShared: 'This person has not shared their contacts. Their contacts are private to them.',
   contactNotFound: 'We could not find this contact in your contacts.',
   contactEmailInvalid: 'Enter a valid email address, for example jane@example.com.',
   contactNameInvalid: 'Names can be up to 100 characters.',
@@ -143,6 +145,7 @@ export const DISPATCH_TEXT: Record<string, string> = {
   COMPANY_AUDIENCE_CHANGED: 'Contacts were moved to the owner of this campaign’s recipient list after it was approved. Check the recipients and ask for approval again.',
   COMPANY_LIST_UNSCOPED: 'This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.',
   COMPANY_PLAN_REQUIRED: 'Sending needs a Company Plan or early access that includes sending.',
+  COMPANY_PRIVATE_CONTACTS_NOT_SHARED: 'This campaign goes to someone’s private contacts. Only that person can send it, unless they choose to share their contacts.',
   COMPANY_MODULE_DISABLED: 'Company sending is turned off on EmailGenZ right now. Nothing will be sent until it is turned back on.',
   DISPATCH_AUTHORIZATION_REVOKED: 'You do not have permission to send campaigns. Ask a company admin.',
   APPROVER_AUTHORIZATION_REVOKED: 'The person who approved this campaign can no longer approve it. Ask a company admin to approve it again.',

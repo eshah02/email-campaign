@@ -42,10 +42,12 @@ export function campaignVisibility(c: CompanyContext) {
   if (c.isAdmin) return { workspaceId: c.workspaceId };
   return { workspaceId: c.workspaceId, OR: [{ ownerUserId: c.userId }, { assignments: { some: { userId: c.userId, removedAt: null } } }] };
 }
-/** Recipient lists: admins see all; employees see their own and lists shared with the company. */
-export function listVisibility(c: CompanyContext) {
-  if (c.isAdmin) return { workspaceId: c.workspaceId };
-  return { workspaceId: c.workspaceId, OR: [{ ownerUserId: c.userId }, { visibility: 'COMPANY', ownerUserId: { not: null } }] };
+/** Recipient lists: everyone sees their own lists and lists shared with the company. R-14: admins also see the
+ *  private lists of members who explicitly share their contacts (`sharedOwners`), never anyone else's. */
+export function listVisibility(c: CompanyContext, sharedOwners: string[] = []) {
+  const base = [{ ownerUserId: c.userId }, { visibility: 'COMPANY', ownerUserId: { not: null } }];
+  if (c.isAdmin && sharedOwners.length) base.push({ ownerUserId: { in: sharedOwners } } as any);
+  return { workspaceId: c.workspaceId, OR: base };
 }
 /** Sender addresses: admins see all; employees see only addresses granted to them. */
 export function identityVisibility(c: CompanyContext) {
