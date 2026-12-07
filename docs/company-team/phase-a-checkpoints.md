@@ -110,3 +110,37 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - Confirmation emails go through the existing engine, which still requires EmailGenZ platform approval and respects every pause. In tests the provider is fake and captures the link; the suite enables `SENDER_CONFIRMATION_DURING_SUSPENSION` only inside the disposable test process.
 - Employees never receive the people list or other people's access lists.
 - Some engine refusal messages that pass through (for example "Confirm this sender mailbox before granting access to it.") use the engine's wording. To be covered in the A7 copy review.
+
+---
+
+## A4 — Employees and Permissions
+
+### Delivered
+| Area | What was built |
+|---|---|
+| API (admins) | `GET /api/company/:c/employees` (people with role, status, permissions, campaign and address counts; open invitations with their terms; places used). `POST …/invitations`, `POST …/invitations/:id/cancel`, `PATCH …/employees/:userId/permissions` (versioned), `POST …/employees/:userId/role`, `…/suspend`, `…/reactivate`, `…/remove` (`confirm: true`, `reassignTo`). `GET/PATCH …/policy` (versioned). `GET …/activity`. Invitations need `company.employees`. |
+| Invitations | Email, role (Employee, or Admin for the owner only), starting permissions (defaults from the sending rules), personal quotas and up to 20 **shared, ready** addresses. Stored in `CompanyInvitationTerms`. Places = members + open invitations, capped by the access limit (preview: 25) under an advisory lock. Duplicate, existing-member and unavailable-address cases have plain messages. In development and test the response carries the invitation code; elsewhere the existing invitation email queue is used (no new email type, U-5). |
+| Accepting | The existing `POST /api/invitations/accept` (email must match, single use, expiry, no reactivation of a suspended membership). For company workspaces the same transaction now creates `CompanyMemberSettings` from the invitation terms (or the policy) and records `company.employee.joined`. After the transaction the invited shared addresses are given, using the inviter's authority, **only if the inviter is still an active admin** and each address is still shared and confirmed; skipped addresses are counted and recorded. Response gains `kind`. Individual-workspace invitations are unchanged (`member-admin-postgres` 9/9, `auth-integration` 11/11). |
+| OD-14 and safety | Reuses `MemberAdmin`: at least one active owner, nobody changes their own access, and only the owner invites, promotes, demotes, suspends or removes admins. Admins manage employees. Employees cannot reach any people, rules or activity route. |
+| Permissions | `canSend` (default off), `requiresApproval` (default on), `canSchedule`, `canImportRecipients`, daily and monthly personal quotas. A personal quota can never exceed the company limit or the access limit. Settings apply to employees only. A demoted admin starts from the policy defaults. Enforcement at send time arrives in A5. |
+| Removal | The membership is removed first (engine rules), then the person's campaigns and recipient lists move to an active member of the admin's choice (default: the admin). Address access ends with the membership. |
+| Sending rules | Starting permissions for new employees, default personal quotas, company daily and monthly limits (never above the access limit). |
+| Activity feed | `src/company/activity.ts`: every `company.*` audit action has a plain sentence ("Jane joined the company as an employee."). Engine technical events are not shown. A unit test fails if a new company audit action has no sentence. |
+| UI | Admin tabs **People** (list, edit permissions dialog, make admin or employee for the owner, suspend and reactivate, remove dialog with "move their work to" and an explicit confirmation; open invitations with cancel; invite form with permissions, quotas and shared ready addresses), **Sending rules**, **Activity**. "Have an invitation code?" on the landing page and in the company top bar. |
+| Audit actions | `company.employee.invited`, `…invitation_cancelled`, `…joined`, `…addresses_applied`, `…permissions_changed`, `…role_changed`, `…suspended`, `…reactivated`, `…removed`, `company.policy.updated`. |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 422/422 (3 new in `company-employees.test.cjs`) |
+| `company-module-postgres` | 10/10. A4 covers: employee and outsider denied; policy limits within access, stale version refused; invite validation, quota ceiling, unavailable address, existing member, duplicate; only the invited person can accept; terms become settings; invited address given on joining; employees cannot change their own settings; stale permission edits refused; nobody changes their own access; OD-14 (admin cannot invite admins, promote, or suspend the owner); admin edits an employee without settings; suspend and reactivate; demotion uses policy defaults and removes admin access; last owner protected; removal confirmation, invalid heir, reassignment of campaigns and lists, no remaining address access; people limit and cancellation; activity sentences; audit |
+| `member-admin-postgres`, `auth-integration` (regression) | 9/9, 11/11 |
+| Playwright company smoke | 13/13 (3 new) |
+| Playwright UI and dispatch regression | 89/89, 58/58 |
+
+### Self-review notes
+- Fixed during review: removal originally moved campaigns before the engine removal ran; if the removal was refused, work would already have moved. The order is now removal first.
+- Demoting an admin to employee revokes their address access (engine rule for non-sending roles); the owner must give addresses again.
+- The existing accept route's refusal message ("Invalid, expired or mismatched invitation") is replaced in the company UI by a plain explanation; the API message itself is unchanged to keep the individual flow identical.
+- Previously stored employee settings are kept if a person is demoted, promoted and demoted again.

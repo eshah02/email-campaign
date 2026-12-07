@@ -6,6 +6,9 @@ import { isPlatformAdmin } from '../sending/sending-policy';
 import { CompanyService } from './company.service';
 import { CompanyDomainsService } from './domains.service';
 import { CompanyAddressesService } from './addresses.service';
+import { CompanyEmployeesService } from './employees.service';
+import { activityFeed } from './activity';
+import { requireAdmin } from './company-access';
 import { companyCopy } from './copy';
 import { bad } from './validate';
 
@@ -14,7 +17,7 @@ import { bad } from './validate';
 // workspaces by the AuthGuard.
 @Controller()
 export class CompanyController {
-  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly setup: SendingSetupService) {}
+  constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly setup: SendingSetupService) {}
 
   private async ctx(req: Request, c: string, write: boolean) { return this.company.context(c, this.actor(req, write)); }
 
@@ -58,6 +61,19 @@ export class CompanyController {
   @Post('company/:c/addresses/:id/unassign') async addressUnassign(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.addresses.unassign(await this.ctx(req, c, true), id, b); }
   @Post('company/:c/addresses/:id/disable') async addressDisable(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.addresses.setEnabled(await this.ctx(req, c, true), id, false); }
   @Post('company/:c/addresses/:id/enable') async addressEnable(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.addresses.setEnabled(await this.ctx(req, c, true), id, true); }
+
+  // A4 Employees and permissions (admins only; OD-14 owner-only rules enforced in the service).
+  @Get('company/:c/employees') async people(@Req() req: Request, @Param('c') c: string) { return this.employees.list(await this.ctx(req, c, false)); }
+  @Post('company/:c/invitations') async invite(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.employees.invite(await this.ctx(req, c, true), b); }
+  @Post('company/:c/invitations/:id/cancel') async cancelInvite(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.employees.cancelInvitation(await this.ctx(req, c, true), id); }
+  @Patch('company/:c/employees/:userId/permissions') async permissions(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string, @Body() b: unknown) { return this.employees.updatePermissions(await this.ctx(req, c, true), u, b); }
+  @Post('company/:c/employees/:userId/role') async role(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string, @Body() b: unknown) { return this.employees.changeRole(await this.ctx(req, c, true), u, b); }
+  @Post('company/:c/employees/:userId/suspend') async suspend(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string) { return this.employees.setStatus(await this.ctx(req, c, true), u, 'SUSPENDED'); }
+  @Post('company/:c/employees/:userId/reactivate') async reactivate(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string) { return this.employees.setStatus(await this.ctx(req, c, true), u, 'ACTIVE'); }
+  @Post('company/:c/employees/:userId/remove') async remove(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string, @Body() b: unknown) { return this.employees.remove(await this.ctx(req, c, true), u, b); }
+  @Get('company/:c/policy') async policy(@Req() req: Request, @Param('c') c: string) { return this.employees.getPolicy(await this.ctx(req, c, false)); }
+  @Patch('company/:c/policy') async updatePolicy(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.employees.updatePolicy(await this.ctx(req, c, true), b); }
+  @Get('company/:c/activity') async activity(@Req() req: Request, @Param('c') c: string) { const ctx = await this.ctx(req, c, false); requireAdmin(ctx); return { items: await activityFeed(this.company.db, ctx.workspaceId) }; }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.
   @Get('platform/company-grants') async grants(@Req() req: Request, @Query() q: any) { await this.staff(req, false); return this.company.listGrants(q); }

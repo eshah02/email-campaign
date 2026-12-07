@@ -1,0 +1,57 @@
+// Company activity feed: plain-language sentences built from company audit events. Only company.*
+// actions are shown (the engine's own technical events stay in the full audit log, A6).
+type Names = { person: (userId: unknown) => string; address: (senderId: unknown) => string };
+type Event = { action: string; actorUserId: string | null; metadata: any };
+
+const role = (r: unknown) => r === 'ADMIN' ? 'an admin' : 'an employee';
+const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'a later date';
+
+export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => string> = {
+  'company.created': a => `${a} created the company.`,
+  'company.profile.updated': a => `${a} updated the company details.`,
+  'company.preview.granted': (_a, m) => `EmailGenZ gave the company early access until ${date(m?.expiresAt)}.`,
+  'company.preview.revoked': () => 'EmailGenZ ended the company’s early access.',
+  'company.domain.added': (a, m) => `${a} added the domain ${m?.domain ?? ''}.`.replace(' .', '.'),
+  'company.domain.checked': (a, m) => `${a} checked the domain ${m?.domain ?? ''}.`.replace(' .', '.'),
+  'company.domain.disconnected': (a, m) => `${a} disconnected the domain ${m?.domain ?? ''}.`.replace(' .', '.'),
+  'company.domain.reconnected': (a, m) => `${a} reconnected the domain ${m?.domain ?? ''}.`.replace(' .', '.'),
+  'company.sending.allowed': a => `${a} allowed company sending.`,
+  'company.address.created': (a, m) => `${a} created the address ${m?.email ?? ''}.`.replace(' .', '.'),
+  'company.address.confirmation_sent': (a, m, n) => `${a} sent a confirmation email to ${n.address(m?.senderId)}.`,
+  'company.address.assigned': (a, m, n) => `${a} gave ${n.person(m?.userId)} access to ${n.address(m?.senderId)}.`,
+  'company.address.unassigned': (a, m, n) => `${a} removed ${n.person(m?.userId)}’s access to ${n.address(m?.senderId)}.`,
+  'company.address.disabled': (a, m, n) => `${a} turned off ${n.address(m?.senderId)}.`,
+  'company.address.enabled': (a, m, n) => `${a} turned on ${n.address(m?.senderId)}.`,
+  'company.employee.invited': (a, m) => `${a} invited someone to join as ${role(m?.role)}.`,
+  'company.employee.invitation_cancelled': a => `${a} cancelled an invitation.`,
+  'company.employee.joined': (a, m) => `${a} joined the company as ${role(m?.role)}.`,
+  'company.employee.addresses_applied': (a, m) => m?.skipped ? `${a} received ${m?.granted ?? 0} address(es) from their invitation; ${m.skipped} could no longer be given.` : `${a} received ${m?.granted ?? 0} address(es) from their invitation.`,
+  'company.employee.permissions_changed': (a, m, n) => `${a} changed ${n.person(m?.userId)}’s sending permissions.`,
+  'company.employee.role_changed': (a, m, n) => `${a} made ${n.person(m?.userId)} ${role(m?.to)}.`,
+  'company.employee.suspended': (a, m, n) => `${a} suspended ${n.person(m?.userId)}.`,
+  'company.employee.reactivated': (a, m, n) => `${a} reactivated ${n.person(m?.userId)}.`,
+  'company.employee.removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} and moved their work to ${n.person(m?.reassignedTo)}.`,
+  'company.policy.updated': a => `${a} changed the company sending rules.`,
+};
+
+export function describe(event: Event, names: Names) {
+  const text = ACTIVITY_TEXT[event.action];
+  if (!text) return null;
+  const actor = event.metadata?.platformAdministrator ? 'EmailGenZ' : names.person(event.actorUserId);
+  return text(actor, event.metadata || {}, names);
+}
+
+export async function activityFeed(db: any, workspaceId: string, take = 100) {
+  const events = await db.auditEvent.findMany({ where: { workspaceId, action: { in: Object.keys(ACTIVITY_TEXT) } }, orderBy: { createdAt: 'desc' }, take: Math.min(take, 200) });
+  const userIds = [...new Set(events.flatMap((e: any) => [e.actorUserId, e.metadata?.userId, e.metadata?.reassignedTo].filter((x: unknown) => typeof x === 'string')))];
+  const senderIds = [...new Set(events.map((e: any) => e.metadata?.senderId).filter((x: unknown) => typeof x === 'string'))];
+  const [users, senders] = await Promise.all([
+    db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true, displayName: true } }),
+    db.senderAddress.findMany({ where: { workspaceId, id: { in: senderIds } }, select: { id: true, email: true } }),
+  ]);
+  const names: Names = {
+    person: id => { const u = users.find((x: any) => x.id === id); return u ? (u.displayName || u.email) : 'A former member'; },
+    address: id => senders.find((x: any) => x.id === id)?.email || 'a removed address',
+  };
+  return events.map((e: any) => ({ id: e.id, at: e.createdAt, action: e.action, text: describe(e, names) })).filter((e: any) => e.text);
+}

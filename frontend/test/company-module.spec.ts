@@ -230,3 +230,95 @@ test('My addresses: an employee sees only usable addresses and a plain hint for 
  await expect(page.getByRole('button',{name:'Give access'})).toHaveCount(0);await expect(page.getByRole('button',{name:'Create address'})).toHaveCount(0);
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
+
+const PERSON=(over:any={})=>({userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'EMPLOYEE',status:'ACTIVE',joinedAt:'2026-12-01T00:00:00Z',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null,version:1},campaigns:2,addresses:1,isMe:false,manageable:true,...over});
+const OWNER_ROW={userId:'u1',name:'Owner',email:'owner@example.test',role:'OWNER',status:'ACTIVE',joinedAt:'2026-12-01T00:00:00Z',campaigns:0,addresses:0,isMe:true,manageable:false};
+const POLICY={defaultCanSend:false,defaultRequiresApproval:true,defaultCanSchedule:true,defaultCanImport:true,defaultDailyQuota:null,defaultMonthlyQuota:null,companyDailyLimit:500,companyMonthlyLimit:null,version:3};
+
+test('People: invite an employee with permissions and an address, edit permissions, suspend and remove with reassignment',async({page})=>{
+ page.on('dialog',d=>d.accept());
+ let people:any[]=[OWNER_ROW,PERSON()],invitations:any[]=[];
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,features:['company.access','company.employees','company.identities']}}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/employees')return {json:{people,invitations,limits:{companyDaily:500,companyMonthly:null,accessDaily:1000,accessMonthly:null},maxPeople:25,seatsUsed:people.length+invitations.length,canInvite:true}};
+   if(p===b+'/policy')return {json:{policy:POLICY,access:{dailySendLimit:1000,monthlySendLimit:null}}};
+   if(p===b+'/addresses')return {json:{addresses:[address({status:'READY',usable:true}),address({id:'a2',email:'jane@mail.acme.example',kind:'PERSONAL',status:'READY'})],people:PEOPLE,connectedDomains:[],hasPostalAddress:true,canCreate:true}};
+   if(p===b+'/invitations'){invitations=[{id:'i1',email:body.email,role:'EMPLOYEE',expiresAt:'2026-12-14T00:00:00Z',permissions:{...body,addresses:1},cancellable:true}];return {status:201,json:{id:'i1',email:body.email,developmentInviteToken:'abc123'}};}
+   if(p===b+'/employees/u2/permissions'){people=[OWNER_ROW,PERSON({permissions:{...body,version:2}})];return {json:people[1]};}
+   if(p===b+'/employees/u2/suspend'){people=[OWNER_ROW,PERSON({status:'SUSPENDED'})];return {json:people[1]};}
+   if(p===b+'/employees/u2/remove'){people=[OWNER_ROW];return {json:{ok:true,campaigns:2,lists:0}};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('button',{name:'People'}).click();
+ await expect(page.getByText('Jane Employee')).toBeVisible();
+ await expect(page.getByText('Cannot send yet')).toBeVisible();
+ await expect(page.getByText('2 of 25 places used (people and open invitations).')).toBeVisible();
+ await page.getByLabel('Email address').fill('new@example.test');
+ await expect(page.getByLabel('Can send campaigns')).not.toBeChecked();await expect(page.getByLabel('Needs approval before sending')).toBeChecked();
+ await page.getByLabel('Can send campaigns').check();await page.getByLabel('Personal daily limit (optional)').fill('100');
+ await expect(page.getByLabel('Acme News <jane@mail.acme.example>')).toHaveCount(0);
+ await page.getByLabel('Acme News <news@mail.acme.example>').check();
+ await page.getByRole('button',{name:'Send invitation'}).click();
+ await expect(page.getByText('Invitation sent to new@example.test.')).toBeVisible();
+ await expect(page.getByText('abc123')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Cancel invitation'})).toBeVisible();
+ await page.getByRole('button',{name:'Edit permissions'}).click();
+ const dialog=page.getByRole('dialog');await expect(dialog.getByRole('heading',{name:'Permissions for Jane Employee'})).toBeVisible();
+ await dialog.getByLabel('Can send campaigns').check();await dialog.getByLabel('Needs approval before sending').uncheck();
+ await dialog.getByRole('button',{name:'Save permissions'}).click();
+ await expect(page.getByText('Jane Employee’s permissions are saved.')).toBeVisible();await expect(page.getByText('Sends without approval')).toBeVisible();
+ await page.getByRole('button',{name:'Suspend'}).click();await expect(page.getByText('Jane Employee is suspended.')).toBeVisible();
+ await page.getByRole('button',{name:'Remove',exact:true}).click();
+ const rm=page.getByRole('dialog');await expect(rm.getByRole('button',{name:'Remove person'})).toBeDisabled();
+ await rm.getByLabel('I understand this cannot be undone').check();await rm.getByRole('button',{name:'Remove person'}).click();
+ await expect(page.getByText('Jane Employee has been removed.')).toBeVisible();
+ expect(s.writes.map(w=>w.method+' '+w.path.replace(`/api/company/${CID}`,''))).toEqual(['POST /invitations','PATCH /employees/u2/permissions','POST /employees/u2/suspend','POST /employees/u2/remove']);
+ expect(s.writes[0].body).toEqual({email:'new@example.test',role:'EMPLOYEE',canSend:true,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addressIds:['a1']});
+ expect(s.writes[1].body).toEqual({canSend:true,requiresApproval:false,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null,version:1});
+ expect(s.writes[3].body).toEqual({confirm:true,reassignTo:'u1'});
+ expect(s.errors).toEqual([]);
+});
+
+test('Sending rules and activity for admins; employees do not see the admin screens',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'ADMIN',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,dailySendLimit:1000}}],
+  domainApi:async(m,p,body)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/policy'&&m==='GET')return {json:{policy:POLICY,access:{dailySendLimit:1000,monthlySendLimit:null}}};
+   if(p===b+'/policy'&&m==='PATCH')return body.companyDailyLimit>1000?{status:400,json:{message:'A company limit cannot be higher than what your access allows.'}}:{json:{policy:{...POLICY,...body,version:4},access:{dailySendLimit:1000,monthlySendLimit:null}}};
+   if(p===b+'/activity')return {json:{items:[{id:'e1',at:'2026-12-07T10:00:00Z',text:'Jane Employee joined the company as an employee.'},{id:'e2',at:'2026-12-07T09:00:00Z',text:'Owner changed the company sending rules.'}]}};
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('button',{name:'Sending rules'}).click();
+ await expect(page.getByText('Your access allows up to 1,000.')).toBeVisible();
+ await expect(page.getByLabel('Company daily limit')).toHaveValue('500');
+ await page.getByLabel('Company daily limit').fill('2000');await page.getByRole('button',{name:'Save rules'}).click();
+ await expect(page.getByText('A company limit cannot be higher than what your access allows.')).toBeVisible();
+ await page.getByLabel('Company daily limit').fill('800');await page.getByLabel('Can send campaigns').check();await page.getByRole('button',{name:'Save rules'}).click();
+ await expect(page.getByText('Sending rules saved.')).toBeVisible();
+ expect(s.writes[1].body).toEqual({defaultCanSend:true,defaultRequiresApproval:true,defaultCanSchedule:true,defaultCanImport:true,defaultDailyQuota:null,defaultMonthlyQuota:null,companyDailyLimit:800,companyMonthlyLimit:null,version:3});
+ await page.getByRole('button',{name:'Activity'}).click();
+ await expect(page.getByText('Jane Employee joined the company as an employee.')).toBeVisible();
+ expect(s.errors).toEqual([]);
+ const page2=await page.context().newPage();
+ const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ await page2.goto('/#company');await expect(page2.getByRole('button',{name:'My addresses'})).toBeVisible();
+ for(const name of ['People','Sending rules','Activity'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
+ expect(s2.writes).toEqual([]);expect(s2.errors).toEqual([]);
+});
+
+test('Joining a company with an invitation code; a bad code gets a plain explanation',async({page})=>{
+ const s=await fixture(page,{domainApi:async(m,p,body)=>{
+  if(p==='/api/invitations/accept'){if(body.token!=='good-code')return {status:400,json:{message:'Invalid, expired or mismatched invitation'}};s.companies.push({id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW});return {status:201,json:{ok:true,workspaceId:CID,kind:'COMPANY'}};}
+  return null;
+ }});
+ await page.goto('/#company');
+ await expect(page.getByRole('heading',{name:'Have an invitation code?'})).toBeVisible();
+ await page.getByRole('textbox',{name:'Invitation code'}).fill('wrong');await page.getByRole('button',{name:'Join company'}).click();
+ await expect(page.getByText('This invitation code did not work. It may have expired, been cancelled or been sent to a different email address.')).toBeVisible();
+ await expect(page.getByText('Invalid, expired or mismatched invitation')).toHaveCount(0);
+ await page.getByRole('textbox',{name:'Invitation code'}).fill('good-code');await page.getByRole('button',{name:'Join company'}).click();
+ await expect(page.getByText('Welcome! You have joined the company.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Acme',exact:true})).toBeVisible();
+ expect(s.writes.map(w=>w.body)).toEqual([{token:'wrong'},{token:'good-code'}]);expect(s.errors).toEqual([]);
+});

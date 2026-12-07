@@ -11,6 +11,7 @@ import { ContactImportService } from './contact-import.service';
 import { ContactStatus, Prisma, WorkspaceRole } from '@prisma/client';
 
 import { session, protectOrigin } from './auth/request-security';
+import { applyCompanyTerms, grantInvitationAddresses } from './company/employees.service';
 export { session, protectOrigin } from './auth/request-security';
 const ROLES: WorkspaceRole[] = ['OWNER','ADMIN','CAMPAIGN_MANAGER','EDITOR','ANALYST'];
 const MAY_INVITE: WorkspaceRole[] = ['OWNER','ADMIN'];
@@ -155,14 +156,17 @@ export class SaaSController {
     const user=await this.db.user.findUnique({where:{id:sub}});
     if (!invite || invite.acceptedAt || invite.expiresAt < new Date() || !user || invite.email!==user.email) fail(400,'Invalid, expired or mismatched invitation');
     // Transaction ensures that concurrent acceptance doesn't grant extra memberships.
-    await this.db.$transaction(async tx=>{
+    const applied=await this.db.$transaction(async tx=>{
       const updated=await tx.invitation.updateMany({where:{id:invite.id,acceptedAt:null,expiresAt:{gt:new Date()}},data:{acceptedAt:new Date()}});
       if(updated.count!==1) fail(409,'Invitation already used');
       // An existing (for example suspended) membership is never replaced or reactivated by an invitation.
       await tx.membership.create({data:{workspaceId:invite.workspaceId,userId:sub,role:invite.role}}).catch((e:any)=>{if(e?.code==='P2002')fail(409,'You already belong to this workspace.');throw e;});
       await tx.auditEvent.create({data:{workspaceId:invite.workspaceId,actorUserId:sub,action:'workspace.invitation.accepted',metadata:{invitationId:invite.id,role:invite.role}}});
+      // Company Campaign Sending: the permissions chosen in the invitation take effect on joining.
+      return applyCompanyTerms(tx,invite,sub);
     });
-    return {ok:true,workspaceId:invite.workspaceId};
+    if(applied)await grantInvitationAddresses(this.db,invite.workspaceId,sub,applied);
+    return {ok:true,workspaceId:invite.workspaceId,kind:applied?'COMPANY':'INDIVIDUAL'};
   }
 
   @Get('workspaces/:workspaceId/contacts')

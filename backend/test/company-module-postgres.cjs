@@ -218,6 +218,100 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await resetLimits();
   });
 
+  await t.test('A4: employees, invitations with permissions, OD-14, removal with reassignment, policies and the activity feed',async()=>{
+   const cp='/company/'+company.id,ap=cp+'/addresses';
+   await resetLimits();
+   assert.equal((await request('employee',cp+'/employees')).status,403,'employees cannot see the people screen');
+   assert.equal((await request('outsider',cp+'/employees')).status,404,'other companies get nothing');
+   await db.companyEntitlementGrant.updateMany({where:{workspaceId:company.id,revokedAt:null},data:{dailySendLimit:1000,monthlySendLimit:20000}});
+   // Policies & limits: company limits stay within the plan, versioned.
+   let pol=await good('owner',cp+'/policy');assert.equal(pol.policy.defaultCanSend,false);assert.equal(pol.policy.defaultRequiresApproval,true);assert.equal(pol.access.dailySendLimit,1000);
+   const above=await request('owner',cp+'/policy','PATCH',{companyDailyLimit:2000,version:pol.policy.version});assert.equal(above.status,400);
+   pol=await good('owner',cp+'/policy','PATCH',{companyDailyLimit:500,companyMonthlyLimit:10000,version:pol.policy.version});assert.equal(pol.policy.companyDailyLimit,500);
+   assert.equal((await request('owner',cp+'/policy','PATCH',{defaultCanSend:true,version:pol.policy.version-1})).status,409,'stale policy edits are refused');
+   assert.equal((await request('employee',cp+'/policy','PATCH',{defaultCanSend:true,version:pol.policy.version})).status,403);
+   // A shared, confirmed address to hand out with the invitation.
+   const domain=(await good('owner',cp+'/domains')).domains.find(d=>d.domain==='mail.acme.example.test');
+   const team=await good('owner',ap,'POST',{localPart:'team',domainId:domain.id,kind:'SHARED',sharedReason:'Sales team shared inbox'});
+   await resetLimits();await good('owner',ap+'/'+team.id+'/send-confirmation','POST');
+   const tl=confirmations.pop();assert.equal((await fetch(base+'/api/public/sender-confirmation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tl.searchParams.get('token')})})).status,201);
+   const hello=(await good('owner',ap)).addresses.find(a=>a.email==='hello@mail.acme.example.test');
+   // Invitations.
+   assert.equal((await request('owner',cp+'/invitations','POST',{email:'not-an-email'})).status,400);
+   assert.equal((await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test',role:'OWNER'})).status,400);
+   assert.equal((await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test',dailyQuota:600})).status,400,'a personal quota cannot exceed the company limit');
+   const offAddr=await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test',addressIds:[hello.id]});assert.equal(offAddr.status,409);assert.equal(offAddr.data.code,'ADDRESS_NOT_AVAILABLE');
+   const member=await request('owner',cp+'/invitations','POST',{email:'co-employee@example.test'});assert.equal(member.status,409);assert.equal(member.data.code,'ALREADY_MEMBER');
+   const inv=await good('owner',cp+'/invitations','POST',{email:'Co-NewHire@example.test',canSend:true,requiresApproval:false,dailyQuota:100,addressIds:[team.id]});
+   assert.equal(inv.email,'co-newhire@example.test');assert.equal(inv.role,'EMPLOYEE');assert.deepEqual(inv.permissions,{canSend:true,requiresApproval:false,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addresses:1});assert.ok(inv.developmentInviteToken);
+   const again=await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test'});assert.equal(again.status,409);assert.equal(again.data.code,'ALREADY_INVITED');
+   let people=await good('owner',cp+'/employees');assert.deepEqual(people.invitations.map(i=>[i.email,i.role,i.permissions.addresses]),[['co-newhire@example.test','EMPLOYEE',1]]);assert.equal(people.seatsUsed,3);
+   await register(app,good,'newhire',{email:'co-newhire@example.test',password:pw,name:'New Hire'});const newhireId=await userId('co-newhire@example.test');
+   assert.equal((await request('employee','/invitations/accept','POST',{token:inv.developmentInviteToken})).status,400,'only the invited person can accept');
+   const accepted=await good('newhire','/invitations/accept','POST',{token:inv.developmentInviteToken});assert.equal(accepted.kind,'COMPANY');assert.equal(accepted.workspaceId,company.id);
+   const settings=await db.companyMemberSettings.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId:company.id,userId:newhireId}}});
+   assert.deepEqual([settings.canSend,settings.requiresApproval,settings.dailyQuota,settings.monthlyQuota],[true,false,100,null],'the invitation terms become the employee settings');
+   assert.ok(await db.senderGrant.findFirst({where:{workspaceId:company.id,userId:newhireId,senderAddressId:team.id,revokedAt:null}}),'the invited address is given on joining');
+   assert.deepEqual((await good('newhire',ap)).addresses.map(a=>[a.email,a.usable]),[['team@mail.acme.example.test',true]]);
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.employee.addresses_applied',actorUserId:newhireId}}),1);
+   // Employees cannot change their own (or anyone's) settings.
+   assert.equal((await request('newhire',cp+'/employees/'+newhireId+'/permissions','PATCH',{dailyQuota:500,version:settings.version})).status,403);
+   assert.equal((await request('newhire',cp+'/employees')).status,403);
+   // Permission edits: within limits, versioned.
+   assert.equal((await request('owner',cp+'/employees/'+newhireId+'/permissions','PATCH',{dailyQuota:501,version:settings.version})).status,400);
+   let p=await good('owner',cp+'/employees/'+newhireId+'/permissions','PATCH',{canSchedule:false,dailyQuota:200,version:settings.version});assert.equal(p.permissions.canSchedule,false);assert.equal(p.permissions.dailyQuota,200);
+   assert.equal((await request('owner',cp+'/employees/'+newhireId+'/permissions','PATCH',{canSend:false,version:settings.version})).status,409,'stale permission edits are refused');
+   assert.equal((await request('owner',cp+'/employees/'+ownerId+'/permissions','PATCH',{canSend:false})).status,403,'nobody changes their own access');
+   // OD-14: an admin manages employees, but only the owner manages admins.
+   await resetLimits();
+   const adminInv=await good('owner',cp+'/invitations','POST',{email:'co-admin@example.test',role:'ADMIN'});assert.equal(adminInv.permissions.canSend,false);
+   await register(app,good,'admin',{email:'co-admin@example.test',password:pw,name:'Company admin'});const adminId=await userId('co-admin@example.test');
+   await good('admin','/invitations/accept','POST',{token:adminInv.developmentInviteToken});
+   assert.equal(await db.companyMemberSettings.count({where:{workspaceId:company.id,userId:adminId}}),0,'admins have no employee settings');
+   const adminInvites=await request('admin',cp+'/invitations','POST',{email:'co-admin2@example.test',role:'ADMIN'});assert.equal(adminInvites.status,403);assert.equal(adminInvites.data.code,'OWNER_REQUIRED');
+   const promote=await request('admin',cp+'/employees/'+newhireId+'/role','POST',{role:'ADMIN'});assert.equal(promote.status,403);assert.equal(promote.data.code,'OWNER_REQUIRED');
+   assert.equal((await request('admin',cp+'/employees/'+ownerId+'/suspend','POST')).status,403,'an admin cannot suspend the owner');
+   assert.equal((await request('admin',cp+'/employees/'+adminId+'/suspend','POST')).status,403,'nobody suspends themselves');
+   const viaAdmin=await good('admin',cp+'/employees/'+employeeId+'/permissions','PATCH',{canSend:true});assert.equal(viaAdmin.permissions.canSend,true,'an admin can set an employee without settings');assert.equal(viaAdmin.permissions.requiresApproval,true);
+   const suspended=await good('admin',cp+'/employees/'+employeeId+'/suspend','POST');assert.equal(suspended.status,'SUSPENDED');
+   assert.equal((await request('admin',cp+'/employees/'+employeeId+'/suspend','POST')).status,409);
+   assert.equal((await good('admin',cp+'/employees/'+employeeId+'/reactivate','POST')).status,'ACTIVE');
+   const listAsAdmin=await good('admin',cp+'/employees');assert.equal(listAsAdmin.people.find(x=>x.userId===ownerId).manageable,false);assert.equal(listAsAdmin.people.find(x=>x.userId===employeeId).manageable,true);
+   const demoted=await good('owner',cp+'/employees/'+adminId+'/role','POST',{role:'EMPLOYEE'});assert.equal(demoted.role,'EMPLOYEE');assert.equal(demoted.permissions.canSend,pol.policy.defaultCanSend,'a demoted admin starts from the company defaults');
+   assert.equal((await request('admin',cp+'/employees')).status,403,'the demoted admin lost admin access');
+   const lastOwner=await request('owner',cp+'/employees/'+ownerId+'/role','POST',{role:'EMPLOYEE'});assert.equal(lastOwner.status,403);
+   // Removal moves campaigns and recipient lists to another member.
+   const camp=await db.campaign.create({data:{workspaceId:company.id,name:'Spring offer',subject:'Hello',ownerUserId:newhireId}});
+   const seg=await db.segment.create({data:{workspaceId:company.id,name:'Spring list',ownerUserId:newhireId}});
+   assert.equal((await request('owner',cp+'/employees/'+newhireId+'/remove','POST',{})).status,400,'removal needs confirmation');
+   assert.equal((await request('owner',cp+'/employees/'+newhireId+'/remove','POST',{confirm:true,reassignTo:newhireId})).status,400);
+   assert.equal((await request('owner',cp+'/employees/'+newhireId+'/remove','POST',{confirm:true,reassignTo:company.id})).status,400,'work goes only to a member');
+   const removed=await good('owner',cp+'/employees/'+newhireId+'/remove','POST',{confirm:true,reassignTo:employeeId});assert.deepEqual([removed.campaigns,removed.lists,removed.reassignedTo],[1,1,employeeId]);
+   assert.equal((await db.campaign.findUniqueOrThrow({where:{id:camp.id}})).ownerUserId,employeeId);assert.equal((await db.segment.findUniqueOrThrow({where:{id:seg.id}})).ownerUserId,employeeId);
+   assert.equal(await db.membership.count({where:{workspaceId:company.id,userId:newhireId}}),0);
+   assert.equal(await db.senderGrant.count({where:{workspaceId:company.id,userId:newhireId,revokedAt:null}}),0,'a removed person keeps no address access');
+   assert.equal((await request('newhire',cp+'/employees')).status,404);
+   // People limit (members + open invitations) and cancelling an invitation.
+   await resetLimits();
+   people=await good('owner',cp+'/employees');await db.companyEntitlementGrant.updateMany({where:{workspaceId:company.id,revokedAt:null},data:{maxEmployees:people.seatsUsed+1}});
+   const last=await good('owner',cp+'/invitations','POST',{email:'co-seat@example.test'});
+   const full=await request('owner',cp+'/invitations','POST',{email:'co-seat2@example.test'});assert.equal(full.status,409);assert.equal(full.data.code,'PEOPLE_LIMIT_REACHED');
+   await good('owner',cp+'/invitations/'+last.id+'/cancel','POST');
+   assert.equal((await request('owner',cp+'/invitations/'+last.id+'/cancel','POST')).status,409);
+   assert.equal((await request('employee','/invitations/accept','POST',{token:last.developmentInviteToken})).status,400,'a cancelled invitation cannot be used');
+   await good('owner',cp+'/invitations','POST',{email:'co-seat2@example.test'});
+   await db.companyEntitlementGrant.updateMany({where:{workspaceId:company.id,revokedAt:null},data:{maxEmployees:25}});
+   // Activity feed: plain sentences, admins only.
+   assert.equal((await request('employee',cp+'/activity')).status,403);
+   const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
+   assert.ok(feed.includes('New Hire joined the company as an employee.'),feed.join('\n'));
+   assert.ok(feed.some(x=>/^Company owner removed New Hire and moved their work to Company employee\.$/.test(x)),feed.join('\n'));
+   assert.ok(feed.includes('Company admin suspended Company employee.'));
+   assert.ok(feed.every(x=>!/company\.[a-z]|undefined|null|EDITOR|workspace/i.test(x)),'no technical words in the feed');
+   for(const action of ['company.employee.invited','company.employee.permissions_changed','company.employee.role_changed','company.employee.removed','company.employee.invitation_cancelled','company.policy.updated'])assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action}}),action);
+   await resetLimits();
+  });
+
   await t.test('A1: an owner can create at most five companies',async()=>{
    await resetLimits();
    for(let i=0;i<4;i++)await good('owner','/company','POST',{name:'Extra '+i});

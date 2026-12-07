@@ -6,6 +6,7 @@ import { companyApi, errorText, send } from './company-api';
 import { copy } from './copy';
 import { DomainsView } from './domains';
 import { AddressesView } from './addresses';
+import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
 export type CompanySummary = { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; isAdmin: boolean; createdAt: string; access: CompanyAccess };
@@ -28,6 +29,8 @@ export function CompanyModule({ onExit }: { onExit?: () => void }) {
   const [activeId, setActiveId] = useState('');
   const [wizard, setWizard] = useState(false);
   const [notice, setNotice] = useState('');
+  const [joining, setJoining] = useState(false);
+  const joined = async (id: string) => { setJoining(false); setWizard(false); setNotice(copy.join.joined); await load(id); };
 
   const load = useCallback(async (prefer?: string) => {
     setLoadError('');
@@ -48,7 +51,7 @@ export function CompanyModule({ onExit }: { onExit?: () => void }) {
   if (!context.enabled) return <ComingSoon onExit={onExit} />;
 
   if (wizard || !context.companies.length) {
-    if (!wizard) return <Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} />;
+    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} /><JoinCompany onJoined={joined} /></>;
     return <CreateCompanyWizard onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
   }
 
@@ -56,8 +59,9 @@ export function CompanyModule({ onExit }: { onExit?: () => void }) {
     {notice && <div className="flash-message flash-success" role="status">{notice}<button aria-label={copy.close} onClick={() => setNotice('')}><Icon name="close" /></button></div>}
     <div className="company-topline">
       {context.companies.length > 1 ? <label className="company-switcher">{copy.switcher.label}<select aria-label={copy.switcher.choose} value={activeId} onChange={e => setActiveId(e.target.value)}>{context.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label> : <span />}
-      <button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button>
+      <div className="company-actions"><button className="button button-ghost" aria-expanded={joining} onClick={() => setJoining(j => !j)}>{copy.join.title}</button><button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button></div>
     </div>
+    {joining && <JoinCompany onJoined={joined} />}
     {active && <CompanyHome key={active.id} summary={active} staff={context.isPlatformStaff} onChanged={() => load(active.id)} />}
   </section>;
 }
@@ -143,12 +147,12 @@ function AccessBadge({ access }: { access: CompanyAccess }) {
 function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; staff: boolean; onChanged: () => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
-  const [view, setView] = useState<'overview' | 'domains' | 'addresses' | 'settings' | 'staff'>('overview');
+  const [view, setView] = useState<'overview' | 'domains' | 'addresses' | 'people' | 'policy' | 'activity' | 'settings' | 'staff'>('overview');
   const load = useCallback(async () => { setError(''); try { setDetail(await companyApi<Detail>(`/company/${summary.id}`)); } catch (e) { setError(errorText(e)); } }, [summary.id]);
   useEffect(() => { load(); }, [load]);
   if (error) return <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section>;
   if (!detail) return <div className="company-loading" role="status">{copy.loading}</div>;
-  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, ...(detail.me.isAdmin ? [{ id: 'domains' as const, label: copy.nav.domains }] : []), { id: 'addresses' as const, label: detail.me.isAdmin ? copy.nav.addresses : copy.nav.myAddresses }, { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
+  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, ...(detail.me.isAdmin ? [{ id: 'domains' as const, label: copy.nav.domains }] : []), { id: 'addresses' as const, label: detail.me.isAdmin ? copy.nav.addresses : copy.nav.myAddresses }, ...(detail.me.isAdmin ? [{ id: 'people' as const, label: copy.nav.people }, { id: 'policy' as const, label: copy.nav.policy }, { id: 'activity' as const, label: copy.nav.activity }] : []), { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
   return <>
     <header className="company-header">
       <div><h2 id="company-title">{detail.company.name}</h2><p className="muted">{copy.roles[detail.me.role]} · <AccessBadge access={detail.access} />{detail.access.active && detail.access.expiresAt ? <> · {copy.access.until(formatDate(detail.access.expiresAt))}</> : null}</p></div>
@@ -158,6 +162,9 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     {view === 'overview' && <Overview detail={detail} />}
     {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}
     {view === 'addresses' && <AddressesView companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active && detail.access.features.includes('company.identities')} />}
+    {view === 'people' && detail.me.isAdmin && <PeopleView companyId={summary.id} isOwner={detail.me.isOwner} canUsePlan={detail.access.active && detail.access.features.includes('company.employees')} />}
+    {view === 'policy' && detail.me.isAdmin && <PolicyView companyId={summary.id} editable={detail.me.isAdmin} />}
+    {view === 'activity' && detail.me.isAdmin && <ActivityView companyId={summary.id} />}
     {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
     {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}
   </>;

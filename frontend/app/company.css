@@ -103,3 +103,18 @@
 .company-radios span { display: grid; gap: 2px; }
 .company-radios small { color: var(--text-muted); font-size: 12px; }
 .company-hint { margin: 0; max-width: 420px; font-size: 13px; color: var(--amber-text); }
+
+/* A4 people, sending rules, activity */
+.company-checks { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+.company-checks legend { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.company-checks:disabled { opacity: .75; }
+.company-check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.company-check input { margin-top: 3px; }
+.company-check span { display: grid; gap: 2px; }
+.company-check small { color: var(--text-muted); }
+.company-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.company-activity { list-style: none; padding: 0; margin: 12px 0 0; }
+.company-activity li { display: flex; justify-content: space-between; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
+.company-activity time { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.company-join { margin-top: 16px; }
+.company-hint code { word-break: break-all; }
