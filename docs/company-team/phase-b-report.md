@@ -589,3 +589,16 @@ Full wording and dependencies: [staging-readiness-report.md](staging-readiness-r
 11. Recruiting 3–5 participants and a moderator for the usability sessions (they need staging).
 
 PR #11 stays a **draft**. Merging deploys production and needs separate authorization.
+
+### 17.8 GitHub CI on revision 5
+
+Workflow **CI**, run `47939533921`, head `bae7f1d05e80b7d552e5d4382c82076e71296693` (code commit `c2bf0c1`, plus its docs): **success**.
+
+| Job | Result | Counts from the job log |
+|---|---|---|
+| Backend | success | Prisma schema valid, typecheck, unit tests 439 / 439, 0 failed, 0 skipped |
+| Frontend | success | typecheck, `next build`, Playwright UI 89 / 89, dispatch 58 / 58 |
+| Database | success | migration check pass (**25** migrations); read-only role, app role and backup drills pass on a disposable CI cluster |
+| PostgreSQL integration | success | 17 suites, **246 / 246**, 0 failed, 0 skipped (company-module 14/14, company-phase-b 14/14) |
+
+CI does not run the company Playwright suite. It passed locally, 28 / 28. This docs-only commit gets its own CI run, recorded on the PR.
