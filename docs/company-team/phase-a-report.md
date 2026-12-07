@@ -46,7 +46,8 @@ Per-part details, test lists and self-review notes are in [`phase-a-checkpoints.
 | `ad8bdb2` | A6 Admin overview, reports and audit log |
 | `b2d2ec0` | A7 Employee dashboard, copy review, accessibility |
 | `f29e57a` | Report: A7 commit hash |
-| *(A8 commit, see PR)* | A8 Company contacts, import, personal lists, do-not-email list; this report |
+| `2709406` | A8 Company contacts, import, personal lists, do-not-email list; report revision 2 |
+| *(next commit)* | Report: CI results |
 
 ## 3. Test and CI results
 
@@ -64,13 +65,26 @@ Per-part details, test lists and self-review notes are in [`phase-a-checkpoints.
 
 **Correction to revision 1:** it reported the full runner as "18 suites, 271 tests". Its own per-suite list added up to 16 suites and 231 tests (plus two migration checks). The run did pass; only the total was wrong.
 
-### 3b. GitHub CI (draft PR)
+### 3b. GitHub CI (draft PR #11, commit `2709406`)
 
-See §3c, which is filled in after the CI run.
+Draft PR: https://github.com/eshah02/email-campaign/pull/11. CI run: https://github.com/eshah02/email-campaign/actions/runs/47810879610.
 
-### 3c. CI run
+| CI job | Result | Duration | What it runs |
+|---|---|---|---|
+| Backend | **Pass** | 1 min 20 s | `prisma validate`, `prisma generate`, typecheck, `npm test` |
+| Frontend | **Pass** | 4 min 15 s | typecheck, `next build`, Playwright UI and dispatch regressions |
+| Database | **Pass** | 1 min 18 s | migration check (drift, destructive SQL), read-only role drill, app-role drill, backup drill |
+| PostgreSQL integration | **Pass** | 11 min 50 s | full isolated runner (`CAMPAIGNOS_QA_PROFILE=linux-ci`), all suites including `company-module-postgres` |
 
-*Pending: updated after the draft PR's CI run completes.*
+No CI failures needed fixing. Other checks on the PR:
+- **"Vercel Preview Comments": success.** This is a comment bot, not a deployment.
+- **Vercel preview build: failed.** This is the known existing issue (every PR preview fails). It is a preview, not production.
+
+**PR deployment verification.**
+- **GitHub Actions:** the only workflow (`ci.yml`) has `permissions: contents: read`, references no secrets and has no deploy steps. It cannot deploy anywhere.
+- **Railway:** production and staging deploy from `main` (dashboard setting). The CLI lists only `production` and `staging`, with no PR environments, after the PR was opened. The backend start command (`node dist/main.js`) runs no migrations.
+- **Not verified:** Railway's PR-environment toggle (§8 item 3).
+- The Playwright company smoke suite (22/22) is not part of CI. It was run locally.
 
 ## 4. Migrations
 
@@ -130,7 +144,7 @@ No secrets, tokens or connection strings are logged, returned or committed.
 **Must resolve before any pilot:**
 1. **Real sending never exercised.** All provider, DNS and email traffic was faked and the platform hold stayed on. A controlled staging verification is required before enabling.
 2. **Migrations not applied anywhere real** (by design). They need approval, a backup, the owner-only migration step and a plan for the unique-index build (§4).
-3. **Railway PR-environment setting not verified.** I checked that the CI workflow cannot deploy and that Railway has only `production` and `staging` (no PR environments). Reading Railway's "PR environments" project toggle through its API was blocked by the permission system, so it is unconfirmed. If it is on, a draft PR would create a separate temporary environment (not production or staging). The backend's start command runs no migrations.
+3. **Railway PR-environment toggle not read directly.** Reading Railway's project setting through its API was blocked by the permission system. Indirect evidence says it is off: after draft PR #11 had been open for more than 15 minutes and CI had finished, `railway environment list` still showed only `production` and `staging`. Railway creates PR environments when a PR opens. Please confirm in the Railway dashboard (Project → Settings → Environments → PR Environments) before opening further PRs.
 
 **Product limitations (Phase A scope):**
 4. The editor is heading + message only (no designer, templates or images).
