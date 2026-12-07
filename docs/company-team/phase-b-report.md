@@ -36,7 +36,7 @@ Ten product defects were found and fixed (§4). The most serious: an **admin cou
 | Playwright: UI | **89 / 89** | 89 |
 | Playwright: dispatch | **58 / 58** | 58 |
 | Frontend typecheck and production build | pass | pass |
-| GitHub CI on PR #11 | see §3a | pass |
+| GitHub CI on PR #11 (run 47836619888) | **Backend, Frontend, Database, PostgreSQL integration: all pass** | pass |
 
 Failures seen during Phase B and how each was resolved:
 
@@ -50,7 +50,7 @@ Failures seen during Phase B and how each was resolved:
 
 ### 3a. CI
 
-The CI result for the Phase B commit is recorded in §12 after the push.
+Run 47836619888 on commit 5f253a7: Backend ✔, Frontend ✔, Database ✔, PostgreSQL integration ✔. GitHub shows **no deployment** for this commit. PR #11 is still a draft and not merged.
 
 ## 4. Defects found and fixed
 
@@ -179,4 +179,4 @@ Full plan: [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging
 - `phase-a-ui-copy.txt` regenerated (3 new strings).
 - This report.
 
-**CI:** pending the push of the Phase B commit to draft PR #11; recorded after it completes.
+**CI:** run 47836619888, all four jobs pass (§3a).
