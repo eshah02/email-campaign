@@ -8,7 +8,7 @@ import { DomainsView } from './domains';
 import { AddressesView } from './addresses';
 import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
-import { AdminOverview, AuditView, ReportsView } from './insights';
+import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
 export type CompanySummary = { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; isAdmin: boolean; createdAt: string; access: CompanyAccess };
@@ -161,7 +161,7 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     </header>
     <nav className="company-tabs" aria-label={detail.company.name}>{views.map(v => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>)}</nav>
     {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
-    {view === 'overview' && (detail.me.isAdmin ? <AdminOverview companyId={summary.id} /> : <Overview detail={detail} />)}
+    {view === 'overview' && (detail.me.isAdmin ? <AdminOverview companyId={summary.id} /> : detail.access.active ? <EmployeeOverview companyId={summary.id} companyName={detail.company.name} onCampaigns={() => setView('campaigns')} /> : <Overview detail={detail} />)}
     {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} />}
     {view === 'lists' && <ListsView companyId={summary.id} canUsePlan={detail.access.active} />}
     {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}

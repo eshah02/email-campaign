@@ -7,6 +7,7 @@ type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:str
 const NO_ACCESS={active:false,source:'NONE',features:[],maxEmployees:null,maxDomains:null,dailySendLimit:null,monthlySendLimit:null,expiresAt:null};
 const PREVIEW={active:true,source:'INTERNAL_PREVIEW',features:['company.access'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:null,expiresAt:'2027-01-06T00:00:00Z'};
 const CID='11111111-1111-4111-8111-111111111111';
+const ME={role:'EMPLOYEE',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null},addresses:{total:0,ready:0},campaigns:{drafts:[],changesRequested:[],waiting:[],approved:[],total:0},usage:{today:0,dailyLimit:null,period:0,monthlyLimit:null,companyDailyLimit:null},sendingIncluded:false};
 const OVERVIEW={checklist:[{key:'company',done:true},{key:'domain',done:false},{key:'allowed',done:false},{key:'approved',done:false},{key:'address',done:false},{key:'people',done:false}],counts:{people:1,active:1,suspended:0,invitations:0,domains:0,connectedDomains:0,addresses:0,readyAddresses:0,waitingApprovals:0},campaigns:[],sending:{paused:false,today:{used:0,limit:null},period:{used:0,limit:null},people:[]}};
 
 async function fixture(page:Page,init:Partial<State>={}){
@@ -29,6 +30,7 @@ async function fixture(page:Page,init:Partial<State>={}){
   if(p==='/api/platform/company-grants'&&m==='GET')return route.fulfill({json:{grants:[]}});
   if(p==='/api/platform/company-grants'&&m==='POST'){s.companies[0].access=PREVIEW;return route.fulfill({status:201,json:{grant:{id:'g1'}}});}
   if(/^\/api\/company\/[^/]+\/overview$/.test(p))return route.fulfill({json:OVERVIEW});
+  if(/^[/]api[/]company[/][^/]+[/]me$/.test(p))return route.fulfill({json:ME});
   if(p.endsWith('/summary'))return route.fulfill({json:{members:1,contacts:0,subscribed:0,unsubscribed:0,segments:0,recentImports:0,recentContacts:[],recentImportJobs:[]}});
   if(p.endsWith('/members'))return route.fulfill({json:[]});
   return route.fulfill({status:404,json:{message:'Not available in the company fixture'}});
@@ -440,4 +442,72 @@ test('Reports explain when the plan does not include them; employees have no adm
  await page2.goto('/#company');await expect(page2.getByRole('button',{name:'My addresses'})).toBeVisible();
  for(const name of ['Reports','Audit log'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
  expect(s2.errors).toEqual([]);
+});
+
+test('Employee dashboard: permissions, limits and campaigns needing attention',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/me')return {json:{...ME,permissions:{...ME.permissions,canSend:true,dailyQuota:100},addresses:{total:1,ready:1},campaigns:{drafts:[{id:'c2',name:'Spring draft',statusText:'Draft'}],changesRequested:[{id:'c1',name:'Winter news',statusText:'Changes requested'}],waiting:[],approved:[],total:2},usage:{today:20,dailyLimit:100,period:0,monthlyLimit:null,companyDailyLimit:500},sendingIncluded:true}};
+   if(p===b+'/campaigns')return {json:{campaigns:[]}};
+   return null;
+  }});
+ await page.goto('/#company');
+ await expect(page.getByRole('heading',{name:'Welcome to Acme'})).toBeVisible();
+ await expect(page.getByText('You can send campaigns.')).toBeVisible();
+ await expect(page.getByText('A company admin approves your campaigns before they are sent.')).toBeVisible();
+ await expect(page.getByText('Today you have sent 20 of your 100 emails.')).toBeVisible();
+ await expect(page.getByText('You have 1 sender address ready to use.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Changes requested'})).toBeVisible();await expect(page.getByText('Winter news')).toBeVisible();
+ await page.getByRole('button',{name:'Go to campaigns'}).click();await expect(page.getByRole('heading',{name:'Campaigns',exact:true})).toBeVisible();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+async function a11yProblems(page:Page){
+ return page.evaluate(()=>{
+  const root=document.querySelector('section[aria-labelledby="company-title"]')||document.body,out:string[]=[];
+  for(const el of Array.from(root.querySelectorAll('input,select,textarea')) as HTMLInputElement[]){if(el.type==='hidden')continue;const named=(el.labels&&el.labels.length)||el.getAttribute('aria-label')||el.getAttribute('aria-labelledby');if(!named)out.push('unlabelled '+el.outerHTML.slice(0,90));}
+  for(const b of Array.from(root.querySelectorAll('button'))){if(!((b.textContent||'').trim()||b.getAttribute('aria-label')))out.push('unnamed '+b.outerHTML.slice(0,90));}
+  for(const d of Array.from(document.querySelectorAll('[role="dialog"]'))){if(!(d.getAttribute('aria-labelledby')||d.getAttribute('aria-label')))out.push('unnamed dialog');}
+  const ids=Array.from(document.querySelectorAll('[id]')).map(e=>e.id),dup=ids.filter((x,i)=>x&&ids.indexOf(x)!==i);if(dup.length)out.push('duplicate ids '+[...new Set(dup)].join(','));
+  for(const h of Array.from(root.querySelectorAll('h2,h3,h4')))if(!(h.textContent||'').trim())out.push('empty heading');
+  return out;
+ });
+}
+
+test('Accessibility: every company screen has labelled controls, named buttons and unique ids',async({page})=>{
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:{...PREVIEW,features:['company.access','company.domains','company.identities','company.employees','company.sending','company.reports']}}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   const map:Record<string,any>={
+    '/domains':{domains:[],limits:{maxDomains:3,used:0},companyItems:[],canAdd:true},
+    '/addresses':{addresses:[address({status:'READY',usable:true,assigned:[{grantId:'g1',userId:'u2',name:'Jane Employee'}]})],people:PEOPLE,connectedDomains:[{id:'d1',domain:'mail.acme.example'}],hasPostalAddress:true,canCreate:true},
+    '/employees':{people:[OWNER_ROW,PERSON()],invitations:[{id:'i1',email:'new@example.test',role:'EMPLOYEE',expiresAt:'2026-12-14T00:00:00Z',permissions:{...PERSON().permissions,addresses:0},cancellable:true}],limits:{companyDaily:500,companyMonthly:null,accessDaily:1000,accessMonthly:null},maxPeople:25,seatsUsed:3,canInvite:true},
+    '/policy':{policy:POLICY,access:{dailySendLimit:1000,monthlySendLimit:null}},
+    '/activity':{items:[{id:'e1',at:'2026-12-07T10:00:00Z',text:'Jane Employee joined the company as an employee.'}]},
+    '/campaigns':{campaigns:[{id:'c1',name:'Winter news',subject:'Hi',status:'DRAFT',statusText:'Draft',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]},
+    '/approvals':{items:[]},
+    '/campaigns/c1':CAMPAIGN({collaborators:[{userId:'u3',name:'Sam'}],approvals:[{status:'REJECTED',requestedBy:{userId:'u1',name:'Owner'},reviewedBy:{userId:'u1',name:'Owner'},comments:'Fix',createdAt:'2026-12-07T00:00:00Z'}],rights:{...RIGHTS,canApprove:true,needsAdminApproval:false}}),
+    '/campaign-options':OPTIONS,
+    '/lists':{lists:[{id:'l1',name:'Winter list',description:'',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,canManage:true}]},
+    '/reports':{days:30,totals:{campaigns:0,recipients:0,accepted:0,delivered:0,bounced:0,unsubscribed:0},campaigns:[],people:[]},
+    '/audit':{page:1,pageSize:50,total:0,items:[]},
+   };
+   const key=p.slice(b.length);return m==='GET'&&key in map?{json:map[key]}:null;
+  }});
+ await page.goto('/#company');
+ const tabs=page.getByRole('navigation',{name:'Acme'});
+ for(const name of ['Overview','Campaigns','Recipient lists','Domains','Sender addresses','People','Sending rules','Activity','Reports','Audit log','Company settings']){
+  await tabs.getByRole('button',{name,exact:true}).click();
+  await expect(tabs.getByRole('button',{name,exact:true})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('status').filter({hasText:'Loading'})).toHaveCount(0);
+  expect(await a11yProblems(page),name).toEqual([]);
+ }
+ await tabs.getByRole('button',{name:'Campaigns',exact:true}).click();await page.getByRole('button',{name:'Open Winter news'}).click();
+ await expect(page.getByLabel('Subject line')).toBeVisible();expect(await a11yProblems(page),'campaign editor').toEqual([]);
+ await page.getByRole('button',{name:/Back to campaigns/}).click();
+ await tabs.getByRole('button',{name:'People',exact:true}).click();await page.getByRole('button',{name:'Edit permissions'}).click();
+ await expect(page.getByRole('dialog')).toBeVisible();expect(await a11yProblems(page),'permissions dialog').toEqual([]);
+ await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });

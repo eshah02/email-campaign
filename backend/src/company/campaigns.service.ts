@@ -272,6 +272,7 @@ export class CompanyCampaignsService {
     const filter = b.tag ? { logic: 'AND', conditions: [subscribed, { field: 'tag', operator: 'equals', value: b.tag.trim() }] } : subscribed;
     const visibility: Visibility = b.visibility === undefined ? (c.isAdmin ? 'COMPANY' : 'PRIVATE') : b.visibility;
     if (visibility !== 'PRIVATE' && visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
+    if (typeof b.name === 'string' && b.name.trim() && await this.db.segment.findFirst({ where: { workspaceId: c.workspaceId, name: b.name.trim() } })) bad(companyCopy.listNameTaken, 409, 'LIST_NAME_TAKEN');
     const segment: any = await this.audience.save(c.workspaceId, c.userId, { name: b.name, description: b.description ?? '', filter });
     await this.db.segment.update({ where: { id: segment.id }, data: { ownerUserId: c.userId, visibility } });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'list.created', { listId: segment.id, name: segment.name, visibility });

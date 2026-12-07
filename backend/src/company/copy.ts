@@ -90,6 +90,7 @@ export const companyCopy = {
   chooseList: 'Choose a recipient list, save the campaign and ask for approval again.',
   senderDetailsMissing: 'Add a sender name and make sure the company mailing address is set in Company settings.',
   alreadySending: 'This campaign is already sending.',
+  listNameTaken: 'A recipient list with this name already exists in your company. Choose another name.',
   listTagInvalid: 'Enter a tag of up to 120 characters, or leave it empty to include everyone who has agreed to receive your emails.',
   campaignChanged: 'This campaign changed while you were looking at it. Reload the page and try again.',
 } as const;

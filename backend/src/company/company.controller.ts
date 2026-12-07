@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import type { Request } from 'express';
 import { protectOrigin, session } from '../auth/request-security';
 import { SendingSetupService } from '../sending/sending-setup.service';
@@ -9,6 +9,7 @@ import { CompanyAddressesService } from './addresses.service';
 import { CompanyEmployeesService } from './employees.service';
 import { CompanyCampaignsService } from './campaigns.service';
 import { CompanyInsightsService } from './insights.service';
+import { CompanyPlainErrors } from './plain-errors';
 import { activityFeed } from './activity';
 import { requireAdmin } from './company-access';
 import { companyCopy } from './copy';
@@ -17,6 +18,7 @@ import { bad } from './validate';
 // Company Campaign Sending API. Every company route resolves the caller's membership in a COMPANY
 // workspace first (CompanyService.context); legacy /api/workspaces/:id routes are closed to company
 // workspaces by the AuthGuard.
+@UseInterceptors(CompanyPlainErrors)
 @Controller()
 export class CompanyController {
   constructor(private readonly company: CompanyService, private readonly domains: CompanyDomainsService, private readonly addresses: CompanyAddressesService, private readonly employees: CompanyEmployeesService, private readonly campaigns: CompanyCampaignsService, private readonly insights: CompanyInsightsService, private readonly setup: SendingSetupService) {}
@@ -94,6 +96,7 @@ export class CompanyController {
 
   // A6 Admin overview, reports and audit log.
   @Get('company/:c/overview') async overview(@Req() req: Request, @Param('c') c: string) { return this.insights.overview(await this.ctx(req, c, false)); }
+  @Get('company/:c/me') async me(@Req() req: Request, @Param('c') c: string) { return this.insights.me(await this.ctx(req, c, false)); }
   @Get('company/:c/reports') async reports(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.reports(await this.ctx(req, c, false), q); }
   @Get('company/:c/audit') async auditLog(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.audit(await this.ctx(req, c, false), q); }
 

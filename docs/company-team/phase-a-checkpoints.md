@@ -206,3 +206,29 @@ suites) through the isolated runner → Playwright smoke test with mocked APIs �
 - Report numbers come only from data the engine already records; in Phase A no real campaign is sent, so reports were verified with a seeded record that the test removes afterwards.
 - Engine audit names are mechanical ("Sending job created."); they are shown only in the admin audit log and marked as technical.
 - No export (CSV) in Phase A.
+
+---
+
+## A7 — Employee Dashboard, Copy Review and Accessibility
+
+### Delivered
+| Area | What was built |
+|---|---|
+| Employee dashboard | `GET /api/company/:c/me` (any member): own permissions, ready addresses, campaigns needing attention (changes requested, waiting, approved or scheduled, drafts), personal usage against personal limits, whether sending is included. Employees with active access see it as their Overview. |
+| Copy review | `src/company/plain-errors.ts`: an interceptor on the company controller only. Any refusal from the reused engines that still uses workspace or technical wording is rewritten into plain company language (25 specific rewrites plus a safe generic sentence). Company messages pass through unchanged. A unit test parses every refusal message in the reused engine files and fails if one would reach company users with technical wording. Duplicate list names now get a plain 409 instead of a server error. |
+| Accessibility | Playwright sweep over every admin tab, the campaign editor and a dialog: every input, select and textarea has a label; every button has a name; dialogs are named; ids are unique; no empty headings; tabs expose `aria-current`; the dialog closes with Escape. Earlier fixes: named "Open" buttons, table row headers, live pager status. |
+| Copy file | `docs/company-team/phase-a-ui-copy.txt`, generated from the source files (screens, API messages, send-blocked reasons, domain texts, statuses, activity sentences, safety-net rewrites, connection errors). |
+
+### Checkpoint results (2026-12-07)
+| Check | Result |
+|---|---|
+| Backend build, frontend `tsc` and `next build` | Pass |
+| Backend `npm test` | 428/428 (2 new in `company-plain-errors.test.cjs`) |
+| `company-module-postgres` | 13/13. A7 covers: employee and owner dashboards, outsider denied; campaign not ready, reject without comment, repeated approval request and unschedule all return plain messages through the live interceptor; duplicate and over-long list names |
+| Full isolated runner | Pass: 18 suites, 271 tests, 0 failures |
+| Playwright company smoke | 20/20 (2 new: employee dashboard, accessibility sweep) |
+| Playwright UI and dispatch regression | 89/89, 58/58 |
+
+### Self-review notes
+- The interceptor removes the engine's technical `errors` list from rewritten responses; the original message is not returned to company users.
+- No automated accessibility engine (axe) is installed and none was added, to keep dependencies unchanged; the sweep checks the most common failures only. A manual screen-reader pass is still recommended.

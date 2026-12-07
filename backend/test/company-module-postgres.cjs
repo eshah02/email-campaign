@@ -459,6 +459,31 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await db.campaignRecipient.deleteMany({where:{jobId:job.id}});await db.campaignSendJob.delete({where:{id:job.id}});await resetLimits();
   });
 
+  await t.test('A7: employee dashboard and plain language on every company refusal',async()=>{
+   const cp='/company/'+company.id;
+   await resetLimits();
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:50}});
+   const me=await good('employee',cp+'/me');
+   assert.equal(me.role,'EMPLOYEE');assert.deepEqual([me.permissions.canSend,me.permissions.requiresApproval,me.permissions.dailyQuota],[true,true,50]);
+   assert.ok(me.addresses.ready>=1);assert.ok(me.campaigns.total>=2,'own campaigns, including reassigned ones');assert.ok(me.campaigns.approved.some(x=>x.name==='Winter news'&&x.statusText));
+   assert.equal(me.usage.dailyLimit,50);assert.equal(me.usage.companyDailyLimit,500);assert.equal(me.sendingIncluded,true);
+   const ownerMe=await good('owner',cp+'/me');assert.equal(ownerMe.permissions.requiresApproval,false);assert.equal(ownerMe.usage.dailyLimit,null);
+   assert.equal((await request('outsider',cp+'/me')).status,404);
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:null}});
+   // Engine refusals reach company users in plain words.
+   let d=await good('employee',cp+'/campaigns','POST',{name:'Copy review'});
+   const notReady=await request('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});assert.equal(notReady.status,400);assert.doesNotMatch(notReady.data.message,/workspace|revision|SUBJECT_REQUIRED/,notReady.data.message);
+   d=await good('employee',cp+'/campaigns/'+d.id,'PATCH',{subject:'Copy review',message:'Hello.',version:d.version});
+   d=await good('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});
+   const noComment=await request('owner',cp+'/campaigns/'+d.id+'/reject','POST',{version:d.version});
+   assert.ok([400,409].includes(noComment.status));assert.doesNotMatch(noComment.data.message,/workspace|revision|dispatch|review$/i);
+   const again=await request('employee',cp+'/campaigns/'+d.id+'/request-approval','POST',{version:d.version});
+   assert.equal(again.status,409);assert.doesNotMatch(again.data.message,/enter review|revision|workspace/i,again.data.message);
+   const unscheduled=await request('owner',cp+'/campaigns/'+d.id+'/unschedule','POST',{version:d.version});assert.equal(unscheduled.status,409);assert.equal(unscheduled.data.message,'This campaign is not scheduled.');
+   const dupList=await request('employee',cp+'/lists','POST',{name:'Winter list'});assert.equal(dupList.status,409);assert.equal(dupList.data.code,'LIST_NAME_TAKEN');
+   const longList=await request('employee',cp+'/lists','POST',{name:'x'.repeat(101)});assert.equal(longList.status,400);assert.equal(longList.data.message,'Enter a list name of up to 100 characters.');
+  });
+
   await t.test('A1: an owner can create at most five companies',async()=>{
    await resetLimits();
    for(let i=0;i<4;i++)await good('owner','/company','POST',{name:'Extra '+i});

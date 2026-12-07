@@ -96,3 +96,31 @@ export function AuditView({ companyId }: { companyId: string }) {
     <div className="company-actions company-pager"><button className="button button-ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>{a.newer}</button><span className="muted" aria-live="polite">{a.page(page, pages)}</span><button className="button button-ghost" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>{a.older}</button></div>
   </section>;
 }
+
+type Me = { role: string; permissions: { canSend: boolean; requiresApproval: boolean; canSchedule: boolean; dailyQuota: number | null; monthlyQuota: number | null }; addresses: { total: number; ready: number }; campaigns: Record<'drafts' | 'changesRequested' | 'waiting' | 'approved', { id: string; name: string; statusText: string }[]> & { total: number }; usage: { today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }; sendingIncluded: boolean };
+
+export function EmployeeOverview({ companyId, companyName, onCampaigns }: { companyId: string; companyName: string; onCampaigns: () => void }) {
+  const m = copy.me;
+  const { data, error, load } = useLoad<Me>(`/company/${companyId}/me`);
+  if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
+  const p = data.permissions, u = data.usage, groups = [['changesRequested', m.changes], ['waiting', m.waiting], ['approved', m.approved], ['drafts', m.drafts]] as const;
+  const any = groups.some(([k]) => data.campaigns[k].length);
+  return <div className="company-grid">
+    <section className="panel company-panel" aria-labelledby="me-title"><h3 id="me-title">{m.title(companyName)}</h3><p>{m.intro}</p>
+      <h4>{m.canTitle}</h4>
+      <ul className="company-points">
+        <li>{p.canSend ? m.canSend : m.cannotSend}</li>
+        {p.canSend && <li>{p.requiresApproval ? m.needsApproval : m.noApproval}</li>}
+        {p.canSend && p.canSchedule && <li>{m.canSchedule}</li>}
+        {p.dailyQuota !== null && <li>{m.dailyLimit(u.today, p.dailyQuota)}</li>}
+        {p.monthlyQuota !== null && <li>{m.monthlyLimit(u.period, p.monthlyQuota)}</li>}
+        <li>{m.addresses(data.addresses.ready)}</li>
+        {!data.sendingIncluded && <li>{m.sendingLocked}</li>}
+      </ul>
+    </section>
+    <section className="panel company-panel" aria-labelledby="me-attention"><h3 id="me-attention">{m.attention}</h3>
+      {!any ? <p className="muted">{m.nothing}</p> : groups.filter(([k]) => data.campaigns[k].length).map(([k, label]) => <div key={k}><h4>{label}</h4><ul className="company-address-list">{data.campaigns[k].map(c => <li key={c.id}><span>{c.name}</span></li>)}</ul></div>)}
+      <div className="company-actions"><button className="button button-secondary" onClick={onCampaigns}>{m.goCampaigns}</button></div>
+    </section>
+  </div>;
+}

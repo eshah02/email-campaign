@@ -443,6 +443,28 @@ export const copy = {
     cannotSend: 'Cannot send yet',
   },
 
+  me: {
+    title: (name: string) => `Welcome to ${name}`,
+    intro: 'Here is what you can do and what needs your attention.',
+    canTitle: 'What you can do',
+    canSend: 'You can send campaigns.',
+    cannotSend: 'You can prepare campaigns. A company admin must allow you to send.',
+    needsApproval: 'A company admin approves your campaigns before they are sent.',
+    noApproval: 'You can approve your own campaigns.',
+    canSchedule: 'You can schedule campaigns for later.',
+    dailyLimit: (used: number, limit: number) => `Today you have sent ${used.toLocaleString()} of your ${limit.toLocaleString()} emails.`,
+    monthlyLimit: (used: number, limit: number) => `In this 30-day period you have sent ${used.toLocaleString()} of your ${limit.toLocaleString()} emails.`,
+    sendingLocked: 'Sending is not included in your company’s access yet.',
+    addresses: (ready: number) => ready === 0 ? 'You do not have a ready sender address yet. Ask a company admin.' : ready === 1 ? 'You have 1 sender address ready to use.' : `You have ${ready} sender addresses ready to use.`,
+    attention: 'Needs your attention',
+    changes: 'Changes requested',
+    waiting: 'Waiting for approval',
+    approved: 'Approved or scheduled',
+    drafts: 'Drafts',
+    nothing: 'Nothing needs your attention right now.',
+    goCampaigns: 'Go to campaigns',
+  },
+
   reports: {
     title: 'Reports',
     intro: 'How your company’s campaigns performed. Numbers update as delivery reports arrive.',

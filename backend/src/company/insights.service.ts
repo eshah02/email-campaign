@@ -71,6 +71,27 @@ export class CompanyInsightsService {
     };
   }
 
+  /** The employee dashboard (any member): own permissions, addresses, campaigns and usage. */
+  async me(c: CompanyContext) {
+    const w = c.workspaceId;
+    const [settings, grants, campaigns, policy] = await Promise.all([
+      this.db.companyMemberSettings.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId: c.userId } } }),
+      this.db.senderAddress.findMany({ where: { workspaceId: w, disabledAt: null, grants: { some: { userId: c.userId, revokedAt: null } } } }),
+      this.db.campaign.findMany({ where: { workspaceId: w, deletedAt: null, OR: [{ ownerUserId: c.userId }, { assignments: { some: { userId: c.userId, removedAt: null } } }] }, orderBy: { updatedAt: 'desc' }, take: 50, select: { id: true, name: true, status: true, updatedAt: true, ownerUserId: true } }),
+      this.db.companySendingPolicy.findUnique({ where: { workspaceId: w } }),
+    ]);
+    const [day, month] = await Promise.all([this.usage(w, `company-member-day:${w}:${c.userId}`), this.usage(w, `company-member-month:${w}:${c.userId}`)]);
+    const permissions = c.isAdmin ? { canSend: true, requiresApproval: false, canSchedule: true, canImportRecipients: true, dailyQuota: null, monthlyQuota: null } : settings ? { canSend: settings.canSend, requiresApproval: settings.requiresApproval, canSchedule: settings.canSchedule, canImportRecipients: settings.canImportRecipients, dailyQuota: settings.dailyQuota, monthlyQuota: settings.monthlyQuota } : { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null };
+    const pick = (statuses: string[]) => campaigns.filter((x: any) => statuses.includes(x.status)).map((x: any) => ({ id: x.id, name: x.name, status: x.status, statusText: CAMPAIGN_STATUS_TEXT[x.status] || x.status, mine: x.ownerUserId === c.userId }));
+    return {
+      role: c.role, permissions,
+      addresses: { total: grants.length, ready: grants.filter((s: any) => addressStatus(s) === 'READY').length },
+      campaigns: { drafts: pick(['DRAFT']), changesRequested: pick(['CHANGES_REQUESTED']), waiting: pick(['IN_REVIEW', 'PENDING_APPROVAL']), approved: pick(['APPROVED', 'SCHEDULED']), total: campaigns.length },
+      usage: { today: day.used, dailyLimit: permissions.dailyQuota, period: month.used, monthlyLimit: permissions.monthlyQuota, companyDailyLimit: min(policy?.companyDailyLimit, c.entitlement.dailySendLimit) },
+      sendingIncluded: c.entitlement.active && c.entitlement.features.includes('company.sending'),
+    };
+  }
+
   async reports(c: CompanyContext, q: Record<string, string> = {}) {
     requireAdmin(c); requireCompanyFeature(c, 'company.reports');
     const days = q.days === '7' ? 7 : q.days === '90' ? 90 : 30;
