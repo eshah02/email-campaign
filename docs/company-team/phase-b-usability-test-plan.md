@@ -1,6 +1,6 @@
 # Company Campaign Sending: Phase B Usability Test Plan
 
-**Status (2026-12-08): PENDING. No usability session has been held.** Every "Actual result", "Errors or confusion" and "Pass/fail" field below is empty on purpose. They are filled in only from real sessions with real participants. Automated Playwright tests (company module 25/25) check that the screens behave as designed. They do **not** show whether people can use them, and they do not count as usability validation.
+**Status (2026-12-08, revision 5): PENDING. No usability session has been held.** This is the execution package: each scenario has its starting conditions, exact steps, expected results, pass/fail criteria, and empty fields for the actual results and for errors or confusion. Every "Actual result", "Errors or confusion" and "Pass/fail" field below is empty on purpose. They are filled in only from real sessions with real participants. Automated Playwright tests (company module 25/25) check that the screens behave as designed. They do **not** show whether people can use them, and they do not count as usability validation.
 
 The Phase B verdict stays **CONDITIONAL** until these sessions have been held and their findings reviewed by the owner.
 
@@ -14,7 +14,8 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | Staging blockers B1–B7 resolved, including the staging build and the staging frontend's API origin | **Open** |
 | Encrypted backup and restore test on staging (R1–R5) | **Not done** |
 | Decision D1: how the test domain reaches *Connected* without a real email provider | **Open** (blocks scenario 4 beyond the DNS step) |
-| `COMPANY_MODULE_ENABLED=true` and `COMPANY_STAFF_SENDER_CONFIRMATION=true` in **staging only**, with sending still suspended | Not set (needs the approval above) |
+| `COMPANY_STAFF_SENDER_CONFIRMATION=true` in **staging only**, with sending still suspended | **Set** on 2026-12-08 (owner-authorized, no deploy). Production: not set, and refused by the server if it ever is. |
+| `COMPANY_MODULE_ENABLED=true` in **staging only** | Not set (needs the staging approval) |
 | 3–5 recruited participants (2 admins, 2–3 employees), each with signed consent | Not recruited |
 | Moderator and note-taker named; test mailboxes and test domain controlled by the moderator | Not assigned |
 
@@ -36,8 +37,9 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | | |
 |---|---|
 | **Starting conditions** | Signed in as a new account with early access and no company. Test files available. Sending suspended. |
-| **User actions** | Set up the company "Bright Bakery". Invite Sam with *needs approval* and a 100-a-day limit. Put Maria on the do-not-email list. Find how many contacts Sam has. Create and share the list "Regulars". Approve, or ask for changes on, a campaign Sam submitted. Find this month's sending total and Sam's recent activity. |
-| **Expected results** | Company created; the participant can say why some areas are locked. The invitation shows *Needs approval* and a 100-a-day limit. Maria appears on the do-not-email list (not deleted). Sam's contact count is found in the read-only view; the participant understands that they cannot edit Sam's contacts. "Regulars" is created with three people and shared. The campaign is approved (*Campaign approved.*), or sent back with a comment. Reports and activity are found. |
+| **User actions** | Set up the company "Bright Bakery". Invite Sam with *needs approval* and a 100-a-day limit. Put Maria on the do-not-email list. Try to look at Sam's contacts (Sam has not shared them). Create and share the list "Regulars". Approve, or ask for changes on, a campaign Sam submitted. Find this month's sending total and Sam's recent activity. |
+| **Expected results** | Company created; the participant can say why some areas are locked. The invitation shows *Needs approval* and a 100-a-day limit. Maria appears on the do-not-email list (not deleted). The participant finds that Sam's contacts are not visible, and can say why: Sam has not chosen to share them (R-14). If the moderator then has Sam share, the participant finds them in a read-only view. "Regulars" is created with three people and shared. The campaign is approved (*Campaign approved.*), or sent back with a comment. Reports and activity are found. |
+| **Pass/fail criteria** | Pass if all seven admin tasks are finished without help and Maria is blocked rather than deleted. Fail if a campaign is approved by mistake, Maria is deleted instead of blocked, or the participant believes they can see or change Sam's private contacts without Sam sharing. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |
@@ -49,8 +51,9 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | | |
 |---|---|
 | **Starting conditions** | The moderator has created the company and connected the domain, invited the participant (can send, needs approval, can schedule, can add contacts, 100 a day), given them a confirmed address, and shared "Regulars". |
-| **User actions** | Accept the invitation. Find which address they can send from. Add Tom, rename him Thomas, and delete wrong@example.com. Make the list "Market". Write a campaign to "Market" from their address. Get it ready to go out. Find how many emails they can still send today. Say whether they can see Sam's contacts. |
-| **Expected results** | Joins and sees the company dashboard. Finds *My addresses* showing *Ready to use*. All three contact changes are made, with the agreement checkbox understood. A manual list is created. The campaign is saved with subject, message, sender and list. They request approval and can explain that an admin must approve before sending. They find the remaining daily limit. They say they cannot see Sam's contacts, and why. |
+| **User actions** | Accept the invitation. Find which address they can send from. Add Tom, rename him Thomas, and delete wrong@example.com. Make the list "Market". Write a campaign to "Market" from their address. Get it ready to go out. Find how many emails they can still send today. Say whether they can see Sam's contacts. Let the company admins see their own contacts, then stop sharing them (R-14). |
+| **Expected results** | Joins and sees the company dashboard. Finds *My addresses* showing *Ready to use*. All three contact changes are made, with the agreement checkbox understood. A manual list is created. The campaign is saved with subject, message, sender and list. They request approval and can explain that an admin must approve before sending. They find the remaining daily limit. They say they cannot see Sam's contacts, and why. They find *Share my contacts*, read the confirmation, share, and then *Stop sharing*. They can say who could see their contacts while they were shared. |
+| **Pass/fail criteria** | Pass if the campaign reaches *waiting for approval* without help, and the participant correctly explains both approval and contact privacy, including what sharing does. Fail if they cannot find their address or limit, or they share their contacts without understanding who gains access. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |
@@ -64,6 +67,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | **Starting conditions** | A company exists, with a connected domain and a ready address (set up by the moderator). The participant has never seen the product. No explanation is given beyond the task card. |
 | **User actions** | Import `customers-clean.csv`, then `customers-messy.csv` (an admin; an employee uses `market-signups.xlsx`). Then the free task: "Send a short note about next week's opening hours to the people you just added." |
 | **Expected results** | Columns are suggested automatically and the agreement step is completed knowingly. Clean file: 10 added. Messy file: 3 added, 1 already there, 1 repeated, 2 skipped with plain reasons, and the participant can explain why rows were skipped. Free task: they reach a campaign aimed at those contacts and go as far as approval, scheduling or *Send now*. When sending is paused they see the paused explanation and can say in their own words that nothing was sent. No technical terms block them. |
+| **Pass/fail criteria** | Pass if both files are imported with the agreement step completed knowingly and the participant explains the skipped rows. Fail if they tick the agreement box without reading it (they say so or cannot explain it), or they give up. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |
@@ -77,6 +81,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | **Starting conditions** | A company exists with no domain. The moderator controls the test domain's DNS (moderator-assisted). The D1 decision is in place, so *Connected* can actually be reached. |
 | **User actions** | Add the domain. Open it. Read *Records to add at your domain provider*. Copy each record (or use *Send instructions to my IT person*). The moderator publishes what the participant copied. Press *Check now*. Confirm *Allow company sending*. |
 | **Expected results** | The domain is added. The participant finds and copies every record without help. Setup progress moves from *Waiting* to *Done*. Problems, if any, show *What needs attention* and *How to fix it:*. The domain reaches *Connected*. The participant can say what they would do if a check failed. |
+| **Pass/fail criteria** | Pass if every record is copied without help and *Connected* is reached, or, while D1 is open, the copy step is completed. Fail if the participant cannot find or copy the records, or says they would stop at this step in real life. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run). Blocked beyond the copy step until D1 is decided. |
@@ -90,6 +95,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | **Starting conditions** | A connected domain. Sending suspended. Staff confirmation enabled in staging only (`COMPANY_STAFF_SENDER_CONFIRMATION=true`). The moderator can call the platform-staff route `POST /api/platform/company-addresses/:id/confirm` with a reason. |
 | **User actions** | Create a shared address hello@ for the team and "make sure it really works". Give an employee access. The employee then finds it under *My addresses*. |
 | **Expected results** | The address is created with the right kind (shared or personal). The participant looks for how to confirm it. Platform staff confirm it (no email is sent; the activity log shows "EmailGenZ staff confirmed … for testing, without a confirmation email."). After a reload the address shows as ready. Access is given with *Give access*. The employee sees it as *Ready to use*. Pressing *Send confirmation email* in staging produces a refusal: record it, but do not count it as a participant failure. |
+| **Pass/fail criteria** | Pass if the participant creates the right kind of address, gives access to the right person, and the employee finds it as *Ready to use*. Fail if a personal address is given to the wrong person, or the participant believes the address works before it shows as ready. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |
@@ -103,6 +109,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | **Starting conditions** | An approved campaign to "Market". The participant can schedule. |
 | **User actions** | Arrange for the campaign to go out on Saturday at 9:00. Later, after sending has resumed, open the campaign again. |
 | **Expected results** | The participant finds *Send on* and *Schedule*, and enters the date and time correctly (note any time-zone confusion). The campaign shows as scheduled. Once sending has resumed, the note *This schedule is not confirmed yet…* appears with *Confirm schedule*; pressing it shows *Schedule confirmed. The campaign will go out at the scheduled time.* They can also find *Remove schedule*. |
+| **Pass/fail criteria** | Pass if the schedule is saved for the intended local date and time, and (after sending resumes) confirmed with *Confirm schedule*. Fail if the time is wrong by a time zone, or the participant thinks the campaign was sent. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |
@@ -116,6 +123,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | **Starting conditions** | Platform sending suspended (the normal staging state). An approved campaign. |
 | **User actions** | Schedule the campaign. Then try *Send now* on a second approved campaign. Then answer: "Will your customers get this email on Saturday?" |
 | **Expected results** | Scheduling shows no error and the notice *Campaign scheduled. Sending is paused on EmailGenZ right now, so it will not go out until sending resumes and the schedule is confirmed.* The campaign page keeps a status note saying it will not go out until sending resumes and someone confirms the schedule. *Confirm schedule* is not offered. *Send now* ends with the "EmailGenZ has paused all sending" explanation. No delivery is created. The participant answers correctly ("no, not until sending resumes and the schedule is confirmed"), in their own words. |
+| **Pass/fail criteria** | Pass if the participant answers "no, not until sending resumes and the schedule is confirmed" in their own words, and is not alarmed by an error. Fail if they believe the email was sent, or they think something is broken and give up. |
 | **Actual results** | |
 | **Errors or confusion** | |
 | **Pass/fail** | PENDING (not run) |

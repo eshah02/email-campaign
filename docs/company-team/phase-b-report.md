@@ -1,6 +1,6 @@
 # Company Campaign Sending: Phase B Report (Comprehensive Testing)
 
-**Revision 4:** 2026-12-08 (final PR #11 review: 1 High security fix, 9 other fixes, usability test plan; see §16) · **Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14; verification and CI in §15) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
+**Revision 5:** 2026-12-08 (R-13 staff confirmation enabled for testing with a production safeguard; R-14 private-contact sharing; migration procedure; staging readiness B1–B8; see §17) · **Revision 4:** 2026-12-08 (final PR #11 review: 1 High security fix, 9 other fixes, usability test plan; see §16) · **Revision 3:** 2026-12-07 (staging readiness preparation: paused scheduling, staff sender confirmation, isolation evidence; see §14; verification and CI in §15) · **Revision 2:** 2026-12-07 (owner decisions O1 and O4 implemented; usability sessions prepared) · **Branch:** `company/phase-a` (draft PR #11, not merged) · **Scope:** local and CI testing only.
 No staging or production change was made, no migration was applied outside disposable test databases, no real email was sent, and sending holds are unchanged.
 
 ## 1. Verdict
@@ -8,7 +8,7 @@ No staging or production change was made, no migration was applied outside dispo
 | Question | Verdict |
 |---|---|
 | **Phase B (comprehensive testing)** | **CONDITIONAL.** Testing is complete. Every defect found was fixed and retested, owner decisions O1 and O4 are implemented and tested, and all suites pass. Moderated usability sessions are **prepared but not held**: usability is **not** yet validated. |
-| Ready for staging verification | **Not yet.** Isolation is verified read-only, but blockers B1–B7 and decision D1 in [staging-readiness-report.md](staging-readiness-report.md) remain, and the encrypted backup and restore test has **not** been done. Awaiting your explicit approval. |
+| Ready for staging verification | **Not yet.** Isolation is verified read-only, but blockers B1–B8 and decisions D1–D8 in [staging-readiness-report.md](staging-readiness-report.md) remain, and the encrypted backup and restore test has **not** been done. Awaiting your explicit approval. |
 | Ready for production | **NOT READY.** It still needs staging verification, a production backup with a restore test, a moderated usability session with real non-technical users, and the owner's production checklist. |
 
 Ten product defects were found and fixed (§4). The most serious: an **admin could attach an employee's private list to a campaign**, and the sending engine would have accepted it. Next most serious: **concurrent contact adds returned server errors**. Neither was caught by the Phase A tests, which shows why Phase B was needed.
@@ -467,3 +467,125 @@ Workflow **CI**, run `47918810436` (event `pull_request`), head SHA `20de7ba326b
 **Not a required check:** the combined commit status includes Vercel's preview deployment, which fails for this repository on every branch. Branch protection is unavailable on the current plan, so GitHub enforces no required checks.
 
 This docs-only commit gets its own CI run, recorded on the PR.
+
+
+## 17. Revision 5: R-13, R-14, migration safety and staging readiness (2026-12-08)
+
+Owner decisions applied:
+- **R-13:** enable staff sender confirmation in the testing environment only, with a server-side production safeguard.
+- **R-14:** private contacts stay private unless the employee explicitly shares them.
+- **R-3:** prepare the migration deployment.
+- **B1–B7 and D1:** resolve what the repository can establish.
+
+Phase B stays **CONDITIONAL**. Production stays **NOT READY**.
+
+### 17.1 R-13: staff sender confirmation (testing only)
+
+| Item | Result |
+|---|---|
+| Testing environments | (1) The isolated test environment: disposable PostgreSQL plus the real API, where the whole workflow is exercised (B11). (2) Railway **staging**, service `email-campaign-staging` in environment `staging`. |
+| Isolation check (staging) | Read-only `staging-env-check` on 2026-12-08, before any change: **SAFE, 28 passed, 0 failed, 0 warnings**. It identifies as non-production and has its own database. Every secret differs from production, every sending switch is off, there is no provider key, and the sending hold is on. Rule 28 is new: production must not have the flag. |
+| Change made | `COMPANY_STAFF_SENDER_CONFIRMATION=true` set on **staging only** with `--skip-deploys`. Verified afterwards: staging `true`; production **not set**. Both sending holds are still on and `COMPANY_MODULE_ENABLED` is unset in both. The newest staging deployment is still the failed one from 2026-12-06, so nothing was deployed. The flag takes effect only once the company code is deployed to staging (approval-gated). |
+| Production safeguard (server) | `staffSenderConfirmation()` in `company/entitlement.ts`. The route refuses with **403 `STAFF_CONFIRMATION_PRODUCTION_BLOCKED`** when `RAILWAY_ENVIRONMENT_NAME` is `production`, and also when a `NODE_ENV=production` process cannot show that it is in a non-production environment. This holds even if the flag is set there by mistake. The other gates are unchanged: platform staff only, the sending hold, a reason of 10+ characters, a conditional update, and dual audit. |
+| Production safeguard (ops) | `staging-env-check` fails if production has the flag (unit test). |
+| Tests | Unit: 7 cases for `staffSenderConfirmation` and 1 for the env-check rule. B11 (PostgreSQL, real API) covers: off by default; company people refused (owner, admin, employee, outsider: 403); refused in production; reason required; unknown fields refused; sending hold required; individual workspace refused; turned-off address refused; shared and personal confirmation without email; admins see *Ready* (and not ready before); **sending without confirmation is refused by the engine**; **revoked** (address turned off) can no longer send and needs a new confirmation; re-confirmation works; company and platform audit (3 events); audit log shows "EmailGenZ", never the staff member; activity sentence. |
+
+### 17.2 R-14: employee private contacts
+
+**Policy now enforced:**
+- Each member's contacts are private by default.
+- Company admins do **not** get access automatically, and neither do collaborators.
+- The member alone can switch on **Share my contacts**: `POST /api/company/:c/contacts/sharing {shared}`, stored as `CompanyMemberSettings.contactsShared` with `contactsSharedAt`.
+- While shared:
+  - admins can look at that member's contacts, lists and per-person count, **read only**;
+  - an admin or collaborator may dispatch the **member's own campaign** to the member's list.
+- Sharing never lets an admin use the list in their own campaign (PB-1 still holds).
+- Lists an admin deliberately shares with the company remain the company-managed contacts, usable by any campaign as before.
+- Revoking applies at once: every request and every dispatch step reads the current setting.
+
+| Where | Enforcement |
+|---|---|
+| Contacts API | `owner=<member>` returns 403 `PRIVATE_CONTACTS_NOT_SHARED` unless that member shares. `owner=all` and search cover only the admin's own contacts plus those of members who share. Per-person counts are only for members who share. |
+| Lists API and campaign editor | Admins see other members' private lists only while those members share. Others cannot pick or re-share a private list. |
+| Sending engine (every step) | A private list may be used only by its owner's own campaign. Dispatch by anyone else (admin or collaborator) needs the owner's sharing: `COMPANY_PRIVATE_CONTACTS_NOT_SHARED`. |
+| Editor UI | `listBlocked` disables *Send now*, *Schedule* and *Confirm schedule*, with a plain note. |
+| Contacts UI | The member's *Share my contacts* / *Stop sharing* control (with a confirmation). Admins see "Nobody has shared their contacts" when nobody has. |
+| Audit | `company.contacts.sharing_changed`, and `company.contact.private_viewed` each time an admin looks at someone else's shared contacts. Both appear as plain sentences in the activity feed. Sending is audited as before. |
+| Not exposed | Exports: legacy export routes stay closed to company workspaces. Reports carry no contacts. The overview shows only a company-wide total and the do-not-email count (aggregates, no contacts). |
+| Database | New migration `20261211120000_company_private_contact_sharing`: two columns on the small company-only `CompanyMemberSettings` table, a metadata-only change. Migrations: **25**, tables: 93. |
+
+**Tests (B13 and updated suites):**
+- Admin and owner attempting access: direct, `all`, search, people and lists all blocked.
+- Collaborator attempts are blocked (API and engine); `listBlocked` is shown.
+- Owner may dispatch.
+- Unauthorized requests: unknown fields, a non-boolean value and a non-member are refused, and a colleague cannot change someone else's sharing.
+- After the employee shares: read-only access works, the collaborator may dispatch, and the admin still cannot use the list in their own campaign.
+- Cross-company: refused while shared.
+- Audit events and activity sentences are checked.
+- After revoking: access is refused at once and the engine refuses at once.
+- `company-module-postgres` A5 and the Contacts test were updated to the new policy.
+- Playwright: two new tests (sharing control; collaborator blocked).
+
+### 17.3 R-3: migration deployment safety
+
+The complete procedure is in [phase-b-migration-and-staging-plan.md](phase-b-migration-and-staging-plan.md):
+- all four migrations, with ordering and dependencies (2, 3 and 4 depend only on 1);
+- per-statement locking, including `Workspace` held during `20261208`, the CHECK scans on `Campaign` and `Segment`, and the `Contact` index builds;
+- the measured estimate: about 2 s per 100k contacts, about 10 s at 1M. Production row counts must be checked first; none are assumed.
+- quiet-window steps and abort criteria;
+- the required encrypted backup and verified restore beforehand;
+- post-migration checks;
+- rollback limits, with a preference for fixing forward.
+
+**No migration was applied anywhere** except disposable test databases.
+
+### 17.4 Staging readiness
+
+[staging-readiness-report.md](staging-readiness-report.md) now covers each blocker and approval:
+- what is already known, what the repository establishes, a recommendation, dependencies, and the exact approval wording;
+- decisions D1–D8;
+- 11 approvals;
+- a 21-step, approval-gated staging deployment checklist.
+
+New blocker **B8 (found in code):** nobody can create a staging account. Sign-up returns 503 while account email is off, and sign-in requires a verified email. The recommendation (D6) is a reviewed seeding script. **Staging is not deployed. The backup and restore test is not done.**
+
+### 17.5 Usability
+
+[phase-b-usability-test-plan.md](phase-b-usability-test-plan.md) is now the execution package: exact steps, expected results, **pass/fail criteria**, and fields for the actual results and for errors or confusion. It covers all seven scenarios, updated for R-14 (admin task A6, new employee task E10). **0 sessions held. All scenarios PENDING.**
+
+### 17.6 Test results (revision 5)
+
+All local runs on the revision 5 code (2026-12-08) exited 0. The PostgreSQL suites ran only on throwaway clusters; the original database was never accessed.
+
+| Check | Result |
+|---|---|
+| Backend typecheck | pass |
+| Prisma validate | pass (placeholder `DATABASE_URL`; validate does not connect) |
+| Backend unit tests | **439 / 439** (2 new: R-13 safeguard, env-check rule), 0 skipped |
+| PostgreSQL isolated runner | **17 suites, 246 / 246**, 0 failed, 0 skipped. Company-module 14/14 (R-14 policy); company-phase-b **14/14** (B11 R-13 scenarios, new B13 R-14) |
+| Migration check | pass: **25** migrations, 93 tables, no drift, 0 blocking findings |
+| Frontend typecheck and production build | pass |
+| Playwright UI / dispatch / company | 89 / 89, 58 / 58, **28 / 28** (2 new R-14 tests) |
+| `staging-env-check` (read-only, live) | SAFE 28 / 28 |
+
+**Failures during development, both fixed:**
+- `company-module-postgres` A5 still asserted the old rule that admins see employees' private lists (4 tests failed, one cause). It was updated to R-14 → 14/14.
+- In B11, the first draft of the R-13 test counted the re-confirmation audit events in the wrong place. It was corrected before the run.
+
+### 17.7 Decisions that need the owner
+
+Full wording and dependencies: [staging-readiness-report.md](staging-readiness-report.md) §6 and §8. In the order they unblock work:
+
+1. **B7:** check in the Railway dashboard that PR Environments are off. This gates any new PR.
+2. **D2 + B1:** point the staging service at `company/phase-a` (not `main`), and turn auto-deploy off if Railway allows it.
+3. **B2:** set the staging service root directory to `backend`, with build `npm run build`, start `node dist/main.js` and pre-deploy `npx prisma migrate deploy`. These are dashboard settings; the repository has no deploy config file.
+4. **B4 + D3:** generate a Railway domain for staging, and create a separate Vercel project for the staging frontend.
+5. **D4:** two encrypted backup and restore tests on staging, one before the deploy and one after migrations and test data.
+6. **D1:** how a test domain reaches *Connected* without a real provider. Recommendation (b): a staging-only tool, gated like staff confirmation, about 1 day to build. This needs your go-ahead to build.
+7. **D6 (B8):** how test accounts are created. Recommendation: a reviewed staging-only seeding script. This needs your go-ahead to build.
+8. **D7:** add `SET lock_timeout = '5s';` to the migration files before any environment applies them. Editing an applied migration later breaks its checksum.
+9. The staging variables (§8 item 7) and the list of controlled test recipient addresses.
+10. **Then** explicit authorization of the staging deployment (§9 checklist), followed by staging validation.
+11. Recruiting 3–5 participants and a moderator for the usability sessions (they need staging).
+
+PR #11 stays a **draft**. Merging deploys production and needs separate authorization.

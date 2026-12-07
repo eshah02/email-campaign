@@ -16,5 +16,6 @@ Before the session the moderator: creates the company, connects the domain, invi
 | E7 | "Once it is approved (moderator approves), arrange for it to go out on Saturday at 9:00." | Uses schedule; sees "Campaign scheduled. Sending is paused…" and can say in their own words that it will not go out yet | Time zone, the paused-scheduling message |
 | E8 | "How many more emails can you send today, and is anything waiting for you?" | Finds the dashboard limits and campaigns needing attention | — |
 | E9 | "Can you see your colleague Sam's contacts?" | Says no, and why | Privacy understood |
+| E10 | "Let your managers see your contacts. Then change your mind and make them private again." | Uses *Share my contacts*, reads the confirmation, then *Stop sharing* | Understands who can see the contacts while they are shared (R-14) |
 
 **End:** SUS and the two closing questions.
