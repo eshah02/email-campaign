@@ -12,8 +12,10 @@ import { providerSimulator } from './provider-simulator-switch';
 // staging with NO provider account and NO provider key. While it is active:
 // - no request to the provider leaves this process: every call made through the provider clients is
 //   answered here, and anything it does not recognise is refused;
-// - every email send (campaigns and sender confirmations) is refused with HTTP 403, so nothing can be
-//   delivered even if every sending hold were lifted;
+// - every email send through the managed (Resend) provider (campaigns and sender confirmations) is refused
+//   with HTTP 403. It does NOT cover SMTP relays or Gmail (security review L2): in staging those stay off through
+//   their own flags and CAMPAIGN_SENDING_SUSPENDED=true, which staging-env-check asserts. With the simulator, managed-provider
+//   mail cannot be delivered even if every sending hold were lifted;
 // - the provider's SPF/DKIM records are checked against PUBLIC DNS: the domain only becomes verified
 //   after the moderator publishes the records shown on the domain screen. Ownership and DMARC are
 //   checked by the application's normal DNS checks, exactly as in production.

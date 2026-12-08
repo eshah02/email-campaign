@@ -97,6 +97,8 @@ function parseArgs(argv) {
 function readSources(o) {
   if (o.targetFile) {
     const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+    // Security review L3: a file target is compared against production too, never against nothing.
+    if (!o.productionFile) throw Error('--target-file needs --production-file, so the target is still compared with production');
     return { target: read(o.targetFile).DATABASE_PUBLIC_URL, stagingVars: o.stagingFile ? read(o.stagingFile) : {}, productionVars: o.productionFile ? [read(o.productionFile)] : [] };
   }
   if (!o.project || !o.stagingDbService || !o.productionDbService) throw Error('--project, --staging-db-service and --production-db-service are required');
