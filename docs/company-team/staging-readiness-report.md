@@ -13,7 +13,7 @@ Nothing was deployed, nothing was migrated outside disposable local test databas
 | Phase B | **CONDITIONAL**. It stays conditional until the usability sessions are held and reviewed. |
 | Production | **NOT READY** |
 | Can staging reach production resources today? | **No, on every check that could be run** (§3). Staging has its own database, its own secrets and no provider keys. Railway isolates each environment's private network. |
-| Is staging ready to deploy? | **NO.** Eight blockers need your decisions or actions (§2). The most important are B1 to B3 and B8. |
+| Is staging ready to deploy? | **NO.** Eight blockers need your decisions or actions (§2). B3 and B8 now have tested tools (D1 §5.4, D6 §5.5) that still need your approval to enable or run; B1, B2 and the remaining items need dashboard actions. |
 | Is the encrypted backup and restore test done? | **No.** The procedure and tools exist, but no staging backup has been taken and no restore has been tested (§4). |
 | Can participants schedule while sending is paused? | **Yes, in code and tests** (§5.1). It still depends on blocker B3. |
 | Platform-staff sender confirmation? | **Built and tested**, off by default, and refused by the server in production (§5.2). |
@@ -56,14 +56,16 @@ Nothing was deployed, nothing was migrated outside disposable local test databas
 | `COMPANY_STAFF_SENDER_CONFIRMATION` | `true`: **set on 2026-12-08** on the staging service `email-campaign-staging` only, with `--skip-deploys`, so nothing was deployed. The owner authorized this. Verified afterwards: staging `true`; production **not set**. It has no effect until the company code is deployed to staging. | The server now **refuses** it in production: it counts as off unless `RAILWAY_ENVIRONMENT_NAME` is set and is not `production`; a `NODE_ENV=production` process without that variable is refused too (`entitlement.ts`, `staffSenderConfirmation`). Staging passed "target is not the production environment" and had no `NODE_ENV` warning on 2026-12-07, so it will be allowed there. |
 | `CAMPAIGN_SENDING_SUSPENDED` | `true` (unchanged) | Required by the staff route too |
 | `SENDER_CONFIRMATION_DURING_SUSPENSION` | `false` (unchanged) | |
-| All `ENABLE_*` sending flags, `GOOGLE_GMAIL_SENDING_ENABLED` | `false` (unchanged) | |
+| All other `ENABLE_*` sending flags, `GOOGLE_GMAIL_SENDING_ENABLED` | `false` (unchanged) | |
 | `PLATFORM_ADMIN_USER_IDS` | The moderator accounts' user ids only | Ids exist only after B8/D6 |
 | `AUTH_REGISTRATION_MODE` / `AUTH_REGISTRATION_EMAILS` | `allowlist` / the test addresses | **Needs owner confirmation:** the list of test addresses (team-controlled domain, never customers) |
 | `APP_ORIGIN`, `APP_URL`, `PUBLIC_APP_URL`, `CORS_ORIGIN` | The staging frontend address (D3) | Value known only after D3 |
 | `SENDING_PUBLIC_BASE_URL` | `https://<B4 domain>` | Value known only after B4 |
 | `AUTOMATION_ENGINE_ENABLED`, `EXPERIMENT_ENGINE_ENABLED` | Recommend `false` for the sessions | Currently `true` (§7) |
 | `AUTH_SECURITY_EXTENSIONS_ENABLED` | Match production | **Needs owner confirmation:** current staging value (read the variable in the dashboard). The company "require an authenticator" check (V12) needs MFA to work. |
-| Anything D1 requires | Per D1 | |
+| `STAGING_PROVIDER_SIMULATOR` | `true` (D1, §5.4) | Not set. Approval 1. Refused by the server in production; `staging-env-check` fails if production has it |
+| `ENABLE_MANAGED_SENDING_ONBOARDING`, `ENABLE_RESEND_CAMPAIGNS` | `true`, **only together with** `STAGING_PROVIDER_SIMULATOR=true` | Currently `false`. `staging-env-check` allows them only with the simulator |
+| `SMTP_CREDENTIAL_KEYS`, `SMTP_ACTIVE_KEY_ID` | Staging-only keys (must differ from production) | **Needs owner confirmation** that they are set in staging (the simulator's placeholder credentials are stored encrypted) |
 
 ## 3. Staging isolation verification checklist
 
@@ -185,19 +187,51 @@ Test **B11** (Postgres) covers every refusal and both address types. It confirms
 
 ### 5.3 Moderator-assisted DNS
 
-The domain screens already show the records and plain instructions for IT. In the sessions, the participant follows the steps and copies the records. The moderator publishes them in the test domain's DNS panel and the participant presses *Check*. The ownership check uses public DNS only. Reaching *Connected* depends on D1.
+The domain screens already show the records and plain instructions for IT. In the sessions, the participant follows the steps and copies the records. The moderator publishes them in the test domain's DNS panel and the participant presses *Check*. The ownership check uses public DNS only. Reaching *Connected* uses the D1 simulator (§5.4): the moderator also publishes the two records it shows.
+
+### 5.4 D1: staging provider simulator (built and tested 2026-12-08; not enabled anywhere)
+
+Lets a moderator's test domain reach *Connected* in staging with **no provider account and no provider key** (blocker B3). Code: `backend/src/sending/staging-provider-simulator.ts`, switch in `provider-simulator-switch.ts`, shared refusal rule in `backend/src/staging-only.ts`.
+
+- **Switch:** `STAGING_PROVIDER_SIMULATOR=true`. Refused in production even if set by mistake: a Railway environment named `production…`, or `NODE_ENV=production` without a Railway environment name, keeps the simulator off and logs `staging_provider_simulator_refused`. `staging-env-check` fails if production has the variable.
+- **No provider traffic:** while it is active, every call the managed-domain and Resend clients make is answered inside the application; any other host or unknown operation is refused. No real key is used (a placeholder management key, and simulator-only sending keys, are stored).
+- **Never sends:** every email request (campaigns and sender confirmations) gets HTTP 403, which the sending code records as a definite failure with no retry. The sending hold stays on as well.
+- **Real DNS checks:** the domain screen shows two records (SPF TXT `send.<domain>` = `v=spf1 -all`, which authorizes no sender, and DKIM TXT `resend._domainkey.<domain>`). The domain is verified only when both are visible in **public DNS**. Ownership and DMARC use the application's normal DNS checks. State lives in the database, so restarts lose nothing, and a removed record is noticed on the next check.
+- **Staging variables it needs** (approval 1): `STAGING_PROVIDER_SIMULATOR=true`, `ENABLE_MANAGED_SENDING_ONBOARDING=true`, `ENABLE_RESEND_CAMPAIGNS=true` (the env check allows these two only together with the simulator), staging-only `SMTP_CREDENTIAL_KEYS` and `SMTP_ACTIVE_KEY_ID` (to store the placeholder credentials), and `SENDING_PUBLIC_BASE_URL` (after B4). `CAMPAIGN_RESEND_MANAGEMENT_KEY` must stay absent.
+- **Tests:** PostgreSQL suite B14 (domain added, records shown, DNS looked up, DKIM alone not enough, both records → *Connected*, only placeholder keys stored, sends refused with 403, production refusal in three forms); `staging-env-check` unit test.
+
+### 5.5 D6: staging account seeding (built and drilled 2026-12-08; not run against staging)
+
+Creates verified moderator and participant accounts directly in the staging database (blocker B8), because staging sends no account email. Script: `backend/scripts/ops/staging-seed-accounts.cjs` (needs `npm run build`).
+
+```
+node scripts/ops/staging-seed-accounts.cjs --project <railway project id> \
+  --staging-db-service <staging Postgres service> --production-db-service <production Postgres service> \
+  --accounts accounts.json --out <new file outside the repository> [--dry-run]
+```
+
+- The connection string is read from the **staging** Postgres service (`DATABASE_PUBLIC_URL`) with the Railway CLI, into memory; it is never typed, passed as an argument or printed. The Postgres service names must be read in the dashboard; they are not assumed here.
+- **Refuses:** an environment named like production; a staging service reporting another environment; a target whose host, port and database, or password, matches any production database URL; a database missing any repository migration; a database with more than 50 accounts; more than 20 accounts per run; invalid or duplicate addresses; an `--out` path inside the repository or one that already exists.
+- **Only creates:** an existing account is never changed (no password reset, no verification). New accounts are verified, non-legacy, without MFA. Each creation writes an `AuthSecurityEvent` (`STAGING_ACCOUNT_SEEDED`) and a `PlatformAuditEvent` (`staging.account_seeded`).
+- **Passwords:** random, written only to the new `--out` file (owner-only on Linux/macOS; on Windows put it in a private folder), never printed. Move them to the password manager under "EmailGenZ staging" and delete the file.
+- **Use only mailboxes the moderator controls**, never customer addresses. Run `--dry-run` first.
+- **Tests:** `staging-seed-drill.cjs` (17 checks on a throwaway cluster, in CI) and a unit test of the target decision.
+
+### 5.6 D7: 5-second migration lock timeout (approved and implemented 2026-12-08)
+
+Each of the four company migrations is one `DO` block that sets `lock_timeout` to 5 s for its own transaction. One statement is atomic however it is sent, and a failure never leaves the session in an aborted transaction, so PostgreSQL's error (SQLSTATE `55P03`) reaches Prisma and is saved in `_prisma_migrations`. The first design (`BEGIN; SET LOCAL …; COMMIT;`) was rejected after the drill showed Prisma then reported only "current transaction is aborted" and lost the real error. `scripts/migrate-deploy.cjs` now names the failure (`LOCK_TIMEOUT` or `FAILED_MIGRATION_RECORDED`), the migration, and the recovery steps. **Use `node scripts/migrate-deploy.cjs` as the staging pre-deploy command** so this guidance is printed. `migration-lock-drill.cjs` (21 checks, in CI) proves: failure after the timeout instead of hanging, no partial changes, failure recorded with the lock-timeout error, blind retry refused, recovery with `migrate resolve --rolled-back` and a clean redeploy. Already-deployed migrations are unchanged. These four files must not change again once any environment applies them (checksum).
 
 ## 6. Decisions needed from you
 
 | # | Decision | Options | Recommendation | Depends on / unblocks |
 |---|---|---|---|---|
-| **D1** | How a test domain reaches *Connected* in staging (B3) | **(a)** A separate, test-only Resend account. Its key goes in staging only, with `ENABLE_MANAGED_SENDING_ONBOARDING=true` and `ENABLE_RESEND_CAMPAIGNS=true`. The hold stays on. This activates a real provider account, which your instruction "Do not activate any real sending provider" currently forbids, and the staging safety check fails on it (`CAMPAIGN_RESEND_MANAGEMENT_KEY` must be absent; both flags must be off) unless you approve an exception. **(b)** A staging-only, staff-only, switch-gated tool that marks a moderator's test domain as connected, with **no provider at all**. Not built yet: about one day, with tests. **(c)** Run A2 only up to the ownership check, then continue in a company the moderator has prepared. That still needs (a) or (b) for the prepared company. | **(b).** It needs no provider and fits your restriction. Build it with the same safeguards as staff sender confirmation: its own variable, refused in production by the same `RAILWAY_ENVIRONMENT_NAME` rule, a staging-env-check rule that production never sets it, staff-only, audited. It would be built and reviewed before staging, only if you approve it. | Unblocks V2, V3, V9, V15, V16 and usability tasks A2, A3, E1, E5 to E7. Must be on the commit deployed to staging. |
+| **D1** *(decided: built, §5.4)* | How a test domain reaches *Connected* in staging (B3) | Option (b) was approved and built as a staging provider simulator (§5.4): no provider account or key, sends refused, records checked in public DNS. | Enable in staging with approval 1. | Unblocks V2, V3, V9, V15, V16 and usability tasks A2, A3, E1, E5 to E7. |
 | D2 | Deployment method (B1) | Change the staging source branch, or a one-off `railway up` | Change the staging service's source branch to `company/phase-a`. A `railway up` deploy is replaced by the next push to whichever branch staging follows, and while staging follows `main` a merge would also deploy production. Decide later whether staging goes back to `main`; it never should while PR #11 is open. | Before B2's fix (the fix triggers a build) |
 | D3 | Staging frontend (B5) | A branch-scoped Preview variable in the production Vercel project, or a separate Vercel project | A separate Vercel project (§2a, B5), so production's Vercel settings are never touched and the missing Preview variable (O6) does not matter. | Needs B4's domain |
 | D4 | Staging database | Back up and keep, or declare it disposable | Back up and run the restore test before the deploy, and again after migrations plus test data (§4). Even if declared disposable, the restore test is still required before production. | Needs tunnel and key (owner) |
 | D5 | Scheduling task E7 | Keep the hold (now handled gracefully, §5.1) | Keep the hold | None |
-| **D6** *(new)* | How test accounts are created (B8) | **(a)** A separate staging-only account-email key (`AUTH_EMAIL_MODE=resend`, `AUTH_EMAIL_DELIVERY_ENABLED=true`, a staging sender). This activates a real provider for account emails, which your restriction forbids today; the safety check would WARN. **(b)** A reviewed seeding script that creates verified accounts directly in the staging database. Not built. | **(b).** No provider, no email. Run once over the tunnel, after the schema exists, by the owner or with your approval. Invited employees also need accounts, so seed one account per test mailbox before the session. | After the staging deploy; before `PLATFORM_ADMIN_USER_IDS` and the sessions |
-| **D7** *(new)* | `SET lock_timeout` in the four migration files (plan §1.2 option B, §2.2 step 4) | Apply as written, or add `SET lock_timeout = '5s';` as the first line of each file | Add it **now, before staging applies anything**: once any environment records a migration, editing its file changes its checksum and `prisma migrate deploy` reports it as modified. | Must be final before checklist step 2 |
+| **D6** *(decided: built, §5.5)* | How test accounts are created (B8) | Option (b) was approved and built: `staging-seed-accounts.cjs` (§5.5). | Run once after the staging deploy, with approval 10. | Before `PLATFORM_ADMIN_USER_IDS` and the sessions |
+| **D7** *(decided: implemented, §5.6)* | 5-second migration lock timeout | Implemented as one `DO` block per migration (the explicit `BEGIN`/`COMMIT` form was rejected after testing). | Done | Files are final before checklist step 2 |
 | D8 *(PR review R-14)* | May admins and collaborators send to an employee's private contacts? | **Decided by the owner (2026-12-08) and implemented in revision 5** (phase-b-report §17.2) as an employee opt-in: private unless the member shares them (migration `20261211120000`; admins then see them read-only and may dispatch the member's own campaigns to the member's private lists) | Decided: private by default; access only with the employee's explicit, revocable sharing. | Expected results of V6–V8 and V7a (§9, step 19d) |
 
 ## 7. Remaining risks
@@ -211,7 +245,7 @@ The domain screens already show the records and plain instructions for IT. In th
 | No staging backup or restore evidence | High until done | §4 |
 | Production still has no backups (O9; Railway backups must be scheduled by hand) | High | Before any production migration |
 | Pushes to `company/phase-a` redeploy staging once D2 is applied | Medium (process) | Push only when a staging deploy is acceptable; turn automatic deploys off if the setting exists. |
-| Migration files edited after staging applied them (D7) | Medium | Finalize all four files, including `lock_timeout`, before the first staging deploy. |
+| Migration files edited after staging applied them (D7) | Medium | The four files are final (D7 `DO` blocks, §5.6). Never edit them once any environment has applied them. |
 | The membership-removal and ownership-transfer transaction (O2) | Low | **Phase C issue**, as you decided |
 | Usability not validated | Blocks production | Sessions after staging approval; results reviewed with you |
 | The staging Postgres was created 2026-11-30; its contents and migration level are unknown (probably empty, D-6) | Medium | Record at checklist step 8. Run the backup first. |
@@ -222,7 +256,7 @@ Nothing below will be started without your explicit "approved" for that item. Ea
 
 | # | Item | Information status | Depends on | Approval wording needed from you |
 |---|---|---|---|---|
-| 1 | **D1** domain connection | Options and recommendation complete (§6) | None | "Approved: D1 option (b). Build the staging-only domain-connected tool on `company/phase-a` with tests and the production refusal. Do not deploy it." (or name option a/c) |
+| 1 | **D1** domain connection | Built and tested (§5.4); not enabled anywhere | 8 | "Approved: in staging only, set `STAGING_PROVIDER_SIMULATOR=true`, `ENABLE_MANAGED_SENDING_ONBOARDING=true` and `ENABLE_RESEND_CAMPAIGNS=true`; keep `CAMPAIGN_SENDING_SUSPENDED=true`, all other sending flags off and no provider key; run `staging-env-check` → SAFE." |
 | 2 | **B1/D2** staging branch | Complete. Railway setting must be changed in the dashboard. | 6 (PR environments off) | "Approved: change the staging service `email-campaign-staging` source branch to `company/phase-a`. Production stays on `main`. Turn off staging automatic deploys if the setting exists." |
 | 3 | **B2, B4** service settings and domain | Build and start commands established (§2a). **Needs owner confirmation:** production's root directory, build and pre-deploy commands (read in the dashboard). | 2 | "Approved: set staging root directory `backend`, start `node dist/main.js`, pre-deploy `npx prisma migrate deploy` (or production's confirmed value), and generate one Railway domain for staging only. I will make the change / I authorize the CLI." |
 | 4 | **B5/D3** staging frontend | Recommendation complete. **Needs owner confirmation:** Vercel plan allows a second project; its address. | 3 (domain) | "Approved: create a separate Vercel project for staging from `frontend/`, production branch `company/phase-a`, `API_PROXY_ORIGIN` = the staging Railway domain, Deployment Protection on. I confirm it is not the production API." |
@@ -231,8 +265,8 @@ Nothing below will be started without your explicit "approved" for that item. Ea
 | 7 | **Staging variables** (§2a table) | Values listed; three depend on later steps (origins, domain, staff ids) | 3, 4, 10 | "Approved: set the staging-only variables in §2a (`COMPANY_STAFF_SENDER_CONFIRMATION=true` is already set, 2026-12-08), `COMPANY_MODULE_ENABLED=true` after the module-off smoke test, and engines off. Production variables unchanged." |
 | 8 | **Staging deployment and the four migrations** `20261208120000`, `20261209120000`, `20261210120000`, `20261211120000` (all 25 if the database is empty) | Plan complete ([plan](phase-b-migration-and-staging-plan.md) §0–§3) | 1–7, 11, and D1 tool merged into the branch if (b) | "Approved: deploy commit `<sha>` of `company/phase-a` to the staging environment only, letting the pre-deploy step apply the pending migrations to the staging database only, then run checklist §9 steps 10–21." |
 | 9 | **Usability sessions** | Kit prepared | 8 and verification passing | "Approved: schedule 3 to 5 usability sessions in staging." |
-| 10 *(new)* | **D6** test accounts | Recommendation complete; tool not built | 8 (schema), list of test addresses | "Approved: D6 option (b). Build the staging seeding script; run it against the staging database only for these addresses: …" |
-| 11 *(new)* | **D7** `lock_timeout` | Recommendation complete (plan §1.2, §2.2) | Before 8 | "Approved: add `SET lock_timeout = '5s';` to the four migration files before any environment applies them." (or "apply as written") |
+| 10 | **D6** test accounts | Built and drilled (§5.5); not run against staging | 8 (schema), the list of test addresses, the Postgres service names | "Approved: run `staging-seed-accounts.cjs` (dry run first) against the staging database only, for these addresses: …" |
+| 11 | **D7** `lock_timeout` | Approved and implemented 2026-12-08 (§5.6) | None | None further |
 
 Production remains NOT READY, and Phase C does not start until you approve it.
 
@@ -243,7 +277,7 @@ Production remains NOT READY, and Phase C does not start until you approve it.
 | # | Step | Who | Gate |
 |---|---|---|---|
 | 1 | Confirm PR #11 is still a draft and unmerged; production deployment, variables and holds unchanged (read-only) | Engineer | None (read-only) |
-| 2 | Finalize the branch: all four migration files (D7 applied or declined), D1 tool and D6 script if approved, CI green on that exact commit; record the commit SHA | Engineer | Approvals 1, 10, 11 |
+| 2 | Finalize the branch: the four migration files are final (D7, §5.6); D1 and D6 tools are on the branch; CI green on that exact commit; record the commit SHA | Engineer | Commit/push approval |
 | 3 | Confirm Railway PR Environments are off | Owner | Approval 6 |
 | 4 | Set the staging source branch (D2) | Owner (or Engineer with CLI authority) | Approval 2 |
 | 5 | Fix staging service settings: root `backend`, start `node dist/main.js`, pre-deploy command; generate the staging Railway domain | Owner (or Engineer) | Approval 3 |
@@ -256,12 +290,12 @@ Production remains NOT READY, and Phase C does not start until you approve it.
 | 12 | Post-migration checks (plan §2.3): `prisma migrate status`, 25 finished migrations, 93 tables, constraints and indexes present, row counts unchanged | Engineer | Approval 8 |
 | 13 | `GET https://<staging>/api/health` → `{"ok":true,...}`; `staging-env-check` still **SAFE** | Engineer | Approval 8 |
 | 14 | Smoke test with the module **off** (plan S6) | Engineer | Approval 8 |
-| 15 | Create the test accounts (D6); set `PLATFORM_ADMIN_USER_IDS` to the moderators | Owner / Engineer | Approvals 7, 10 |
+| 15 | Create the test accounts with `staging-seed-accounts.cjs` (dry run, then real run; §5.5); store passwords in the password manager; set `PLATFORM_ADMIN_USER_IDS` to the moderators | Owner / Engineer | Approvals 7, 10 |
 | 16 | Set `COMPANY_MODULE_ENABLED=true` in staging | Owner | Approval 7 |
 | 17 | Second encrypted backup and restore test, now with 25 migrations and test data | Owner, or Engineer with approval | Approval 5 |
 | 18 | Platform staff grant early access to a test company; grant visible in the audit log (V1) | Engineer | Approval 8 |
 | 19 | Verification list (plan §4 references): | Engineer | Approval 8 |
-| 19a | Domain connection: test domain reaches *Connected* without any provider call (V2; needs D1) | | |
+| 19a | Domain connection: test domain reaches *Connected* through the simulator after the moderator publishes its records, with no provider call and no email (V2; D1, §5.4) | | |
 | 19b | Company sending workflow: sender address created and assigned; campaign written, approval requested, approved; *Send* refused with the hold message; **no job** (V3, V4, V9) | | |
 | 19c | Staff confirmation: shared and personal address confirmed by staff, no email, both audit logs; refused when the variable is unset (V16) | | |
 | 19d | Employee private-contact restrictions: a second employee cannot see the first's contacts, lists or campaigns; admin view read-only; private list not selectable by admin; contact sharing off by default and effective only after the employee opts in (V5–V8, V7a, V11a) | | |

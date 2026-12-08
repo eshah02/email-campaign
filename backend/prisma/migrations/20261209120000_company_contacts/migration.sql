@@ -6,6 +6,14 @@
 -- same company keep the same address privately.
 -- The old unique index is replaced, not removed: it is a strict subset of the new one while
 -- every ownerKey is ''. No row is updated or deleted.
+-- D7: the whole migration is ONE statement (a DO block), so it is atomic however it is sent, and a
+-- failure never leaves the session inside an aborted transaction (PostgreSQL's own error and SQLSTATE
+-- reach Prisma, which records the failed attempt). The lock timeout is local to this statement's
+-- transaction: if a table lock is not granted within 5 seconds the migration stops and rolls back
+-- instead of queueing behind a long-running query and blocking every later query on that table.
+DO $migration$
+BEGIN
+PERFORM set_config('lock_timeout', '5s', true);
 
 -- AlterTable
 ALTER TABLE "Contact" ADD COLUMN     "ownerKey" TEXT NOT NULL DEFAULT '';
@@ -21,3 +29,5 @@ CREATE INDEX "Contact_workspaceId_ownerKey_createdAt_idx" ON "Contact"("workspac
 
 -- DropIndex
 DROP INDEX "Contact_workspaceId_normalizedEmail_key";
+END
+$migration$;

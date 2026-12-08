@@ -13,7 +13,7 @@ This plan is organized by scenario. The session logistics are in the existing ki
 | Owner approval of the staging deployment ([staging-readiness-report.md](staging-readiness-report.md) §8) | **Pending** |
 | Staging blockers B1–B7 resolved, including the staging build and the staging frontend's API origin | **Open** |
 | Encrypted backup and restore test on staging (R1–R5) | **Not done** |
-| Decision D1: how the test domain reaches *Connected* without a real email provider | **Open** (blocks scenario 4 beyond the DNS step) |
+| D1: how the test domain reaches *Connected* without a real email provider | **Built** (staging provider simulator, staging-readiness §5.4); enabling it in staging needs approval 1 |
 | `COMPANY_STAFF_SENDER_CONFIRMATION=true` in **staging only**, with sending still suspended | **Set** on 2026-12-08 (owner-authorized, no deploy). Production: not set, and refused by the server if it ever is. |
 | `COMPANY_MODULE_ENABLED=true` in **staging only** | Not set (needs the staging approval) |
 | 3–5 recruited participants (2 admins, 2–3 employees), each with signed consent | Not recruited |
@@ -78,13 +78,13 @@ This plan is organized by scenario. The session logistics are in the existing ki
 
 | | |
 |---|---|
-| **Starting conditions** | A company exists with no domain. The moderator controls the test domain's DNS (moderator-assisted). The D1 decision is in place, so *Connected* can actually be reached. |
+| **Starting conditions** | A company exists with no domain. The moderator controls the test domain's DNS (moderator-assisted). The D1 simulator is enabled in staging, so *Connected* can be reached after the moderator also publishes the two records it shows (no provider, no email). |
 | **User actions** | Add the domain. Open it. Read *Records to add at your domain provider*. Copy each record (or use *Send instructions to my IT person*). The moderator publishes what the participant copied. Press *Check now*. Confirm *Allow company sending*. |
 | **Expected results** | The domain is added. The participant finds and copies every record without help. Setup progress moves from *Waiting* to *Done*. Problems, if any, show *What needs attention* and *How to fix it:*. The domain reaches *Connected*. The participant can say what they would do if a check failed. |
-| **Pass/fail criteria** | Pass if every record is copied without help and *Connected* is reached, or, while D1 is open, the copy step is completed. Fail if the participant cannot find or copy the records, or says they would stop at this step in real life. |
+| **Pass/fail criteria** | Pass if every record is copied without help and *Connected* is reached, or, if the D1 simulator is not enabled, the copy step is completed. Fail if the participant cannot find or copy the records, or says they would stop at this step in real life. |
 | **Actual results** | |
 | **Errors or confusion** | |
-| **Pass/fail** | PENDING (not run). Blocked beyond the copy step until D1 is decided. |
+| **Pass/fail** | PENDING (not run). Reaching *Connected* needs the D1 simulator enabled in staging. |
 
 ## Scenario 5: Sender confirmation
 

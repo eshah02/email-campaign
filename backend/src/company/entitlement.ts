@@ -1,5 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { companyCopy } from './copy';
+import { stagingOnlySwitch, type StagingSwitch } from '../staging-only';
 
 // Company Plan entitlements. Today the only source is an INTERNAL_PREVIEW grant issued by a
 // platform administrator. Phase D adds a PLAN source here; callers do not change.
@@ -26,12 +27,8 @@ export function companyModuleEnabled(env: NodeJS.ProcessEnv = process.env) { ret
 /** R-13 production safeguard. Staff sender confirmation (no confirmation email) is for testing only.
  *  It is refused in production even if COMPANY_STAFF_SENDER_CONFIRMATION is set there by mistake:
  *  a production-mode process must positively identify a non-production Railway environment. */
-export function staffSenderConfirmation(env: NodeJS.ProcessEnv = process.env): 'ALLOWED' | 'OFF' | 'PRODUCTION' {
-  if (env.COMPANY_STAFF_SENDER_CONFIRMATION !== 'true') return 'OFF';
-  const railway = (env.RAILWAY_ENVIRONMENT_NAME || '').trim().toLowerCase();
-  if (railway === 'production' || railway.startsWith('production')) return 'PRODUCTION';
-  if (env.NODE_ENV === 'production' && !railway) return 'PRODUCTION';
-  return 'ALLOWED';
+export function staffSenderConfirmation(env: NodeJS.ProcessEnv = process.env): StagingSwitch {
+  return stagingOnlySwitch('COMPANY_STAFF_SENDER_CONFIRMATION', env);
 }
 
 export async function resolveEntitlement(db: any, workspaceId: string, now = new Date()): Promise<Entitlement> {

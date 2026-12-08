@@ -11,12 +11,14 @@
 const cp = require('node:child_process'), fs = require('node:fs'), path = require('node:path');
 
 const OFF = v => v !== 'true';
+const SIMULATED = (v, env) => v !== 'true' || env.STAGING_PROVIDER_SIMULATOR === 'true';
 // Each rule: [variable, predicate(value), requirement text]
 const SENDING_RULES = [
   ['CAMPAIGN_SENDING_SUSPENDED', v => v === 'true', 'must be "true" (global sending hold)'],
   ['ENABLE_CAMPAIGN_SENDING', OFF, 'must not be "true"'],
-  ['ENABLE_RESEND_CAMPAIGNS', OFF, 'must not be "true"'],
-  ['ENABLE_MANAGED_SENDING_ONBOARDING', OFF, 'must not be "true"'],
+  // D1: allowed only while the staging provider simulator answers every provider call in process.
+  ['ENABLE_RESEND_CAMPAIGNS', SIMULATED, 'must not be "true" unless STAGING_PROVIDER_SIMULATOR is "true"'],
+  ['ENABLE_MANAGED_SENDING_ONBOARDING', SIMULATED, 'must not be "true" unless STAGING_PROVIDER_SIMULATOR is "true"'],
   ['GOOGLE_GMAIL_SENDING_ENABLED', OFF, 'must not be "true"'],
   ['GOOGLE_GMAIL_TEST_MODE', v => v !== 'false', 'must not be "false"'],
   ['SENDER_CONFIRMATION_DURING_SUSPENSION', OFF, 'must not be "true" (sends confirmation emails)'],
@@ -41,7 +43,7 @@ function evaluate(staging, production) {
   add('target is not the production environment', env && env !== 'production' ? 'PASS' : 'FAIL', env ? `RAILWAY_ENVIRONMENT_NAME is "${env === 'production' ? 'production' : 'non-production'}"` : 'RAILWAY_ENVIRONMENT_NAME missing');
   for (const [name, ok, req] of SENDING_RULES) {
     const v = staging[name];
-    add(`${name} ${req}`, ok(v) ? 'PASS' : 'FAIL', v === undefined ? 'not set' : 'set');
+    add(`${name} ${req}`, ok(v, staging) ? 'PASS' : 'FAIL', v === undefined ? 'not set' : 'set');
   }
   for (const [name, why] of MUST_BE_ABSENT) add(`${name} absent`, staging[name] ? 'FAIL' : 'PASS', why);
   add('DATABASE_URL set (own staging database)', staging.DATABASE_URL ? 'PASS' : 'FAIL', '');
@@ -54,6 +56,8 @@ function evaluate(staging, production) {
   add('no other long value copied from production', copied.length ? 'FAIL' : 'PASS', copied.length ? 'copied: ' + copied.join(', ') : '');
   // R-13: staff sender confirmation (no email) is testing-only; production must never enable it.
   add('production COMPANY_STAFF_SENDER_CONFIRMATION is not "true" (testing-only feature)', production.COMPANY_STAFF_SENDER_CONFIRMATION === 'true' ? 'FAIL' : 'PASS', production.COMPANY_STAFF_SENDER_CONFIRMATION === undefined ? 'not set' : 'set');
+  // D1: the provider simulator is testing-only; production must never enable it.
+  add('production STAGING_PROVIDER_SIMULATOR is not "true" (testing-only feature)', production.STAGING_PROVIDER_SIMULATOR === 'true' ? 'FAIL' : 'PASS', production.STAGING_PROVIDER_SIMULATOR === undefined ? 'not set' : 'set');
   if (staging.AUTH_EMAIL_DELIVERY_ENABLED === 'true') add('account emails are delivered (verification/reset) — use a staging-only sender and API key', 'WARN', 'AUTH_EMAIL_DELIVERY_ENABLED is true');
   if (staging.NODE_ENV !== 'production') add('NODE_ENV should be "production" so staging matches production behaviour', 'WARN', '');
   return results;
@@ -98,4 +102,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch (e) { console.error('ERROR ' + e.message); process.exitCode = 2; }
 }
-module.exports = { evaluate, SENDING_RULES, MUST_DIFFER };
+module.exports = { evaluate, SENDING_RULES, MUST_DIFFER, railwayCli, readRailway };

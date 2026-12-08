@@ -602,3 +602,18 @@ Workflow **CI**, run `47939533921`, head `bae7f1d05e80b7d552e5d4382c82076e712966
 | PostgreSQL integration | success | 17 suites, **246 / 246**, 0 failed, 0 skipped (company-module 14/14, company-phase-b 14/14) |
 
 CI does not run the company Playwright suite. It passed locally, 28 / 28. This docs-only commit gets its own CI run, recorded on the PR.
+
+## 18. Revision 6: staging tools D1, D6 and D7 (2026-12-08)
+
+Owner-authorized development only. Nothing was deployed and no staging or production variable or database was touched. Details are in [staging-readiness-report.md](staging-readiness-report.md) §5.4–§5.6.
+
+| Item | What was built | Verification |
+|---|---|---|
+| **D7** 5-second migration lock timeout | Each of the four company migrations is one `DO` block with a transaction-local `lock_timeout` of 5 s. `migrate-deploy.cjs` names lock-timeout and recorded-failure cases and prints the recovery steps. The first design (`BEGIN; SET LOCAL …; COMMIT;`) was rejected: the drill showed Prisma then lost PostgreSQL's real error. | `migration-lock-drill.cjs` 21/21 (fails after the timeout, no partial changes, failure recorded with SQLSTATE `55P03` in `_prisma_migrations`, blind retry refused, `migrate resolve` recovery, clean redeploy); `migrate-deploy` unit tests 9/9; `migration-check`: 25 migrations, 93 tables, no drift |
+| **D1** staging provider simulator | `STAGING_PROVIDER_SIMULATOR`: provider calls answered in process, every email refused (403, no retry), SPF/DKIM records checked in public DNS; refused in production; `staging-env-check` allows the two provider flags in staging only with the simulator and fails if production enables it | PostgreSQL suite B14 (`company-phase-b-postgres` 15/15); env-check unit test |
+| **D6** staging account seeding | `staging-seed-accounts.cjs`: verified accounts only, existing accounts never changed, staging target read from Railway and refused if it matches production, passwords only in a new file outside the repository, every creation audited | `staging-seed-drill.cjs` 17/17; target-decision unit test |
+| Test tooling | Configurable loopback port for the isolated runner (`CAMPAIGNOS_QA_RUNNER_PORT`, default 55432; rejects 5432, privileged and Windows-reserved ports) and for ops drills (`OPS_DRILL_PORT`), because Windows reserves 55423–55522 on the development PC | Guard tests 24/24; runner suite on 57432 passed |
+
+CI: the Database job now also runs `migration-lock-drill.cjs` and `staging-seed-drill.cjs`.
+
+**Phase B: CONDITIONAL. Production: NOT READY.** Enabling D1 and running D6 in staging need the approvals in staging-readiness §8 (rows 1 and 10).

@@ -509,5 +509,62 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    assert.ok((await engine(ids.emp2)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'revoked: the next dispatch step refuses');
    assert.equal((await good('owner',cp+'/activity')).items.some(i=>/^Eve One stopped sharing their contacts\.$/.test(i.text)),true);
   });
+
+  await t.test('B14 D1 staging provider simulator: refused in production; no provider key; SPF/DKIM checked in public DNS; Connected; never sends email',async()=>{
+   const sim=require('../dist/sending/staging-provider-simulator'),{managementKey}=require('../dist/sending/managed-provider');
+   // Production refusal, even with the flag set: nothing is installed and the real key path is kept.
+   for(const env of [{STAGING_PROVIDER_SIMULATOR:'true',RAILWAY_ENVIRONMENT_NAME:'production'},{STAGING_PROVIDER_SIMULATOR:'true',RAILWAY_ENVIRONMENT_NAME:'production-eu'},{STAGING_PROVIDER_SIMULATOR:'true',NODE_ENV:'production'}]){
+    const client={fetcher:fetch},lines=[];assert.equal(sim.installProviderSimulator(db,[client],env,l=>lines.push(l)),null);assert.equal(client.fetcher,fetch);assert.match(lines.join(),/staging_provider_simulator_refused/);
+   }
+   {const client={fetcher:fetch};assert.equal(sim.installProviderSimulator(db,[client],{RAILWAY_ENVIRONMENT_NAME:'staging'},()=>{}),null,'off unless the flag is exactly "true"');assert.equal(client.fetcher,fetch);}
+   const saved={key:process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY,flag:process.env.STAGING_PROVIDER_SIMULATOR,railway:process.env.RAILWAY_ENVIRONMENT_NAME,provider:setup.onboarding.provider.fetcher,resend:setup.resend.fetcher,spf:setup.onboarding.recordSpfHosts};
+   Object.assign(process.env,{STAGING_PROVIDER_SIMULATOR:'true',RAILWAY_ENVIRONMENT_NAME:'production'});
+   assert.equal(managementKey(),saved.key,'production: the simulator placeholder key is never used');
+   const published=new Map(),lookups=[];
+   try{
+    // Staging: no provider key at all; every provider call is answered in process.
+    process.env.RAILWAY_ENVIRONMENT_NAME='staging';delete process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY;
+    assert.equal(managementKey(),'re_staging_simulator_no_provider');
+    const s=sim.installProviderSimulator(db,[setup.onboarding.provider,setup.resend],process.env,()=>{});
+    assert.ok(s&&setup.onboarding.provider.fetcher===s.fetch&&setup.resend.fetcher===s.fetch);
+    s.resolveTxt=async name=>{lookups.push(name);return published.get(name)||[]};
+    setup.onboarding.recordSpfHosts=async()=>{}; // SPF-merge advice does its own public DNS lookups; not needed here.
+    assert.equal((await s.fetch('https://example.com/emails',{method:'POST',body:'{}'})).status,400,'any other host is refused, never forwarded');
+    assert.equal((await s.fetch('https://api.resend.com/audiences',{method:'GET'})).status,404,'unknown provider operations are refused');
+    owned=true;const dp=cp+'/domains',name='sim.pb.example.test';
+    let d=await good('owner',dp,'POST',{domain:name});
+    const check=async()=>{await resetLimits();d=await good('owner',dp+'/'+d.id+'/check','POST');return d};
+    await check();await check();
+    const records=sim.simulatedRecords(name),binding=()=>db.managedSendingDomain.findUniqueOrThrow({where:{domain:name}});
+    assert.equal(d.usable,false,'records not published yet');
+    for(const r of records)assert.ok(JSON.stringify(d.records).includes(r.value),'the domain screen shows the record to publish: '+r.record);
+    assert.equal((await binding()).providerDomainId,sim.simulatedDomainId(name));assert.equal((await binding()).relayId,null);
+    assert.ok(lookups.includes('resend._domainkey.'+name)&&lookups.includes('send.'+name),'SPF and DKIM are looked up in public DNS: '+lookups.join());
+    published.set('resend._domainkey.'+name,[records[1].value]);
+    await check();assert.equal(d.usable,false,'DKIM alone is not enough');assert.equal((await binding()).relayId,null);
+    published.set('send.'+name,['"'+records[0].value+'"']);
+    for(let i=0;i<4&&!d.usable;i++)await check();
+    assert.equal(d.usable,true,JSON.stringify(d.technical));assert.equal(d.status,'CONNECTED');
+    const b=await binding(),relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:b.relayId}});
+    assert.equal(b.phase,'ACTIVE');assert.equal(relay.status,'CONNECTED');assert.equal(relay.mode,'RESEND');
+    const {decryptCredentials}=require('../dist/sending/security'),creds=decryptCredentials(relay.workspaceId,relay.id,relay.credentials);
+    assert.match(creds.apiKey,/^re_staging_sim_[a-f0-9]{36}$/,'only a simulator placeholder key is stored');
+    assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.domain.checked'}})>=4,'domain checks stay audited');
+    // Never sends: the real adapter gets a definite refusal (no retry), for campaigns and confirmations alike.
+    const message={from:{name:'Phase B',address:'hello@'+name},to:'hello@'+name,subject:'Test',text:'Test'};
+    // deliver() first needs a real campaign recipient; it then calls the same submit() step used here.
+    const campaignBody=JSON.stringify({from:'"Phase B" <hello@'+name+'>',to:['customer@example.test'],subject:'Test',text:'Test',tags:[{name:'campaignos_purpose',value:'campaign'}]});
+    for(const send of [()=>setup.resend.submit(relay,campaignBody,'campaign/simulator-test',async()=>{}),()=>setup.resend.confirm(relay,message,async()=>{})]){
+     const r=await send();assert.equal(r.state,'FAILED');assert.equal(r.httpStatus,403);assert.equal(r.policy,true);
+    }
+    assert.equal((await s.fetch('https://api.resend.com/emails',{method:'POST',body:JSON.stringify({to:['x@example.test']})})).status,403);
+    // A removed record is noticed on the next check (state is not cached in memory).
+    published.delete('send.'+name);assert.equal((await (await s.fetch('https://api.resend.com/domains/'+b.providerDomainId)).json()).status,'pending');
+   }finally{
+    setup.onboarding.provider.fetcher=saved.provider;setup.resend.fetcher=saved.resend;setup.onboarding.recordSpfHosts=saved.spf;
+    process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY=saved.key;
+    for(const [k,v] of [['STAGING_PROVIDER_SIMULATOR',saved.flag],['RAILWAY_ENVIRONMENT_NAME',saved.railway]])if(v===undefined)delete process.env[k];else process.env[k]=v;
+   }
+  });
  }finally{await app.close();}
 });

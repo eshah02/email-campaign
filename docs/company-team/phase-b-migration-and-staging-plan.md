@@ -85,7 +85,7 @@ Options:
 | Option | Downtime on `Contact` | Recommendation |
 |---|---|---|
 | **A. Apply as written** in a quiet window, with sending suspended | About 2 s per 100,000 contacts | **Recommended** while `Contact` is well under 1M rows |
-| B. Add `SET lock_timeout = '5s';` as the first line | Same; fails fast instead of queueing behind a long query | Recommended (decision D7). Must be decided **before staging applies the file** (checksum). |
+| B. 5-second lock timeout | Same; fails fast instead of queueing behind a long query | **Implemented (D7, 2026-12-08)** in all four files: each migration is one `DO` block with `set_config('lock_timeout', '5s', true)`, so it is atomic and PostgreSQL's error reaches Prisma (staging-readiness §5.6). Combined with A. |
 | C. Split into column, then `CREATE INDEX CONCURRENTLY` ×2 (single-statement migrations), then drop | Near zero | Only if `Contact` approaches 1M rows before release |
 
 ## 1a. `20261210120000_company_list_names_reassignment`
@@ -136,7 +136,7 @@ SELECT indexname FROM pg_indexes WHERE indexname IN ('Contact_workspaceId_normal
 1. **Pre-migration backup** (§2.4): encrypted Layer C backup **and a verified restore** completed, manifest recorded. No backup, no migration.
 2. Record the starting state: `_prisma_migrations`, row counts of every table (from the manifest), deployed commit, holds (`CAMPAIGN_SENDING_SUSPENDED=true`, `PlatformSendingControl` global row).
 3. Choose a low-traffic time. Sending stays suspended. In production, remember the trigger is the merge to `main` (Phase B report §16.5); production is **out of scope** here.
-4. Optional (D7): `SET lock_timeout = '5s';` at the top of each migration file, committed **before any environment applies them**.
+4. D7 is in the files (5-second lock timeout, staging-readiness §5.6). Use `node scripts/migrate-deploy.cjs` as the pre-deploy command so a failure is named and the recovery steps are printed.
 5. Trigger the deploy. The pre-deploy step (`npx prisma migrate deploy`) applies the pending migrations; the new code starts only if they all succeed.
 6. Watch from a second, read-only session:
    `SELECT pid, wait_event_type, state, now()-query_start AS age, left(query,80) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle';`
@@ -211,7 +211,7 @@ Staging is the `staging` environment of the Railway project. Staging deploys and
 - P2a. Staging service: root directory `backend`, build `npm run build`, start `node dist/main.js`, pre-deploy `npx prisma migrate deploy` (production's confirmed value); staging-only Railway domain (B2, B4).
 - P2b. Staging frontend whose `API_PROXY_ORIGIN` is the staging domain, **never production** (B5, D3).
 - P2c. Domain connection without a real provider (D1); test accounts without account email (B8, D6).
-- P2d. Migration files final, including the D7 `lock_timeout` decision.
+- P2d. Migration files final: done (D7 `DO` blocks, 2026-12-08). They must not change after any environment applies them.
 - P3. `staging-env-check.cjs` prints **SAFE** immediately before deploying.
 - P4. Staging variables per readiness report §2a, including `COMPANY_STAFF_SENDER_CONFIRMATION=true` (staging only; the server refuses it in production).
 
@@ -231,7 +231,7 @@ Staging is the `staging` environment of the Railway project. Staging deploys and
 | # | Check | Expected |
 |---|---|---|
 | V1 | Platform staff grant early access to a test company | Company tabs unlock. Grant visible in the audit log. |
-| V2 | Connect a test domain (DNS records shown, checks run) | Connected after the records are published. No sending. Depends on D1. |
+| V2 | Connect a test domain (DNS records shown, checks run) | Connected after the records are published (ownership, DMARC and the two simulator records). No sending. Needs the D1 simulator enabled in staging. |
 | V3 | Create and confirm a sender address; give it to an employee | The employee sees it as usable. |
 | V4 | Invite an employee with permissions and limits; accept | Settings match the invitation. |
 | V5 | Employee adds a contact, imports a CSV (BOM, quotes, duplicates) and an XLSX | Counts and skipped-row reasons match the file. Agreement recorded. |

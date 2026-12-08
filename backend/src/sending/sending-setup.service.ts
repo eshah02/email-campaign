@@ -12,6 +12,7 @@ import { Database } from '../database';
 import { inspectDomain } from './domain-dns';
 import { RelayAdapter } from './relay-adapter';
 import { ResendCampaignAdapter } from './resend-campaign';
+import { installProviderSimulator } from './staging-provider-simulator';
 import { boolean, clean, decryptCredentials, domainName, encryptCredentials, encryptionConfigured, fail, hash, integer, mailbox, object, publicBase, sendingConfigured, validateSendingDomain } from './security';
 import { confirmationSuspension, senderConfirmationBlock } from './sender-confirmation';
 import { effectiveMailboxType } from './sender-authorization';
@@ -25,7 +26,7 @@ export class SendingSetupService{
   inspect=inspectDomain;
   resend:ResendCampaignAdapter;
   onboarding:DomainOnboardingService;
-  constructor(readonly db:Database){this.resend=new ResendCampaignAdapter(db);this.onboarding=new DomainOnboardingService(db,this)}
+  constructor(readonly db:Database){this.resend=new ResendCampaignAdapter(db);this.onboarding=new DomainOnboardingService(db,this);installProviderSimulator(db,[this.resend,this.onboarding.provider])}
   async audit(workspaceId:string,actorUserId:string,action:string,metadata:any){await this.db.auditEvent.create({data:{workspaceId,actorUserId,action:'sending.'+action,metadata}});}
   async limit(key:string,maximum=1,windowMs=30000){await this.db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;const bucket=await tx.sendRateBucket.findUnique({where:{key}}),now=new Date();if(bucket&&bucket.resetAt>now&&bucket.count>=maximum)fail('Please wait before trying this action again',429);await tx.sendRateBucket.upsert({where:{key},create:{key,count:1,resetAt:new Date(Date.now()+windowMs)},update:bucket&&bucket.resetAt>now?{count:{increment:1}}:{count:1,resetAt:new Date(Date.now()+windowMs)}});});}
   // H2: read without writing (an upsert's update branch would bump updatedAt, the concurrency token).
