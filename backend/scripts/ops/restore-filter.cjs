@@ -1,13 +1,16 @@
 // Restore input filter for db-restore-verify.cjs.
 //
-// Railway's managed PostgreSQL attaches a platform column option, pg_attver=N, to every column.
-// pg_dump writes it back out as one statement per column:
+// Every column of the Railway staging database carries the column option pg_attver=N (971 columns,
+// 2026-12-08). Its origin is NOT confirmed: our migrations do not create it, and a fresh PostgreSQL
+// 18.7 cluster in CI did not set it. pg_dump writes it back out as one statement per column:
 //
 //   ALTER TABLE ONLY public."AnalyticsEvent" ALTER COLUMN provider SET (pg_attver=32129960);
 //
-// Stock PostgreSQL rejects that option ("unrecognized parameter"), so a Railway backup cannot be
-// restored into a plain cluster. This filter removes exactly those statements from the plain-SQL
-// restore script and nothing else:
+// Support for the option differs by server build (observed: PostgreSQL 18.6 rejects it as an
+// unrecognized parameter; the 18.7 pgdg build used by Railway and CI accepts it). Restoring a
+// backup from an 18.7 server into an older local server therefore fails. This filter, which the
+// restore verification applies to every restore, removes exactly those statements from the
+// plain-SQL restore script and nothing else:
 // - the whole line must be that statement, with pg_attver as the ONLY option and an integer value;
 // - the table must have been created earlier in the same script (CREATE TABLE <same name>);
 // - lines inside COPY ... FROM stdin data blocks are never touched.

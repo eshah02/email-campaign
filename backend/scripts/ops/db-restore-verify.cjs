@@ -8,7 +8,7 @@
 //   1. file sha256 matches the manifest (detects corruption in storage/transfer)
 //   2. decryption authenticates (wrong key or any altered byte fails)
 //   3. the dump converts to SQL (pg_restore -f) and that script runs in ONE transaction with
-//      ON_ERROR_STOP into an empty database. Only Railway's pg_attver column-option statements are
+//      ON_ERROR_STOP into an empty database. Only single-option pg_attver column statements are
 //      removed first (restore-filter.cjs, exact pattern, count reported); any other error fails
 //   4. applied migrations, table set and EVERY table's row count equal the manifest
 //   5. all constraints restored and validated

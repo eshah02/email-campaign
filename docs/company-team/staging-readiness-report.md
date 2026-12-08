@@ -6,7 +6,7 @@ Nothing was deployed, nothing was migrated outside disposable local test databas
 
 **Staging is NOT deployed. The staging backup and restore test is NOT done.**
 
-> **Update 2026-12-08 (later the same day; supersedes the two lines above and the §4 status).** With the owner's approval, commit `599ab2e` was deployed to the staging service only (deployment `674d7a46`): 25 of 25 migrations applied, 93 tables, health 200, `staging-env-check` SAFE 29/29, company module off, production unchanged. The encrypted backups before (`…20261208T145539Z`, empty database) and after migration (`…20261208T151100Z`) both pass restore verification. The second restore first failed because Railway's PostgreSQL tags every column with `pg_attver=N`, which stock PostgreSQL rejects; the approved, narrowly scoped restore filter (§4a) removed exactly 971 such statements (one per tagged column) and every check passed, including no schema drift.
+> **Update 2026-12-08 (later the same day; supersedes the two lines above and the §4 status).** With the owner's approval, commit `599ab2e` was deployed to the staging service only (deployment `674d7a46`): 25 of 25 migrations applied, 93 tables, health 200, `staging-env-check` SAFE 29/29, company module off, production unchanged. The encrypted backups before (`…20261208T145539Z`, empty database) and after migration (`…20261208T151100Z`) both pass restore verification. The second restore first failed on a PostgreSQL version mismatch: every staging column carries the column option `pg_attver=N` (origin unconfirmed), which the 18.7 server accepts and this machine's PostgreSQL 18.6 rejects. The approved, narrowly scoped restore filter (§4a) removed exactly 971 such statements (one per tagged column) and every check passed, including no schema drift.
 
 ## 1. Summary
 
@@ -147,15 +147,17 @@ Notes:
 - If R1 shows an empty database, the pre-deploy backup proves only the procedure. That is why D4 recommends a second backup and restore test after migrations and test data (§9, step 17).
 - Staging data is synthetic only. Never restore a production backup into staging (`docs/operations/staging.md`).
 
-### 4a. Restore verification: Railway `pg_attver` column options (approved fix, 2026-12-08)
+### 4a. Restore verification: `pg_attver` column options and the PostgreSQL version mismatch (approved fix, 2026-12-08)
 
 | Item | Result |
 |---|---|
-| Cause | Railway's managed PostgreSQL 18.7 sets the column option `pg_attver=N` on every column (971 on staging after migration). Our migrations do not create it. `pg_dump` writes one `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=N);` per column, and stock PostgreSQL 18.6 rejects it. |
+| Cause | **Version mismatch.** Every column of the staging database (PostgreSQL `18.7-1.pgdg13+5`) carries the column option `pg_attver=N` (971 after migration). `pg_dump` writes one `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=N);` per column. This machine's PostgreSQL 18.6 rejects the option; the 18.7 pgdg build accepts it (CI, `18.7-1.pgdg24.04+5`). |
+| Origin of `pg_attver` | **Not confirmed.** Our migrations do not create it, and a fresh 18.7 cluster in CI did not set it (0 statements in the CI backup drill). The first commit of this fix (`f176036`) wrongly called it a Railway platform option that stock PostgreSQL rejects; its CI run failed on that assumption and the drill was corrected. |
+| Local PostgreSQL | Stays 18.6 (owner decision); an upgrade is reconsidered with the recovery strategy. Restores on 18.6 rely on the filter. |
 | Fix | `scripts/ops/restore-filter.cjs`: removes only that exact single-option statement, only for tables created earlier in the same script, never inside COPY data. The restore now runs as one transaction with `ON_ERROR_STOP`. Report field `checks.excludedStatements.count`. The encrypted backup is not modified (SHA-256 identical before and after). |
-| Tests | `test/restore-filter.test.cjs` (6 unit tests, matching and 14 non-matching forms); `scripts/ops/restore-filter-drill.cjs` (14 checks on a disposable cluster: stock PostgreSQL rejects the raw statements, the filtered script restores, an unrelated error, an unknown option, a combined option or an unknown table still fail with nothing left behind); `backup-drill.cjs` 15/15 unchanged. |
+| Tests | `test/restore-filter.test.cjs` (6 unit tests, matching and 14 non-matching forms). `scripts/ops/restore-filter-drill.cjs` **probes** whether the server accepts `pg_attver` (not inferred from the version), then checks: the filter alone removes exactly the 2 eligible statements and never a combined setting; the filtered script restores; the unfiltered script is rejected with nothing left behind where unsupported (18.6, local) or restores with the option kept where supported (18.7, CI); an unrelated error, an unknown option and `pg_attver` on a table the script did not create still fail with nothing left behind. `backup-drill.cjs` 15/15 unchanged. |
 | Staging evidence | `…20261208T151100Z`: checksum, decryption, restore (971 excluded), 25 migrations, 93 tables, 25 rows (every table matches), 964 constraints valid, no drift from `prisma/schema.prisma`; restored copy deleted. `--expect-tables 92` correctly fails. |
-| Production | Not examined (owner instruction). If production's database carries the same option, its restores need this fix too. |
+| Production | Not examined (owner instruction). If production's database carries the same option, restores into PostgreSQL older than its server need this filter too. |
 
 ## 5. What was built in this revision (tested locally and in CI; not deployed)
 

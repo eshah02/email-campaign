@@ -90,8 +90,12 @@ connects to production or to port 5432. It passes only if all of these hold:
 2. Decryption authenticates (wrong key or any altered byte fails).
 3. The dump converts to SQL (`pg_restore -f`) and that script runs into an empty database in
    **one transaction**, stopping at the first error (`psql -v ON_ERROR_STOP=1 --single-transaction`).
-   Railway's managed PostgreSQL tags every column with a platform option, `pg_attver=N`, which
-   stock PostgreSQL rejects. Only the exact statements
+   Every column of the Railway staging database carries the column option `pg_attver=N`; its
+   origin is not confirmed (our migrations do not create it, and a fresh PostgreSQL 18.7 cluster
+   in CI did not set it). Support differs by server build: PostgreSQL 18.6 (this machine) rejects
+   it, the 18.7 pgdg build (Railway and CI) accepts it. The failure is therefore a version
+   mismatch: a backup from an 18.7 server restored into an older local server. Only the exact
+   statements
    `ALTER TABLE ONLY <table> ALTER COLUMN <column> SET (pg_attver=N);` are removed first, and only
    for tables the same script created; COPY data is never touched
    (`scripts/ops/restore-filter.cjs`). The report gives the number removed
