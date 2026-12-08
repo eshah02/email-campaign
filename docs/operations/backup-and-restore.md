@@ -51,6 +51,11 @@ error if the plan does not include them; in that case upgrade the plan or rely o
 
 From a machine with PostgreSQL 18 client tools (`PG_BIN` if they are not in the default location):
 
+> **Client version guard (2026-12-09).** `db-backup.cjs` refuses to run when `pg_dump` is older than
+> the server by major **or minor** version (for example pg_dump 18.6 against an 18.7 server); a newer
+> `pg_dump` is accepted. There is no override, and nothing is written when it refuses. See the
+> `pg_attver` note under "Verifying a backup" for why.
+
 ```powershell
 # 1. Private tunnel to the database (no public endpoint is created). Leave it running.
 railway connect Postgres -e production --ssh --tunnel-only --port 6543
@@ -90,12 +95,15 @@ connects to production or to port 5432. It passes only if all of these hold:
 2. Decryption authenticates (wrong key or any altered byte fails).
 3. The dump converts to SQL (`pg_restore -f`) and that script runs into an empty database in
    **one transaction**, stopping at the first error (`psql -v ON_ERROR_STOP=1 --single-transaction`).
-   Every column of the Railway staging database carries the column option `pg_attver=N`; its
-   origin is not confirmed (our migrations do not create it, and a fresh PostgreSQL 18.7 cluster
-   in CI did not set it). Support differs by server build: PostgreSQL 18.6 (this machine) rejects
-   it, the 18.7 pgdg build (Railway and CI) accepts it. The failure is therefore a version
-   mismatch: a backup from an 18.7 server restored into an older local server. Only the exact
-   statements
+   A staging backup taken with this machine's pg_dump **18.6** against Railway's PostgreSQL
+   **18.7** contained one `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=N);` per column (971),
+   and PostgreSQL 18.6 rejects that option. What was observed: an 18.7 server accepts the option
+   and appears to set its own value on columns; a backup taken with pg_dump 18.7 from an 18.7
+   server (CI drill) contained none. The **likely** cause is therefore the older pg_dump minor
+   version writing a setting that 18.7's own pg_dump leaves out; this is not confirmed, and the
+   origin of `pg_attver` is **unconfirmed** (our migrations do not create it). New backups are
+   protected by the client version guard above. To still verify backups made this way, only the
+   exact statements
    `ALTER TABLE ONLY <table> ALTER COLUMN <column> SET (pg_attver=N);` are removed first, and only
    for tables the same script created; COPY data is never touched
    (`scripts/ops/restore-filter.cjs`). The report gives the number removed

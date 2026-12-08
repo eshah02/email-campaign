@@ -1,15 +1,16 @@
 // Restore input filter for db-restore-verify.cjs.
 //
-// Every column of the Railway staging database carries the column option pg_attver=N (971 columns,
-// 2026-12-08). Its origin is NOT confirmed: our migrations do not create it, and a fresh PostgreSQL
-// 18.7 cluster in CI did not set it. pg_dump writes it back out as one statement per column:
+// A staging backup taken with pg_dump 18.6 against the PostgreSQL 18.7 staging server contains the
+// column option pg_attver=N for every column (971, 2026-12-08), one statement per column:
 //
 //   ALTER TABLE ONLY public."AnalyticsEvent" ALTER COLUMN provider SET (pg_attver=32129960);
 //
-// Support for the option differs by server build (observed: PostgreSQL 18.6 rejects it as an
-// unrecognized parameter; the 18.7 pgdg build used by Railway and CI accepts it). Restoring a
-// backup from an 18.7 server into an older local server therefore fails. This filter, which the
-// restore verification applies to every restore, removes exactly those statements from the
+// Observed: PostgreSQL 18.6 rejects the option (unrecognized parameter); an 18.7 server accepts it
+// and appears to set its own value; pg_dump 18.7 against 18.7 (CI) wrote none. Likely cause, NOT
+// confirmed: the older pg_dump minor version writes a setting 18.7's own pg_dump leaves out. The
+// origin of pg_attver is unconfirmed (our migrations do not create it). db-backup.cjs now refuses an
+// older pg_dump; this filter exists so backups already taken that way can still be verified. The
+// restore verification applies it to every restore; it removes exactly those statements from the
 // plain-SQL restore script and nothing else:
 // - the whole line must be that statement, with pg_attver as the ONLY option and an integer value;
 // - the table must have been created earlier in the same script (CREATE TABLE <same name>);
