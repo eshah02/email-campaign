@@ -738,3 +738,56 @@ test('Accessibility: every company screen has labelled controls, named buttons a
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
+
+test('Campaigns: preview shows the saved email in a sandbox, explains blank personal details and asks to save first',async({page})=>{
+ let current:any=CAMPAIGN({subject:'Winter is here',heading:'Hello {{first_name}}',message:'Our winter offer is live.',senderAddressId:'a1',segmentId:'l1'});
+ const previews:number[]=[];
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/campaign-options')return {json:OPTIONS};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:current};
+   if(p===b+'/campaigns/c1/preview'){previews.push(Date.now());return {json:{subject:current.subject,preheader:'',senderName:'Jane',senderEmail:'jane@mail.acme.example',plainText:'Hello ,',personalFields:['first_name'],
+    html:'<html><body><h1>Hello ,</h1><p>Our winter offer is live.</p><script>parent.document.title="script ran"</script></body></html>'}};}
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Open Winter news'}).click();
+ const title=await page.title();
+ await page.getByRole('button',{name:'Show preview'}).click();
+ await expect(page.getByText('jane@mail.acme.example',{exact:false}).last()).toBeVisible();
+ await expect(page.locator('.company-preview-meta')).toContainText('Winter is here');
+ await expect(page.getByText('Personal details such as first names are filled in for each person when the email goes out. They are left blank in this preview.')).toBeVisible();
+ const frame=page.locator('iframe[title="Email preview"]');
+ await expect(frame).toHaveAttribute('sandbox','');
+ await expect(page.frameLocator('iframe[title="Email preview"]').getByText('Our winter offer is live.')).toBeVisible();
+ expect(await page.title()).toBe(title);
+ // Unsaved edits: the preview says it shows the saved version.
+ await page.getByLabel('Subject line').fill('Winter is really here');
+ await expect(page.getByText('The preview shows the last saved version. Save your changes to see them.')).toBeVisible();
+ await page.getByRole('button',{name:'Refresh preview'}).click();await expect.poll(()=>previews.length).toBe(2);
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('Audit log: choose a date range in local days; the server gets the exact start of each day',async({page})=>{
+ const audits:string[]=[];
+ page.on('request',r=>{if(r.url().includes('/audit'))audits.push(r.url());});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{
+   const b=`/api/company/${CID}`;
+   if(p===b+'/audit')return {json:{page:1,pageSize:50,total:0,items:[]}};
+   return null;
+  }});
+ await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Audit log'}).click();
+ await expect(page.getByText('Nothing has been recorded yet.')).toBeVisible();
+ await page.getByLabel('From').fill('2026-12-01');await page.getByLabel('To (including this day)').fill('2026-12-07');
+ await expect(page.getByText('Nothing was recorded between these dates.')).toBeVisible();
+ const [from,to]=await page.evaluate(()=>[new Date(2026,11,1).toISOString(),new Date(2026,11,8).toISOString()]);
+ await expect.poll(()=>{const u=new URL(audits[audits.length-1]);return [u.searchParams.get('from'),u.searchParams.get('to'),u.searchParams.get('page')];}).toEqual([from,to,'1']);
+ await expect(page.getByLabel('To (including this day)')).toHaveAttribute('min','2026-12-01');
+ await page.getByRole('button',{name:'Show all dates'}).click();
+ await expect.poll(()=>{const u=new URL(audits[audits.length-1]);return u.searchParams.has('from')||u.searchParams.has('to');}).toBe(false);
+ await expect(page.getByText('Nothing has been recorded yet.')).toBeVisible();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});

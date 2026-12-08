@@ -566,5 +566,74 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     for(const [k,v] of [['STAGING_PROVIDER_SIMULATOR',saved.flag],['RAILWAY_ENVIRONMENT_NAME',saved.railway]])if(v===undefined)delete process.env[k];else process.env[k]=v;
    }
   });
+  await t.test('B15 final completion: preview, audit date filter, administrative resume (security review M1) and workflow edge cases',async()=>{
+   await resetLimits();
+   const addr=(await good('owner',cp+'/addresses')).addresses.find(a=>a.email==='hello@mail.pb.example.test');assert.equal(addr.status,'READY');
+   const assigned=await request('owner',cp+'/addresses/'+addr.id+'/assign','POST',{userId:ids.emp1});assert.ok(assigned.status<300||assigned.status===409,JSON.stringify(assigned.data));
+   await set(ids.emp1,{canSend:true,requiresApproval:true,canSchedule:true});
+   await good('emp1',cp+'/contacts','POST',{email:'m1-private@example.test',firstName:'Mina',...ok});
+   const list=await good('emp1',cp+'/lists','POST',{name:'M1 everyone',kind:'ALL'});
+   let c=await good('emp1',cp+'/campaigns','POST',{name:'M1 private send'});
+   c=await good('emp1',cp+'/campaigns/'+c.id,'PATCH',{subject:'Spring offer',heading:'Hello {{first_name}}',message:'Our spring offer for you.',senderAddressId:addr.id,segmentId:list.id,version:c.version});
+   // Preview: anyone who can see the campaign; rendered with no contact, so no contact data appears.
+   const pv=await good('emp1',cp+'/campaigns/'+c.id+'/preview');
+   assert.equal(pv.subject,'Spring offer');assert.equal(pv.senderEmail,'hello@mail.pb.example.test');assert.ok(pv.html.includes('Our spring offer for you.'));
+   assert.ok(pv.personalFields.includes('first_name'),'blank personal fields are listed: '+JSON.stringify(pv.personalFields));
+   assert.ok(!JSON.stringify(pv).includes('m1-private@example.test')&&!JSON.stringify(pv).includes('Mina'),'no contact data in a preview');
+   for(const who of ['owner','admin'])assert.equal((await good(who,cp+'/campaigns/'+c.id+'/preview')).subject,'Spring offer','admins can preview: '+who);
+   status(await request('emp2',cp+'/campaigns/'+c.id+'/preview'),404,undefined,'another employee cannot preview a private campaign');
+   status(await request('outsider',cp+'/campaigns/'+c.id+'/preview'),404,undefined,'other companies get 404');
+   status(await request('outsider',op+'/campaigns/'+c.id+'/preview'),404,undefined,'not through their own company either');
+   // Approval workflow edge cases on the company routes.
+   c=await good('emp1',cp+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});assert.equal(c.status,'IN_REVIEW');
+   c=await good('owner',cp+'/campaigns/'+c.id+'/approve','POST',{version:c.version});assert.equal(c.status,'APPROVED');
+   const again=await request('admin',cp+'/campaigns/'+c.id+'/approve','POST',{version:c.version});assert.ok(again.status>=400&&again.status<500,'a second decision is refused: '+again.status);
+   const rejectLate=await request('admin',cp+'/campaigns/'+c.id+'/reject','POST',{version:c.version,comments:'Too late'});assert.ok(rejectLate.status>=400&&rejectLate.status<500,'no rejection after approval: '+rejectLate.status);
+   assert.equal(await db.campaignApproval.count({where:{campaignId:c.id,status:'APPROVED'}}),1,'exactly one approval');
+   // A paused send of the employee's own campaign to their private list.
+   const full=await db.campaign.findUniqueOrThrow({where:{id:c.id}}),approval=await db.campaignApproval.findFirstOrThrow({where:{campaignId:c.id,status:'APPROVED'}});
+   const revision=await db.campaignRevision.findFirstOrThrow({where:{campaignId:c.id},orderBy:{version:'desc'}}),sender=await db.senderAddress.findUniqueOrThrow({where:{id:addr.id}});
+   const relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:sender.relayId}});
+   const job=await db.campaignSendJob.create({data:{workspaceId:company.id,campaignId:c.id,revisionId:revision.id,approvalId:approval.id,senderId:sender.id,relayId:relay.id,relayVersion:relay.version,actorUserId:ids.emp1,mode:'LIVE',state:'PAUSED',reason:'PAUSED_BY_CONTRIBUTOR',idempotencyKey:'b15-'+randomBytes(6).toString('hex'),preparedAt:new Date(),snapshot:{segmentId:list.id,audienceFilter:{logic:'AND',conditions:[{field:'owner',operator:'equals',value:ids.emp1}]},sender:{email:sender.email,version:sender.version,domain:'mail.pb.example.test'}}}});
+   await db.campaign.update({where:{id:c.id},data:{status:'PAUSED'}});
+   const resumeCodes=async actor=>{try{await sending.control(company.id,c.id,actor,'resume');return ['RESUMED'];}catch(e){return (e.getResponse?.().errors||[]).map(x=>x.code);}};
+   try{
+    // M1: an admin resuming must pass the private-contacts rule as themselves, not as the employee who started the send.
+    for(const actor of [ids.owner,ids.admin])assert.ok((await resumeCodes(actor)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'administrative resume refused without sharing: '+actor);
+    assert.ok(!(await resumeCodes(ids.emp1)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'the employee may resume their own send');
+    await good('emp1',cp+'/contacts/sharing','POST',{shared:true});
+    try{assert.ok(!(await resumeCodes(ids.admin)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'with sharing on, the admin is not refused for privacy');}
+    finally{await good('emp1',cp+'/contacts/sharing','POST',{shared:false});}
+    assert.equal((await db.campaignSendJob.findUniqueOrThrow({where:{id:job.id}})).state,'PAUSED','nothing resumed while the sending hold is on');
+    // A domain that stops being verified blocks the send at the next dispatch step.
+    const domainId=(await db.senderAddress.findUniqueOrThrow({where:{id:addr.id}})).sendingDomainId,domain=await db.sendingDomain.findUniqueOrThrow({where:{id:domainId}});
+    const live=()=>db.campaignSendJob.findUniqueOrThrow({where:{id:job.id},include:require('../dist/sending/sending.service').LIVE_INCLUDE});
+    assert.ok(!(await sending.problems(await live())).errors.includes('DOMAIN_NOT_OWNED'),'verified domain: no domain error');
+    await db.sendingDomain.update({where:{id:domainId},data:{status:'FAILED'}});
+    try{assert.ok((await sending.problems(await live())).errors.includes('DOMAIN_NOT_OWNED'),'a failed domain blocks dispatch');}
+    finally{await db.sendingDomain.update({where:{id:domainId},data:{status:domain.status}});}
+   }finally{await db.campaignSendJob.delete({where:{id:job.id}});await db.campaign.update({where:{id:c.id},data:{status:full.status}});}
+   // Editing an approved campaign through the company route sends it back for approval.
+   c=await good('emp1',cp+'/campaigns/'+c.id);assert.equal(c.status,'APPROVED');
+   c=await good('emp1',cp+'/campaigns/'+c.id,'PATCH',{subject:'Spring offer, updated',version:c.version});
+   assert.equal(c.status,'DRAFT','an edit after approval needs a new approval');assert.equal(await db.campaignApproval.count({where:{campaignId:c.id,status:'APPROVED'}}),0);
+   // The employee can cancel their own campaign; another employee cannot.
+   status(await request('emp2',cp+'/campaigns/'+c.id+'/cancel','POST',{version:c.version}),404,undefined,'not visible to another employee');
+   c=await good('emp1',cp+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});c=await good('owner',cp+'/campaigns/'+c.id+'/approve','POST',{version:c.version});
+   c=await good('emp1',cp+'/campaigns/'+c.id+'/cancel','POST',{version:c.version});assert.equal(c.status,'CANCELLED');
+   // Audit log date range: instants from the screen, from inclusive, to exclusive; bad input is refused.
+   const now=Date.now(),iso=ms=>new Date(ms).toISOString();
+   const inRange=await good('owner',cp+'/audit?from='+encodeURIComponent(iso(now-3600000))+'&to='+encodeURIComponent(iso(now+3600000)));assert.ok(inRange.total>0,'recent events are in range');
+   assert.equal((await good('owner',cp+'/audit?from='+encodeURIComponent(iso(now+3600000)))).total,0,'nothing after a future start');
+   assert.equal((await good('owner',cp+'/audit?to='+encodeURIComponent(iso(now-365*86400000)))).total,0,'nothing before a year ago');
+   for(const q of ['?from=yesterday','?to=2026-13-40T00:00:00Z','?from='+encodeURIComponent(iso(now))+'&to='+encodeURIComponent(iso(now-1000))])status(await request('owner',cp+'/audit'+q),400,undefined,'refused: '+q);
+   status(await request('emp1',cp+'/audit?from='+encodeURIComponent(iso(now-3600000))),403,undefined,'employees still cannot read the audit log');
+   // An expired invitation cannot be accepted.
+   await resetLimits();const late=await good('owner',cp+'/invitations','POST',{email:'pb-late@example.test'});
+   await register(app,good,'late',{email:'pb-late@example.test',password:pw,name:'Lee Late'});
+   await db.invitation.updateMany({where:{workspaceId:company.id,email:'pb-late@example.test'},data:{expiresAt:new Date(Date.now()-60000)}});
+   const acc=await request('late','/invitations/accept','POST',{token:late.developmentInviteToken});assert.ok(acc.status>=400&&acc.status<500,'expired invitation refused: '+acc.status);
+   assert.equal(await db.membership.count({where:{workspaceId:company.id,userId:await userId('pb-late@example.test')}}),0);
+  });
  }finally{await app.close();}
 });
