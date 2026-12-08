@@ -77,6 +77,8 @@ jobs:
         run: npx playwright test -c playwright.ui.config.ts
       - name: Auth and campaign dispatch tests (mocked API, no network)
         run: npx playwright test -c playwright.dispatch.config.ts
+      - name: Company Campaign Sending screens (mocked API, no network)
+        run: npx playwright test -c playwright.company.config.ts
       - name: Upload Playwright results
         if: failure()
         uses: actions/upload-artifact@v4
