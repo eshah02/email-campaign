@@ -180,6 +180,7 @@ function ImportFile({ base, lists, onDone }: { base: string; lists: List[]; onDo
   const [listId, setListId] = useState('');
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState<number | null>(null);
   const [error, setError] = useState('');
   function reset() { setFile(null); setPreview(null); setResult(null); setError(''); setMapping({ email: '', firstName: '', lastName: '' }); }
   async function read(e: FormEvent<HTMLFormElement>) {
@@ -198,14 +199,14 @@ function ImportFile({ base, lists, onDone }: { base: string; lists: List[]; onDo
   }
   async function start() {
     if (!file) return;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setImporting(preview?.total ?? 0);
     try {
       const m: Record<string, string> = { email: mapping.email };
       if (mapping.firstName) m.firstName = mapping.firstName;
       if (mapping.lastName) m.lastName = mapping.lastName;
       const r = await companyApi<ImportResult>(`${base}/contacts/import`, send('POST', { filename: file.filename, file: file.data, mapping: m, consentConfirmed: consent, consentSource: source.trim(), ...(listId ? { listId } : {}) }));
       setResult(r); setPreview(null); setFile(null); onDone();
-    } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+    } catch (err) { setError(errorText(err)); } finally { setBusy(false); setImporting(null); }
   }
   const column = (key: 'email' | 'firstName' | 'lastName', label: string, optional: boolean) => <div className="company-field">
     <label htmlFor={'cc-col-' + key}>{label}</label>
@@ -236,9 +237,10 @@ function ImportFile({ base, lists, onDone }: { base: string; lists: List[]; onDo
       </fieldset>
       {lists.length > 0 && <div className="company-field"><label htmlFor="cc-import-list">{t.importList}</label><select id="cc-import-list" value={listId} onChange={e => setListId(e.target.value)}><option value="">{t.noList}</option>{lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>}
       <Consent id="cc-import" checked={consent} source={source} onChecked={setConsent} onSource={setSource} />
+      {importing !== null && <p role="status" aria-live="polite" className="muted">{t.importing(importing)}</p>}
       <div className="company-actions">
         <button className="button button-ghost" onClick={reset} disabled={busy}>{t.startOver}</button>
-        <button className="button button-primary" onClick={start} disabled={busy || !mapping.email || !consent || source.trim().length < 3}>{t.importAction}</button>
+        <button className="button button-primary" onClick={start} disabled={busy || !mapping.email || !consent || source.trim().length < 3} aria-busy={importing !== null}>{importing !== null ? t.importingAction : t.importAction}</button>
       </div>
     </div>}
   </section>;

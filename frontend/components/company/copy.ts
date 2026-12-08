@@ -504,6 +504,9 @@ export const copy = {
     chooseColumn: 'Choose a column',
     importList: 'Add everyone to list (optional)',
     importAction: 'Import contacts',
+    importingAction: 'Importing…',
+    // Phase B (O3): a 10,000-row file takes about 20 seconds in one request, so say what is happening.
+    importing: (n: number) => `Importing ${n === 1 ? '1 person' : `${n.toLocaleString()} people`}. Large files can take up to a minute. Keep this page open until the import finishes.`,
     startOver: 'Choose another file',
     fileTooLarge: 'The file is larger than 5 MB. Split it into smaller files.',
     resultTitle: 'Import finished',

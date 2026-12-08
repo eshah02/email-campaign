@@ -496,7 +496,7 @@ test('Recipient lists: an admin creates a list of chosen people and shares it; l
 });
 
 const contact=(id:string,email:string,extra:any={})=>({id,email,firstName:'',lastName:'',status:'SUBSCRIBED',statusText:'Can receive your emails',canReceive:true,lists:[],owner:{userId:'u1',name:'Owner'},mine:true,addedAt:'2026-12-05T00:00:00Z',...extra});
-function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;people?:any[];shared?:boolean}){
+function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;people?:any[];shared?:boolean;importGate?:Promise<void>}){
  return async(m:string,p:string,body:any)=>{
   const b=`/api/company/${CID}`;
   if(p===b+'/contacts'&&m==='GET')return {json:{contacts:state.contacts,total:state.contacts.length,page:1,pageSize:50,viewing:'u1',myContacts:state.contacts.filter(c=>c.mine).length,contactLimit:50000,canAdd:state.canAdd,people:state.people||[],sharing:{shared:!!state.shared,since:state.shared?'2026-12-08T09:00:00Z':null}}};
@@ -504,7 +504,7 @@ function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;pe
   if(p===b+'/lists'&&m==='GET')return {json:{lists:state.lists}};
   if(p===b+'/contacts'&&m==='POST'){state.contacts=[contact('c'+(state.contacts.length+1),body.email,{firstName:body.firstName}),...state.contacts];return {status:201,json:{id:'cx',doNotEmail:false,message:'Contact added.'}};}
   if(p===b+'/contacts/import/preview')return {status:201,json:{filename:body.filename,headers:['Email','First name','Phone'],total:3,sample:[['ann@example.test','Ann','1'],['ben@example.test','Ben','2'],['bad','X','3']],mapping:{email:'Email',firstName:'First name'}}};
-  if(p===b+'/contacts/import')return {status:201,json:{added:2,alreadyThere:0,doNotEmail:0,invalid:1,repeated:0,total:3,problems:[{row:4,email:'bad',problem:'This is not a valid email address.'}],moreProblems:0}};
+  if(p===b+'/contacts/import'){if(state.importGate)await state.importGate;return {status:201,json:{added:2,alreadyThere:0,doNotEmail:0,invalid:1,repeated:0,total:3,problems:[{row:4,email:'bad',problem:'This is not a valid email address.'}],moreProblems:0}};}
   if(p===b+'/lists/l1/contacts')return {status:201,json:{ok:true,changed:body.contactIds.length}};
   if(p===b+'/do-not-email'&&m==='GET')return {json:state.dne};
   if(p===b+'/do-not-email'&&m==='POST')return {status:201,json:{ok:true,message:'This address will not receive any email from your company.'}};
@@ -514,7 +514,8 @@ function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;pe
 }
 
 test('Contacts (employee): add with agreement, import a file into a list, add people to a list and stop emailing an address',async({page})=>{
- const state={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true},{id:'l9',name:'Company list',kind:'ALL',mine:false}],dne:{total:3,canView:false,canRemove:false,entries:[]}};
+ let releaseImport=()=>{};
+ const state={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true},{id:'l9',name:'Company list',kind:'ALL',mine:false}],dne:{total:3,canView:false,canRemove:false,entries:[]},importGate:new Promise<void>(r=>{releaseImport=r;})};
  const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
  await expect(page.getByText('Your contacts are private to you. Nobody else in your company can see them or send to them unless you choose to share them.')).toBeVisible();
@@ -536,7 +537,11 @@ test('Contacts (employee): add with agreement, import a file into a list, add pe
  const importButton=page.getByRole('button',{name:'Import contacts'});await expect(importButton).toBeDisabled();
  await page.getByLabel('These people agreed to receive emails from our company').check();await page.locator('#cc-import-source').fill('Newsletter sign-up form');
  await importButton.click();
- await expect(page.getByRole('heading',{name:'Import finished'})).toBeVisible();await expect(page.getByText('2 new contacts added.')).toBeVisible();await expect(page.getByText('Row 4 (bad): This is not a valid email address.')).toBeVisible();
+ // Phase B (O3): while the import runs the page says what is happening and the button cannot be pressed again.
+ await expect(page.getByText('Importing 3 people. Large files can take up to a minute. Keep this page open until the import finishes.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Importing…'})).toBeDisabled();
+ releaseImport();
+ await expect(page.getByRole('heading',{name:'Import finished'})).toBeVisible();await expect(page.getByText(/^Importing 3 people/)).toHaveCount(0);await expect(page.getByText('2 new contacts added.')).toBeVisible();await expect(page.getByText('Row 4 (bad): This is not a valid email address.')).toBeVisible();
  // Add selected people to a list (only the member's own manual lists are offered).
  await page.getByRole('checkbox',{name:'Select zoe@example.test'}).check();
  await expect(page.getByRole('combobox',{name:'Choose a list'}).locator('option')).toHaveText(['Choose a list','Spring list']);
