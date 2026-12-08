@@ -15,5 +15,9 @@ Read each task aloud exactly as written. Do not name buttons or screens beyond w
 | A7 | "Make a recipient list called 'Regulars' with three people you choose, and let your team use it." | Manual list created, people added, shared | "Only the people I choose" vs "All my contacts"; sharing meaning |
 | A8 | "Sam has asked you to check a campaign. Look at it and either approve it or ask for a change." (moderator prepares the request) | Approves, or asks for changes with a comment | Finding the waiting list |
 | A9 | "How many emails did your company send this month, and what has Sam done recently?" | Finds reports and activity | Reports locked-plan message if applicable |
+| A10 | "Sam has been doing well. Let Sam send campaigns without waiting for you to check them, but keep the 100-a-day limit." | Turns off "needs approval" for Sam only; limit unchanged | Finding per-person permissions vs company rules |
+| A11 | "Someone approved a campaign last week. Find out who, and when." | Finds the activity / audit log entry | Wording of activity entries |
+| R1 | *(error recovery; moderator prepares a domain whose records are not published yet)* "Check whether your website is ready for sending, and if it isn't, find out what you need to do." | Reads the status and the plain explanation; can say which record is missing and that checking again later is safe | Does the message say what to do next? Panic at red states? |
+| R2 | *(error recovery)* "Add this file of people too." (give a file with a wrong column heading and two bad addresses) | Picks the email column; understands the skipped rows and why | Column choice; skipped-row reasons |
 
 **End (5 min):** System Usability Scale (observation sheet), then: "What was the most confusing moment? What would you tell a friend about this?"

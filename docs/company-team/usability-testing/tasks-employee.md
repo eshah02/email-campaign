@@ -17,5 +17,8 @@ Before the session the moderator: creates the company, connects the domain, invi
 | E8 | "How many more emails can you send today, and is anything waiting for you?" | Finds the dashboard limits and campaigns needing attention | — |
 | E9 | "Can you see your colleague Sam's contacts?" | Says no, and why | Privacy understood |
 | E10 | "Let your managers see your contacts. Then change your mind and make them private again." | Uses *Share my contacts*, reads the confirmation, then *Stop sharing* | Understands who can see the contacts while they are shared (R-14) |
+| E6a | *(moderator asks for a change instead of approving: "Please add the shop's opening hours")* "Your manager has replied about your campaign. Find out what they want and get it ready again." | Finds the comment, edits, asks for approval again | Is the request visible from the dashboard? |
+| R3 | *(error recovery)* "Send this campaign to the 'Market' list right now." (sending is paused in staging) | Reads the paused / hold message and can say the email has not gone out and what will happen | Does the message blame the user? Do they retry repeatedly? |
+| R4 | *(error recovery)* "Add tom@example.com again." (already a contact) | Understands he is already there; no duplicate | Clarity of the duplicate message |
 
 **End:** SUS and the two closing questions.
