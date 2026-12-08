@@ -121,6 +121,8 @@ jobs:
         run: node scripts/ops/app-role-drill.cjs
       - name: Backup, encrypted restore into a new cluster, integrity failures detected
         run: node scripts/ops/backup-drill.cjs
+      - name: Restore filter removes only Railway pg_attver column options; other errors still fail
+        run: node scripts/ops/restore-filter-drill.cjs
       - name: Migration lock timeout (D7) fails fast, rolls back atomically, records history, recovers
         run: node scripts/ops/migration-lock-drill.cjs
       - name: Staging account seeding (D6) refuses unsafe targets and never changes existing accounts

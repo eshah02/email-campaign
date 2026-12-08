@@ -88,9 +88,20 @@ connects to production or to port 5432. It passes only if all of these hold:
 
 1. The file checksum matches the manifest (no storage or transfer corruption).
 2. Decryption authenticates (wrong key or any altered byte fails).
-3. `pg_restore --exit-on-error` completes into an empty database.
+3. The dump converts to SQL (`pg_restore -f`) and that script runs into an empty database in
+   **one transaction**, stopping at the first error (`psql -v ON_ERROR_STOP=1 --single-transaction`).
+   Railway's managed PostgreSQL tags every column with a platform option, `pg_attver=N`, which
+   stock PostgreSQL rejects. Only the exact statements
+   `ALTER TABLE ONLY <table> ALTER COLUMN <column> SET (pg_attver=N);` are removed first, and only
+   for tables the same script created; COPY data is never touched
+   (`scripts/ops/restore-filter.cjs`). The report gives the number removed
+   (`checks.excludedStatements.count`). Any other error, including any other column option,
+   still fails. The encrypted backup file is never modified.
 4. The applied migrations, the table set and **every table's row count** equal the manifest.
+   `--expect-tables N` and `--expect-migrations N` also assert the totals.
 5. Every constraint is restored and validated.
+6. When the backup holds exactly the repository's migrations, the restored schema has no drift
+   from `prisma/schema.prisma`.
 
 It also lists any repository migrations the backup does not contain, which shows whether the
 current code can run against it.

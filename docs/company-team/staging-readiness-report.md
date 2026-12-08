@@ -6,6 +6,8 @@ Nothing was deployed, nothing was migrated outside disposable local test databas
 
 **Staging is NOT deployed. The staging backup and restore test is NOT done.**
 
+> **Update 2026-12-08 (later the same day; supersedes the two lines above and the §4 status).** With the owner's approval, commit `599ab2e` was deployed to the staging service only (deployment `674d7a46`): 25 of 25 migrations applied, 93 tables, health 200, `staging-env-check` SAFE 29/29, company module off, production unchanged. The encrypted backups before (`…20261208T145539Z`, empty database) and after migration (`…20261208T151100Z`) both pass restore verification. The second restore first failed because Railway's PostgreSQL tags every column with `pg_attver=N`, which stock PostgreSQL rejects; the approved, narrowly scoped restore filter (§4a) removed exactly 971 such statements (one per tagged column) and every check passed, including no schema drift.
+
 ## 1. Summary
 
 | Question | Answer |
@@ -144,6 +146,16 @@ Notes:
 - An open item carries over from Phase 5: the read-only `emailgenz_backup` role may not exist in the staging database (it certainly does not if the database is empty, D-6). If it is missing, creating it is a staging database change and needs your approval. The alternative is a one-off backup with the staging owner credentials over the tunnel.
 - If R1 shows an empty database, the pre-deploy backup proves only the procedure. That is why D4 recommends a second backup and restore test after migrations and test data (§9, step 17).
 - Staging data is synthetic only. Never restore a production backup into staging (`docs/operations/staging.md`).
+
+### 4a. Restore verification: Railway `pg_attver` column options (approved fix, 2026-12-08)
+
+| Item | Result |
+|---|---|
+| Cause | Railway's managed PostgreSQL 18.7 sets the column option `pg_attver=N` on every column (971 on staging after migration). Our migrations do not create it. `pg_dump` writes one `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=N);` per column, and stock PostgreSQL 18.6 rejects it. |
+| Fix | `scripts/ops/restore-filter.cjs`: removes only that exact single-option statement, only for tables created earlier in the same script, never inside COPY data. The restore now runs as one transaction with `ON_ERROR_STOP`. Report field `checks.excludedStatements.count`. The encrypted backup is not modified (SHA-256 identical before and after). |
+| Tests | `test/restore-filter.test.cjs` (6 unit tests, matching and 14 non-matching forms); `scripts/ops/restore-filter-drill.cjs` (14 checks on a disposable cluster: stock PostgreSQL rejects the raw statements, the filtered script restores, an unrelated error, an unknown option, a combined option or an unknown table still fail with nothing left behind); `backup-drill.cjs` 15/15 unchanged. |
+| Staging evidence | `…20261208T151100Z`: checksum, decryption, restore (971 excluded), 25 migrations, 93 tables, 25 rows (every table matches), 964 constraints valid, no drift from `prisma/schema.prisma`; restored copy deleted. `--expect-tables 92` correctly fails. |
+| Production | Not examined (owner instruction). If production's database carries the same option, its restores need this fix too. |
 
 ## 5. What was built in this revision (tested locally and in CI; not deployed)
 
