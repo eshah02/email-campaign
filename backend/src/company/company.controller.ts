@@ -85,6 +85,7 @@ export class CompanyController {
   @Post('company/:c/campaigns') async campaignCreate(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.campaigns.create(await this.ctx(req, c, true), b); }
   @Get('company/:c/campaign-options') async campaignOptions(@Req() req: Request, @Param('c') c: string) { return this.campaigns.options(await this.ctx(req, c, false)); }
   @Get('company/:c/approvals') async approvals(@Req() req: Request, @Param('c') c: string) { return this.campaigns.approvals(await this.ctx(req, c, false)); }
+  @Get('company/:c/campaigns/:id/preview') async campaignPreview(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.campaigns.preview(await this.ctx(req, c, false), id); }
   @Get('company/:c/campaigns/:id') async campaignDetail(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.campaigns.detail(await this.ctx(req, c, false), id); }
   @Patch('company/:c/campaigns/:id') async campaignUpdate(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.update(await this.ctx(req, c, true), id, b); }
   @Post('company/:c/campaigns/:id/visibility') async campaignVisibility(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.campaigns.setVisibility(await this.ctx(req, c, true), id, b); }

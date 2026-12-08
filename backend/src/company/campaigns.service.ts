@@ -123,6 +123,17 @@ export class CompanyCampaignsService {
     return this.detail(c, created.id);
   }
 
+  /**
+   * Rendered preview for anyone who can see the campaign (same visibility rule as detail). It is rendered
+   * with no contact, so no contact's data is ever shown here; personal fields such as {{first_name}} come
+   * back blank (or with the campaign's fallback) and are listed in personalFields so the screen can say so.
+   */
+  async preview(c: CompanyContext, id: unknown) {
+    const row = await this.find(c, id);
+    const p: any = await engine(() => this.campaigns.preview(c.workspaceId, row.id, {}));
+    return { subject: p.subject, preheader: p.preheader, senderName: p.senderName, senderEmail: p.senderEmail, html: p.html, plainText: p.plainText, personalFields: (p.missing as string[]).filter(f => f !== 'workspace_name') };
+  }
+
   async detail(c: CompanyContext, id: unknown) {
     const row = await this.find(c, id);
     const full: any = await this.campaigns.get(c.workspaceId, row.id);

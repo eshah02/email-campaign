@@ -88,13 +88,23 @@ export function AuditView({ companyId }: { companyId: string }) {
   const a = copy.audit;
   const [page, setPage] = useState(1);
   const [kind, setKind] = useState<'all' | 'company'>('all');
-  const { data, error, load } = useLoad<Audit>(`/company/${companyId}/audit?page=${page}${kind === 'company' ? '&kind=company' : ''}`);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  // The person picks local calendar days; the server gets the exact start of each day (to = start of the next day).
+  const startOf = (day: string, plusDays = 0) => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d + plusDays).toISOString(); };
+  const range = `${from ? `&from=${encodeURIComponent(startOf(from))}` : ''}${to ? `&to=${encodeURIComponent(startOf(to, 1))}` : ''}`;
+  const { data, error, load } = useLoad<Audit>(`/company/${companyId}/audit?page=${page}${kind === 'company' ? '&kind=company' : ''}${range}`);
   if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
   const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
   return <section className="panel company-panel" aria-labelledby="au-title">
     <h3 id="au-title">{a.title}</h3><p className="muted">{a.intro}</p>
     <div className="company-filters" role="group" aria-label={a.title}>{(['all', 'company'] as const).map(k => <button key={k} className={`button ${kind === k ? 'button-secondary' : 'button-ghost'}`} aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === 'all' ? a.all : a.companyOnly}</button>)}</div>
-    {!data.items.length ? <p>{a.empty}</p> : <ol className="company-activity">{data.items.map(i => <li key={i.id}><span>{i.technical ? <><strong>{i.actor}:</strong> {i.text} <small className="muted">({a.technical})</small></> : i.text}</span><time dateTime={i.at}>{new Date(i.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time></li>)}</ol>}
+    <div className="company-two company-dates">
+      <div className="company-field"><label htmlFor="au-from">{a.from}</label><input id="au-from" type="date" value={from} max={to || undefined} onChange={ev => { setFrom(ev.target.value); setPage(1); }} /></div>
+      <div className="company-field"><label htmlFor="au-to">{a.to}</label><input id="au-to" type="date" value={to} min={from || undefined} onChange={ev => { setTo(ev.target.value); setPage(1); }} /></div>
+    </div>
+    {(from || to) && <div className="company-actions"><button className="button button-ghost" onClick={() => { setFrom(''); setTo(''); setPage(1); }}>{a.clearDates}</button></div>}
+    {!data.items.length ? <p>{from || to ? a.emptyRange : a.empty}</p> : <ol className="company-activity">{data.items.map(i => <li key={i.id}><span>{i.technical ? <><strong>{i.actor}:</strong> {i.text} <small className="muted">({a.technical})</small></> : i.text}</span><time dateTime={i.at}>{new Date(i.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time></li>)}</ol>}
     <div className="company-actions company-pager"><button className="button button-ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>{a.newer}</button><span className="muted" aria-live="polite">{a.page(page, pages)}</span><button className="button button-ghost" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>{a.older}</button></div>
   </section>;
 }

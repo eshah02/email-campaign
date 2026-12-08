@@ -14,6 +14,7 @@ type Options = { addresses: { id: string; email: string; displayName: string; mi
 type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
 type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canAddContacts: boolean };
 
+type Preview = { subject: string; preheader: string; senderName: string; senderEmail: string; html: string; plainText: string; personalFields: string[] };
 const c = copy.campaigns, e = copy.editor;
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 const badge = (s: string) => ['APPROVED', 'COMPLETED', 'SCHEDULED', 'SENDING', 'READY_TO_SEND'].includes(s) ? 'badge-subscribed' : ['CANCELLED', 'FAILED', 'CHANGES_REQUESTED'].includes(s) ? 'badge-unsubscribed' : 'badge-pending';
@@ -81,12 +82,19 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewError, setPreviewError] = useState('');
   const url = `${base}/campaigns/${id}`;
-  const fill = (x: Detail) => { setD(x); setForm({ name: x.name, subject: x.subject, heading: x.heading, message: x.message, senderAddressId: x.senderAddressId || '', segmentId: x.segmentId || '' }); };
+  // A saved change makes an open preview out of date, so it is closed and can be shown again.
+  const fill = (x: Detail) => { setD(x); setPreview(null); setForm({ name: x.name, subject: x.subject, heading: x.heading, message: x.message, senderAddressId: x.senderAddressId || '', segmentId: x.segmentId || '' }); };
   const load = useCallback(async () => { try { const [x, o] = await Promise.all([companyApi<Detail>(url), companyApi<Options>(`${base}/campaign-options`)]); fill(x); setOpts(o); } catch (err) { setError(errorText(err)); } }, [url, base]);
   useEffect(() => { load(); }, [load]);
   if (!d || !opts) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={onBack}>{c.back}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
   const r = d.rights, set = (k: keyof typeof form) => (ev: { target: { value: string } }) => setForm(f => ({ ...f, [k]: ev.target.value }));
+  async function showPreview() {
+    setBusy('preview'); setPreviewError('');
+    try { setPreview(await companyApi<Preview>(`${url}/preview`)); } catch (err) { setPreviewError(errorText(err)); } finally { setBusy(''); }
+  }
   async function run(key: string, fn: () => Promise<Detail>, done: string) {
     setBusy(key); setError(''); setNotice('');
     try { fill(await fn()); setNotice(done); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
@@ -136,6 +144,22 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
         </fieldset>
         {editable && <div className="company-actions"><button className="button button-primary" disabled={!!busy}>{busy === 'save' ? copy.saving : e.save}</button></div>}
       </form>
+    </section>
+
+    <section className="panel company-panel" aria-labelledby="company-preview-title">
+      <h3 id="company-preview-title">{e.previewTitle}</h3><p className="muted">{e.previewIntro}</p>
+      {dirty && <p className="company-hint" role="note">{e.previewUnsaved}</p>}
+      {previewError && <p className="form-error" role="alert">{previewError}</p>}
+      <div className="company-actions"><button className="button button-secondary" disabled={!!busy} onClick={showPreview}>{busy === 'preview' ? copy.loading : preview ? e.previewRefresh : e.previewShow}</button></div>
+      {preview && <div className="company-preview">
+        <dl className="company-preview-meta">
+          <dt>{e.previewFrom}</dt><dd>{preview.senderEmail ? `${preview.senderName} <${preview.senderEmail}>` : e.previewNoSender}</dd>
+          <dt>{e.previewSubject}</dt><dd>{preview.subject || e.previewNoSubject}</dd>
+        </dl>
+        {preview.personalFields.length > 0 && <p className="company-hint" role="note">{e.previewPersonal}</p>}
+        {/* Sandboxed with no permissions: no scripts, forms or navigation from the email's HTML. */}
+        <iframe title={e.previewFrameTitle} sandbox="" srcDoc={preview.html} className="company-preview-frame" />
+      </div>}
     </section>
 
     <section className="panel company-panel company-campaign-actions" aria-label={e.status}>

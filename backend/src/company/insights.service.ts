@@ -123,6 +123,15 @@ export class CompanyInsightsService {
     const where: any = { workspaceId: c.workspaceId };
     if (q.person) { if (!/^[0-9a-f-]{36}$/i.test(q.person)) bad(companyCopy.invalidRequest); where.actorUserId = q.person; }
     if (q.kind === 'company') where.action = { in: Object.keys(ACTIVITY_TEXT) };
+    // Date range: exact instants from the screen (the start of the person's local days), from inclusive, to exclusive.
+    const instant = (v: unknown) => {
+      if (v === undefined || v === '') return null;
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(v) || Number.isNaN(Date.parse(v))) bad(companyCopy.auditDateInvalid);
+      return new Date(v as string);
+    };
+    const from = instant(q.from), to = instant(q.to);
+    if (from && to && from >= to) bad(companyCopy.auditDateOrder);
+    if (from || to) where.createdAt = { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) };
     const [events, total] = await Promise.all([this.db.auditEvent.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * 50, take: 50 }), this.db.auditEvent.count({ where })]);
     const ids = [...new Set(events.flatMap((e: any) => [e.actorUserId, e.metadata?.userId, e.metadata?.reassignedTo]).filter((x: unknown) => typeof x === 'string'))] as string[];
     const senderIds = [...new Set(events.map((e: any) => e.metadata?.senderId).filter((x: unknown) => typeof x === 'string'))] as string[];

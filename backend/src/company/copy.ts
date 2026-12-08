@@ -73,6 +73,8 @@ export const companyCopy = {
   invitationClosed: 'This invitation was already accepted, cancelled or has expired.',
   inviteDeliveryUnavailable: 'Invitation emails cannot be sent right now. Please try again later.',
   invalidRequest: 'Something in this request was not valid. Check the form and try again.',
+  auditDateInvalid: 'Choose a valid date.',
+  auditDateOrder: 'The first date must be on or before the second date.',
   // A5 campaigns, lists and approvals
   campaignNotFound: 'We could not find this campaign, or you do not have access to it.',
   campaignReadOnly: 'Only the person who owns this campaign, people working on it and company admins can change it.',
