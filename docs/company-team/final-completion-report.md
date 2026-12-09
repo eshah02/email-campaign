@@ -1,7 +1,7 @@
 # Company & Team Campaign Sending: final completion report
 
 Date: 2026-12-09. Branch `company/phase-a` (worktree `.tmp/phase-5`), draft PR #11.
-Starting point of this work: `6b31d2e` (Phase B rev 6). All commits listed in §9 are **local only**. None has been pushed, merged or deployed.
+Starting point of this work: `6b31d2e` (Phase B rev 6). All commits listed in §9 were pushed to `company/phase-a` on 2026-12-09 with your approval. None has been merged or deployed.
 
 ## How to read the statuses
 
@@ -104,11 +104,11 @@ B4, B5 and B7, and the staging deploy mode (D2: whether staging deploys automati
 | Database and architecture | 4 applied migrations, isolation rules, engine company rule, lock order, O2 single transaction (5) | 4 | **80%** | O2 is blocked. This work needed **no new migration**. |
 | Permissions and security | 12 permission rules from `05-security`, plus findings M1, M2, L1, L2, L3 (17) | 16 fixed or verified; L1 documented as residual | **94%** | No Critical or High findings |
 | Campaign sending | Creation, edit, preview, approval, re-approval after edit, schedule, send, pause, resume, cancel, engine refusals, quotas (12) | 12 built; 11 tested (pause from company routes is engine-tested only) | **100% built, 92% tested** | No real send ever made (holds on, by your rule) |
-| Testing and CI | Unit, PostgreSQL company suites, Playwright company, Playwright in CI, CI run green on GitHub (5) | 4; the CI run is not possible until a push | **80%** | |
+| Testing and CI | Unit, PostgreSQL company suites, Playwright company, Playwright in CI, CI run green on GitHub (5) | 5 | **100%** | The Vercel preview failure is configuration (O6), not a test |
 | Staging verification | 5 infrastructure checks, plus V1–V17 (22) | 5 | **23%** | V1–V17 not run |
 | Usability validation | Package, admin tasks, employee tasks, 5 sessions, findings fixed (5) | 3 | **60% prepared, 0% validated** | No session held; none fabricated |
 | Operational readiness | Backups restore-verified, env-check, runbooks, kill switches, simulator, monitoring of company workflows in staging, rollback rehearsed (7) | 5 | **71%** | Monitoring and rollback rehearsal need staging access |
-| **Overall project readiness** | Average of the nine areas above, using the verified figure for each (campaign sending 92%, usability 0%) | | **70%** | (93+100+80+94+92+80+23+0+71)/9 = 70.3%. Counting usability as "prepared" (60%) would give 77%, but preparation is not validation. |
+| **Overall project readiness** | Average of the nine areas above, using the verified figure for each (campaign sending 92%, usability 0%) | | **73%** | (93+100+80+94+92+100+23+0+71)/9 = 72.6%. Counting usability as "prepared" (60%) would give 79%, but preparation is not validation. |
 
 ## 5. Requirement-by-requirement status
 
@@ -177,7 +177,7 @@ O2, if you authorise it, needs **no** schema change either. It is a transaction-
 | `a1125b5` | Company tests: B15 workflow regressions, preview and audit-date Playwright tests |
 | (next) | This report |
 
-PR #11 is still a draft. It has not been pushed to, merged or retargeted. **Nothing is pushed**, because a push may deploy staging automatically (D2 unconfirmed).
+PR #11 is still a draft and has not been merged. The 8 code and doc commits were pushed with your approval; any later report-only commits are local. Pushing did **not** deploy staging (D2 answered: staging deploys only on merges to `main`).
 
 ## 10. Backend test results
 
@@ -199,7 +199,7 @@ Note on the failed full run. The full run built the backend at 01:42. The M1, pr
 - After rebuilding from the final code, the same suite passed 17/17.
 - The cause was not identified. It is recorded as a **transient failure that did not reproduce**, and it should be watched for in CI.
 - The other 13 suites in the full run passed against older code. The only shared code changed after the build is the M1 resume check, which only adds a refusal for company workspaces. The two suites that exercise resume (`sending-integration`, `sending-controls-postgres`) were rerun on the final code and pass.
-- A complete 17-suite run on the final code has **not** been done. It is recommended as the first CI checkpoint after the push.
+- A complete 17-suite run on the final code **passed in CI** (job "PostgreSQL integration", `009925c`).
 
 What B15 covers:
 
@@ -231,7 +231,20 @@ All Playwright runs use a production build and a mocked API that can't reach the
 
 ## 13. CI results
 
-The new CI step is committed (`79a9d6e`), but **it has not run on GitHub**, because nothing has been pushed. CI status: NOT RUN.
+Pushed with your approval on 2026-12-09. These are the GitHub Actions results for `009925c` on PR #11, taken from your screenshot of the PR checks:
+
+| Job | What it runs | Result |
+|---|---|---|
+| CI / Backend | Prisma validate, typecheck, build, unit tests | **Pass** (1 min) |
+| CI / Database | Migration check, role drills, backup and restore drill, D7 lock drill, D6 seed drill (covers L3) | **Pass** (1 min) |
+| CI / Frontend | Typecheck, production build, Playwright UI, dispatch and **company** suites | **Pass** (4 min) |
+| CI / PostgreSQL integration | The **full 17-suite** isolated run, including both company suites | **Pass** (12 min) |
+| Vercel Preview Comments | Comment feature only | Pass |
+| Vercel (preview deployment) | Preview build | **FAILED**: configuration, not code (see below) |
+
+The Vercel preview failure was reproduced locally at `009925c`. `next.config.ts` stops on purpose with "API_PROXY_ORIGIN is required on Vercel", because that variable is set for Production only (O6). Previews have failed on every PR since #3. You approved Option A (turn off preview builds); it is a Vercel dashboard setting, and it is yours to make.
+
+Staging was **not** deployed by the push. It stays on `599ab2e`, because staging deploys automatically only on merges to `main`. Production stays on `a374d44`.
 
 ## 14. Security audit findings
 
@@ -303,7 +316,7 @@ Sessions need real participants and an approved staging environment (or a local 
 
 | # | Decision you need to make | Evidence ready |
 |---|---|---|
-| 1 | **Push** branch `company/phase-a`. First confirm whether staging deploys automatically from it (D2). | Commits listed in §9 |
+| 1 | ~~Push~~: done 2026-12-09. Vercel previews: Option A approved (turn off preview builds); you make it in the dashboard. | CI green; Railway deploy lists |
 | 2 | **Authorise Phase C** (O2) | `phase-c-o2-plan.md` |
 | 3 | Approve each staging change S-a–S-i, separately | `staging-verification-execution-plan.md` |
 | 4 | Approve running V1–V17 after those changes | Same document |
@@ -321,7 +334,7 @@ Sessions need real participants and an approved staging environment (or a local 
 | Individual campaign sending unaffected | Yes, locally. All non-company suites passed (13 against the 01:42 build; the 2 sending suites rerun on the final code). |
 | Security review: no Critical or High findings open | Yes |
 | No new migrations; applied migrations unchanged | Yes |
-| CI green on GitHub | No (not pushed) |
+| CI green on GitHub | Yes: all 4 CI jobs pass at `009925c`. The Vercel preview fails (configuration, O6). |
 | Staging V1–V17 passed | No (not run) |
 | Usability sessions held, findings addressed | No |
 | Real-provider send verified | No (holds on by rule) |
@@ -335,7 +348,7 @@ The code is ready for staging verification, and is **CONDITIONAL** on approvals 
 
 ## 22. Final recommendation
 
-1. Confirm the staging deploy mode (D2). Then approve the push, so staging runs this code and CI runs the new company suite.
+1. Done: the branch is pushed and CI is green. Turn off Vercel preview builds (Option A, dashboard). Getting this code onto staging needs a separate approved one-off deploy, because staging deploys automatically only from `main`.
 2. Approve the staging changes S-a–S-i one at a time, and run V1–V17 using the records in the staging plan.
 3. Authorise Phase C, so O2 can be built and tested before the pilot. It is small and needs no schema change.
 4. Run the five usability sessions on staging. Fix what they find, and decide on report export.
