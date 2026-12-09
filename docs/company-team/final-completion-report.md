@@ -3,6 +3,34 @@
 Date: 2026-12-09. Branch `company/phase-a` (worktree `.tmp/phase-5`), draft PR #11.
 Starting point of this work: `6b31d2e` (Phase B rev 6). All commits listed in §9 were pushed to `company/phase-a` on 2026-12-09 with your approval. None has been merged or deployed.
 
+## Phase C update (2026-12-09, local only, not pushed)
+
+Phase C is complete and verified locally. It delivers:
+
+- five company roles (Owner, Admin, Campaign Manager, Editor, Analyst);
+- one backend permission matrix;
+- Owner protection;
+- the Owner's company-wide contacts (audited);
+- O2 (member removal and campaign creation each run in one transaction);
+- a forward-only role migration;
+- a two-area menu ("Campaign sending" and "Company configuration");
+- role-aware screens;
+- campaign delete.
+
+Full details, decisions D-C1 to D-C9, and exact test results are in **`phase-c-report.md`**.
+
+**Updates to the sections below:**
+
+- §3: invitations, permissions, suspend and remove (including O2) are COMPLETE — VERIFIED LOCALLY. Report export is DEFERRED BY DECISION (D-C5).
+- §4 backend: 15/15 = **100%**.
+- §4 database: 5/5 = **100%**. One new data migration, `20261212120000_company_roles`.
+- §4 overall: (100+100+100+94+92+100+23+0+71)/9 = **75.6%**, up from 72.6%. Staging (23%) and usability (0%) are unchanged, because both need approvals.
+- §10: unit tests are 472/472. PostgreSQL company suites: phase-c 12/12, module 14/14, phase-b 16/16. Also member-admin 9/9, sender-authorization 22/22, sending-controls 18/18, sending-integration 17/17.
+- §12: company Playwright is 31/31.
+- §20 adds three approvals: run the new migration in staging, two new staging checks (V18 Editor/Analyst, V19 Owner contacts), and owner decisions D-C2, D-C3 and D-C5.
+
+**Production verdict is unchanged: NOT READY.** No staging verification and no usability session has happened. Nothing has been pushed.
+
 ## How to read the statuses
 
 | Status | Meaning in this report |

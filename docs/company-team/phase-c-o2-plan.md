@@ -1,6 +1,8 @@
 # Phase C, item O2: transaction safety for member removal and campaign creation (plan only)
 
-**Status:** BLOCKED — REQUIRES APPROVAL. O2 is a Phase C item. Nothing in this plan has been implemented. This document is a read-only investigation, written 2026-12-09 on `company/phase-a`.
+**Status (updated 2026-12-09, Phase C):** COMPLETE — VERIFIED LOCALLY. Both changes are implemented as planned. Member removal and campaign creation each run in one transaction. Tests C9 and C10 in `company-phase-c-postgres` inject a database failure and prove that nothing changes. See `phase-c-report.md` §2.4. The original investigation follows unchanged.
+
+~~BLOCKED — REQUIRES APPROVAL.~~ This document was first written as a read-only investigation, 2026-12-09, on `company/phase-a`.
 
 ## 1. What can go wrong today
 
