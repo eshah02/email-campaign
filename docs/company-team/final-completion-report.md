@@ -246,6 +246,19 @@ The Vercel preview failure was reproduced locally at `009925c`. `next.config.ts`
 
 Staging was **not** deployed by the push. It stays on `599ab2e`, because staging deploys automatically only on merges to `main`. Production stays on `a374d44`.
 
+**O6 resolved (2026-12-09).** You turned off Vercel preview builds yourself in the dashboard, with Option A approved: Build and Deployment → Ignored Build Step → "Only build production" (`if [ "$VERCEL_ENV" == "production" ]; then exit 1; else exit 0; fi`). No environment variable, domain, DNS or Railway setting was changed. Verified with a test push of `879a710`, approved by you:
+
+| Evidence | Result | Source |
+|---|---|---|
+| PR #11 Merge status at `879a710` | "All checks have passed — **6 successful checks**". At `009925c` it was "1 failing, 5 successful", so the Vercel deployment check went from failed to passing. | Your screenshot |
+| CI at `879a710` | Backend, Frontend, Database, PostgreSQL integration: all pass | Your screenshot, Checks tab with `879a710` selected |
+| Vercel preview deployment for `879a710` | Reported to GitHub as successful (skipped by the Ignored Build Step). The row in Vercel's deployment list was not captured. | Indirect: Vercel's status on GitHub |
+| Vercel production | Before the push: `3GFzNYdUC` (`a374d44`). After the push: no new deployment. Production is now `y6gzNz1di`, which **you** redeployed by hand from the same commit `a374d44`. It built normally (50 s) with the setting on and is healthy: the site returns 200 with security headers, `/api/health` through the proxy returns `{"ok":true}`, and `-five` still redirects (307). | Your screenshots; read-only HTTP checks |
+| `API_PROXY_ORIGIN` (Production) | Unchanged: Production scope, "Added Nov 16" | Your screenshots before and after |
+| Railway staging and production | Unchanged: `674d7a46`/`599ab2e` and `4bdd912d`/`a374d44`, 3 minutes after the push | Railway CLI, read-only |
+
+From now on, preview builds are skipped for every branch, and production still builds on merges to `main`. The dashboard redeploy is strong evidence that production builds still work. The next merge to `main` will be the final proof.
+
 ## 14. Security audit findings
 
 An independent review of `1f8b550..HEAD` found **no Critical and no High issues.**
@@ -316,7 +329,7 @@ Sessions need real participants and an approved staging environment (or a local 
 
 | # | Decision you need to make | Evidence ready |
 |---|---|---|
-| 1 | ~~Push~~: done 2026-12-09. Vercel previews: Option A approved (turn off preview builds); you make it in the dashboard. | CI green; Railway deploy lists |
+| 1 | ~~Push~~: done 2026-12-09. ~~Vercel previews~~: Option A done and verified (O6 resolved, §13). | CI green at `879a710`; 6/6 PR checks |
 | 2 | **Authorise Phase C** (O2) | `phase-c-o2-plan.md` |
 | 3 | Approve each staging change S-a–S-i, separately | `staging-verification-execution-plan.md` |
 | 4 | Approve running V1–V17 after those changes | Same document |
@@ -348,7 +361,7 @@ The code is ready for staging verification, and is **CONDITIONAL** on approvals 
 
 ## 22. Final recommendation
 
-1. Done: the branch is pushed and CI is green. Turn off Vercel preview builds (Option A, dashboard). Getting this code onto staging needs a separate approved one-off deploy, because staging deploys automatically only from `main`.
+1. Done: the branch is pushed, CI is green, and Vercel preview builds are turned off (O6 resolved). Getting this code onto staging needs a separate approved one-off deploy, because staging deploys automatically only from `main`.
 2. Approve the staging changes S-a–S-i one at a time, and run V1–V17 using the records in the staging plan.
 3. Authorise Phase C, so O2 can be built and tested before the pilot. It is small and needs no schema change.
 4. Run the five usability sessions on staging. Fix what they find, and decide on report export.
