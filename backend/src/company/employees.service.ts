@@ -7,7 +7,7 @@ import { GoogleService } from '../google/google.service';
 import { MemberAdmin } from '../members/member-admin';
 import { SenderGrants, effectiveMailboxType } from '../sending/sender-authorization';
 import { addressStatus } from './addresses.service';
-import { companyRole, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { ADMIN_MANAGED_ROLES, SETTINGS_ROLES, companyRole, requireAdmin, requireCompanyFeature, type CompanyContext, type CompanyRole } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { PREVIEW_LIMITS } from './entitlement';
@@ -29,9 +29,19 @@ export function quota(value: unknown, fallback: number | null, ceiling: number |
 }
 const minLimit = (...values: (number | null | undefined)[]) => { const v = values.filter((x): x is number => typeof x === 'number'); return v.length ? Math.min(...v) : null; };
 
-// Employees and permissions (A4). Membership changes reuse MemberAdmin (OD-14: only the owner manages
-// admins; at least one active owner; nobody changes their own access). Company flags and quotas live
-// in CompanyMemberSettings and only apply to employees (workspace EDITOR).
+// People and permissions (A4, Phase C roles). Membership changes reuse MemberAdmin (OD-14: only the Owner manages
+// Administrators; at least one active Owner; nobody changes their own access). Phase C: nobody can change,
+// suspend or remove the Owner, and no company route can make anyone an Owner (ownership transfer is not offered).
+// Company flags and quotas live in CompanyMemberSettings and apply to Campaign Managers only.
+
+/** Role names the API accepts. 'EMPLOYEE' is the pre-Phase C name for a Campaign Manager and is still accepted. */
+function requestedRole(value: unknown, fallback: CompanyRole): CompanyRole {
+  if (value === undefined) return fallback;
+  if (value === 'EMPLOYEE') return 'CAMPAIGN_MANAGER';
+  if (value === 'ADMIN' || (ADMIN_MANAGED_ROLES as readonly unknown[]).includes(value)) return value as CompanyRole;
+  bad(companyCopy.invalidRole);
+}
+const usesSettings = (role: string) => (SETTINGS_ROLES as readonly string[]).includes(role);
 @Injectable()
 export class CompanyEmployeesService {
   private readonly grants: SenderGrants;
@@ -53,8 +63,11 @@ export class CompanyEmployeesService {
   /** Company-language pre-checks for MemberAdmin's rules, so admins see plain messages. */
   private manageable(c: CompanyContext, target: any) {
     if (target.userId === c.userId) bad(companyCopy.cannotChangeSelf, 403, 'CANNOT_CHANGE_SELF');
-    if (['OWNER', 'ADMIN'].includes(target.role) && !c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
+    if (target.role === 'OWNER') bad(companyCopy.ownerProtected, 403, 'OWNER_PROTECTED');
+    if (target.role === 'ADMIN' && !c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
   }
+  /** Whether this person may change, suspend or remove someone with `role`. */
+  private canManageRole(c: CompanyContext, role: string) { return role !== 'OWNER' && (c.isOwner || (ADMIN_MANAGED_ROLES as readonly string[]).includes(role)); }
 
   private async translate<T>(fn: () => Promise<T>): Promise<T> {
     try { return await fn(); } catch (e) {
@@ -82,15 +95,15 @@ export class CompanyEmployeesService {
     ]);
     const people = members.map((m: any) => ({
       userId: m.userId, name: m.user.displayName || m.user.email, email: m.user.email, role: companyRole(m.role), status: m.status, joinedAt: m.joinedAt,
-      permissions: m.role === 'EDITOR' ? (m.companySettings ? { canSend: m.companySettings.canSend, requiresApproval: m.companySettings.requiresApproval, canSchedule: m.companySettings.canSchedule, canImportRecipients: m.companySettings.canImportRecipients, dailyQuota: m.companySettings.dailyQuota, monthlyQuota: m.companySettings.monthlyQuota, version: m.companySettings.version } : null) : undefined,
+      permissions: usesSettings(m.role) ? (m.companySettings ? { canSend: m.companySettings.canSend, requiresApproval: m.companySettings.requiresApproval, canSchedule: m.companySettings.canSchedule, canImportRecipients: m.companySettings.canImportRecipients, dailyQuota: m.companySettings.dailyQuota, monthlyQuota: m.companySettings.monthlyQuota, version: m.companySettings.version } : null) : undefined,
       campaigns: campaignCounts.find((x: any) => x.ownerUserId === m.userId)?._count._all || 0,
       addresses: grantCounts.find((x: any) => x.userId === m.userId)?._count._all || 0,
       isMe: m.userId === c.userId,
-      manageable: m.userId !== c.userId && (c.isOwner || m.role === 'EDITOR'),
+      manageable: m.userId !== c.userId && this.canManageRole(c, m.role),
     }));
     return {
       people,
-      invitations: invitations.map((i: any) => ({ id: i.id, email: i.email, role: companyRole(i.role), expiresAt: i.expiresAt, createdAt: i.createdAt, permissions: i.companyTerms ? { canSend: i.companyTerms.canSend, requiresApproval: i.companyTerms.requiresApproval, canSchedule: i.companyTerms.canSchedule, canImportRecipients: i.companyTerms.canImportRecipients, dailyQuota: i.companyTerms.dailyQuota, monthlyQuota: i.companyTerms.monthlyQuota, addresses: i.companyTerms.identityIds.length } : null, cancellable: c.isOwner || i.role === 'EDITOR' })),
+      invitations: invitations.map((i: any) => ({ id: i.id, email: i.email, role: companyRole(i.role), expiresAt: i.expiresAt, createdAt: i.createdAt, permissions: i.companyTerms ? { canSend: i.companyTerms.canSend, requiresApproval: i.companyTerms.requiresApproval, canSchedule: i.companyTerms.canSchedule, canImportRecipients: i.companyTerms.canImportRecipients, dailyQuota: i.companyTerms.dailyQuota, monthlyQuota: i.companyTerms.monthlyQuota, addresses: i.companyTerms.identityIds.length } : null, cancellable: this.canManageRole(c, i.role) })),
       policy: policy && { defaultCanSend: policy.defaultCanSend, defaultRequiresApproval: policy.defaultRequiresApproval, defaultCanSchedule: policy.defaultCanSchedule, defaultCanImport: policy.defaultCanImport, defaultDailyQuota: policy.defaultDailyQuota, defaultMonthlyQuota: policy.defaultMonthlyQuota },
       limits, maxPeople: c.entitlement.maxEmployees ?? PREVIEW_LIMITS.maxEmployees,
       seatsUsed: members.length + invitations.length,
@@ -103,12 +116,14 @@ export class CompanyEmployeesService {
     const b = body(input, ['email', 'role', ...FLAG_KEYS, 'dailyQuota', 'monthlyQuota', 'addressIds']);
     const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) bad(companyCopy.inviteEmailInvalid);
-    const role = b.role === undefined ? 'EMPLOYEE' : b.role;
-    if (role !== 'EMPLOYEE' && role !== 'ADMIN') bad(companyCopy.invalidRole);
+    const role = requestedRole(b.role, 'CAMPAIGN_MANAGER');
     if (role === 'ADMIN' && !c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
+    // Sending flags and an address only mean something for a Campaign Manager.
+    if (!usesSettings(role) && (FLAG_KEYS.some(k => b[k] === true) || (Array.isArray(b.addressIds) && b.addressIds.length) || b.dailyQuota || b.monthlyQuota)) bad(companyCopy.settingsForCampaignManagers, 400, 'SETTINGS_ROLE_ONLY');
     const policy = await this.db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
     const limits = await this.limits(c);
-    const terms = {
+    // Editors and Analysts never send, schedule or add contacts, so their invitation records no sending rights.
+    const terms = !usesSettings(role) ? { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null } : {
       canSend: flag(b.canSend, policy?.defaultCanSend ?? false),
       requiresApproval: flag(b.requiresApproval, policy?.defaultRequiresApproval ?? true),
       canSchedule: flag(b.canSchedule, policy?.defaultCanSchedule ?? true),
@@ -140,7 +155,7 @@ export class CompanyEmployeesService {
       if (await tx.invitation.findFirst({ where: { workspaceId: c.workspaceId, email, acceptedAt: null, expiresAt: { gt: now } } })) bad(companyCopy.alreadyInvited, 409, 'ALREADY_INVITED');
       const seats = await tx.membership.count({ where: { workspaceId: c.workspaceId } }) + await tx.invitation.count({ where: { workspaceId: c.workspaceId, acceptedAt: null, expiresAt: { gt: now } } });
       if (seats >= (c.entitlement.maxEmployees ?? PREVIEW_LIMITS.maxEmployees)) bad(companyCopy.peopleLimitReached, 409, 'PEOPLE_LIMIT_REACHED');
-      const created = await tx.invitation.create({ data: { workspaceId: c.workspaceId, email, role: role === 'ADMIN' ? 'ADMIN' : 'EDITOR', tokenHash: tokenHash(rawToken), expiresAt }, select: { id: true, email: true, role: true, expiresAt: true } });
+      const created = await tx.invitation.create({ data: { workspaceId: c.workspaceId, email, role, tokenHash: tokenHash(rawToken), expiresAt }, select: { id: true, email: true, role: true, expiresAt: true } });
       await tx.companyInvitationTerms.create({ data: { invitationId: created.id, workspaceId: c.workspaceId, ...terms, identityIds, createdBy: c.userId } });
       await tx.auditEvent.create({ data: { workspaceId: c.workspaceId, actorUserId: c.userId, action: 'company.employee.invited', metadata: { invitationId: created.id, role, ...terms, addresses: identityIds.length } } });
       if (!development) await this.mail.enqueueInvitation(tx, c.userId, created.id, email, rawToken, expiresAt);
@@ -155,7 +170,7 @@ export class CompanyEmployeesService {
     const invitationId = uuid(id, companyCopy.invitationNotFound);
     const inv = await this.db.invitation.findFirst({ where: { id: invitationId, workspaceId: c.workspaceId } });
     if (!inv) bad(companyCopy.invitationNotFound, 404);
-    if (inv.role !== 'EDITOR' && !c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
+    if (!this.canManageRole(c, inv.role)) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
     try { await this.members.revokeInvitation(c.workspaceId, c.userId, invitationId); }
     catch (e) { if (e instanceof HttpException && e.getStatus() === 409) bad(companyCopy.invitationClosed, 409); throw e; }
     await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.invitation_cancelled', { invitationId });
@@ -166,7 +181,7 @@ export class CompanyEmployeesService {
     requireAdmin(c);
     const target = await this.target(c, userId);
     this.manageable(c, target);
-    if (target.role !== 'EDITOR') bad(companyCopy.employeeOnlySettings, 409, 'EMPLOYEE_ONLY');
+    if (!usesSettings(target.role)) bad(companyCopy.employeeOnlySettings, 409, 'EMPLOYEE_ONLY');
     const b = body(input, [...FLAG_KEYS, 'dailyQuota', 'monthlyQuota', 'version']);
     const limits = await this.limits(c);
     const current = target.companySettings;
@@ -195,18 +210,20 @@ export class CompanyEmployeesService {
     const target = await this.target(c, userId);
     this.manageable(c, target);
     const b = body(input, ['role']);
-    if (b.role !== 'EMPLOYEE' && b.role !== 'ADMIN') bad(companyCopy.invalidRole);
-    if (!c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED'); // promotion to and demotion from admin: owner only (OD-14)
-    const role = b.role === 'ADMIN' ? 'ADMIN' : 'EDITOR';
+    if (b.role === undefined) bad(companyCopy.invalidRole);
+    const role = requestedRole(b.role, 'CAMPAIGN_MANAGER');
+    // Promotion to and demotion from Administrator: Owner only (OD-14). Administrators move people between
+    // Campaign Manager, Editor and Analyst.
+    if (role === 'ADMIN' && !c.isOwner) bad(companyCopy.ownerManagesAdmins, 403, 'OWNER_REQUIRED');
     if (target.role === role) return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
     await this.translate(() => this.members.changeRole(c.workspaceId, c.userId, target.id, { role }));
-    if (role === 'EDITOR' && !target.companySettings) {
+    if (usesSettings(role) && !target.companySettings) {
       const policy = await this.db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
       await this.db.companyMemberSettings.create({ data: { workspaceId: c.workspaceId, userId: target.userId, canSend: policy?.defaultCanSend ?? false, requiresApproval: policy?.defaultRequiresApproval ?? true, canSchedule: policy?.defaultCanSchedule ?? true, canImportRecipients: policy?.defaultCanImport ?? true, dailyQuota: policy?.defaultDailyQuota ?? null, monthlyQuota: policy?.defaultMonthlyQuota ?? null, updatedBy: c.userId } });
     }
     // Phase B: only admins may share lists, so a demoted admin's shared lists become private.
-    const unshared = role === 'EDITOR' ? (await this.db.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId, visibility: 'COMPANY' }, data: { visibility: 'PRIVATE' } })).count : 0;
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: b.role, ...(unshared ? { listsMadePrivate: unshared } : {}) });
+    const unshared = role !== 'ADMIN' ? (await this.db.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId, visibility: 'COMPANY' }, data: { visibility: 'PRIVATE' } })).count : 0;
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: role, ...(unshared ? { listsMadePrivate: unshared } : {}) });
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
 
@@ -229,14 +246,21 @@ export class CompanyEmployeesService {
     const reassignTo = b.reassignTo === undefined ? c.userId : uuid(b.reassignTo, companyCopy.reassignInvalid, 400);
     const heir = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: reassignTo } } });
     if (!heir || heir.status !== 'ACTIVE' || reassignTo === target.userId) bad(companyCopy.reassignInvalid);
-    // Membership first: if the engine refuses (for example the last owner), nothing has moved yet.
-    const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }));
+    // Phase C (O2): removing the membership, moving the person's work and writing the records happen in ONE
+    // transaction. If any step fails, nothing changes and the admin can simply try again.
     const fromName = target.user?.displayName || target.user?.email?.split('@')[0] || 'former member';
-    const moved = await this.db.$transaction((tx: any) => reassignMember(tx, c.workspaceId, target.userId, reassignTo, fromName), { maxWait: 15000, timeout: 60000 });
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed.length, approvalsCancelled: moved.cancelled.length });
-    // Phase B (O1): one audit record per campaign whose approval was cancelled, so the history explains it.
-    for (const x of moved.cancelled) await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.approval_cancelled', { campaignId: x.campaignId, campaignName: x.name, reason: 'contacts_reassigned', fromUserId: target.userId, toUserId: reassignTo, previousStatus: x.status });
-    return { ok: true, reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed, approvalsCancelled: moved.cancelled.length, removed: !!result };
+    const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }, async (tx: any) => {
+      // Checked again under the members lock: the person taking over may have been removed or suspended meanwhile.
+      const heirNow = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: reassignTo } } });
+      if (!heirNow || heirNow.status !== 'ACTIVE') bad(companyCopy.reassignInvalid, 409);
+      const moved = await reassignMember(tx, c.workspaceId, target.userId, reassignTo, fromName);
+      await this.company.audit(tx, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed.length, approvalsCancelled: moved.cancelled.length });
+      // Phase B (O1): one audit record per campaign whose approval was cancelled, so the history explains it.
+      for (const x of moved.cancelled) await this.company.audit(tx, c.workspaceId, c.userId, 'campaign.approval_cancelled', { campaignId: x.campaignId, campaignName: x.name, reason: 'contacts_reassigned', fromUserId: target.userId, toUserId: reassignTo, previousStatus: x.status });
+      return moved;
+    }, { maxWait: 15000, timeout: 60000 }));
+    const moved = result.extra;
+    return { ok: true, reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed, approvalsCancelled: moved.cancelled.length, removed: true };
   }
 
   async getPolicy(c: CompanyContext) {
@@ -282,7 +306,7 @@ export async function applyCompanyTerms(tx: any, invite: { id: string; workspace
   if (workspace?.kind !== 'COMPANY') return null;
   const terms = await tx.companyInvitationTerms.findUnique({ where: { invitationId: invite.id } });
   const policy = await tx.companySendingPolicy.findUnique({ where: { workspaceId: invite.workspaceId } });
-  if (invite.role === 'EDITOR') {
+  if (usesSettings(invite.role)) {
     await tx.companyMemberSettings.create({ data: {
       workspaceId: invite.workspaceId, userId,
       canSend: terms?.canSend ?? policy?.defaultCanSend ?? false,

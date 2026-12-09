@@ -26,7 +26,7 @@ const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
 /** L1: no recipient is claimed more than this many times, whatever the reason. */
 export const ABSOLUTE_CLAIM_LIMIT=50;
 const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED','FAILED','CANCELLED','UNKNOWN','DELIVERED','COMPLAINED','UNSUBSCRIBED','SUPPRESSED'];
-import { companyBuckets, companyDispatchRule, companyListAccess, companyListOwner, companyRoom, isCompanyWorkspace } from './company-rules';
+import { companyBuckets, companyDispatchRule, companyListAccess, companyListOwner, companyMayDispatch, companyRoom, isCompanyWorkspace } from './company-rules';
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
 export function approvedWhere(w:string,snapshot:any):Prisma.ContactWhereInput{const filter=snapshot.audienceFilter?buildSegmentWhere(snapshot.audienceFilter,w):{workspaceId:w};return {AND:[filter,{workspaceId:w,status:'SUBSCRIBED',consentAt:{not:null,lte:new Date()},consentSource:{not:null},consentEvents:{some:{status:'SUBSCRIBED',source:{not:''},occurredAt:{lte:new Date()}}},...(snapshot.verificationFilter?{verificationStatus:snapshot.verificationFilter}:{})}]};}
@@ -106,7 +106,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.actorUserId}}});
     // Company Campaign Sending (A5): employees with permission to send also dispatch; plan and limits are checked here too.
     const company=await companyDispatchRule(tx,job,checkQuota);errors.push(...company.errors);
-    if(!member||member.status!=='ACTIVE'||!(operators.includes(member.role)||company.company&&member.role==='EDITOR'&&company.actorCanSend))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
+    if(!member||member.status!=='ACTIVE'||!(company.company?companyMayDispatch(member.role,company.actorCanSend):operators.includes(member.role)))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
     // Per-sender authorization. Enforced: evaluated in this transaction and fails closed (a lookup
     // error fails this dispatch step). Shadow (default): observational only, on the root client,
     // outside this transaction and not awaited, so it can never abort, delay or fail dispatch.
@@ -118,7 +118,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');
     if(job.campaign.version!==job.revision.version||job.approval.revisionId!==job.revision.id||job.approval.status!=='APPROVED')errors.push('APPROVAL_INVALIDATED');
     const approvalMember=job.approval.reviewedBy?await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.approval.reviewedBy}}}):null;
-    if(!approvalMember||approvalMember.status!=='ACTIVE'||!(operators.includes(approvalMember.role)||company.company&&approvalMember.role==='EDITOR'&&company.approverAllowed))errors.push('APPROVER_AUTHORIZATION_REVOKED');
+    if(!approvalMember||approvalMember.status!=='ACTIVE'||!(company.company?companyMayDispatch(approvalMember.role,company.approverAllowed):operators.includes(approvalMember.role)))errors.push('APPROVER_AUTHORIZATION_REVOKED');
     const policy=await tx.workspace.findUniqueOrThrow({where:{id:job.workspaceId},select:{campaignSeparationOfDuties:true}});
     if(policy.campaignSeparationOfDuties&&(job.approval.reviewedBy===job.approval.requestedBy||job.approval.reviewedBy===job.revision.actorUserId))errors.push('SEPARATION_OF_DUTIES');
     if(job.sender.disabledAt||job.sender.version!==snapshot.sender.version||job.sender.email!==snapshot.sender.email||job.sender.relayId!==job.relayId)errors.push('SENDER_CHANGED');

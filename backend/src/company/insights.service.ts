@@ -6,7 +6,7 @@ import { DAY_MS } from '../sending/company-rules';
 import { simpleStatus, usableStatus } from './domain-catalogue';
 import { ACTIVITY_TEXT, describe } from './activity';
 import { addressStatus } from './addresses.service';
-import { requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { SETTINGS_ROLES, can, requireAdmin, requireCapability, requireCompanyFeature, type CompanyContext } from './company-access';
 import { CAMPAIGN_STATUS_TEXT } from './campaigns.service';
 import { bad } from './validate';
 import { companyCopy } from './copy';
@@ -46,7 +46,8 @@ export class CompanyInsightsService {
     const [contactTotal, doNotEmail] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: { not: '' } } }), this.db.suppression.count({ where: { workspaceId: w } })]);
     const connected = domains.filter((d: any) => usableStatus(simpleStatus({ disabled: !!d.disabledAt, stage: d.setup?.stage || 'NEEDS_ACTION', domainAuthenticated: !!d.setup?.domainAuthenticated, lastCheckedAt: d.lastCheckedAt }))).length;
     const ready = senders.filter((s: any) => addressStatus(s) === 'READY').length;
-    const employees = members.filter((m: any) => m.role === 'EDITOR');
+    // People with per-person sending settings (Campaign Managers); everyone else is counted in `people`.
+    const employees = members.filter((m: any) => (SETTINGS_ROLES as readonly string[]).includes(m.role));
     const [day, month] = await Promise.all([this.usage(w, 'company-day:' + w), this.usage(w, 'company-month:' + w)]);
     const people = await Promise.all(employees.map(async (m: any) => {
       const [d, mo] = await Promise.all([this.usage(w, `company-member-day:${w}:${m.userId}`), this.usage(w, `company-member-month:${w}:${m.userId}`)]);
@@ -58,7 +59,7 @@ export class CompanyInsightsService {
       { key: 'allowed', done: !!settings.smtpEnabled },
       { key: 'approved', done: !!settings.platformApproved },
       { key: 'address', done: ready > 0 },
-      { key: 'people', done: employees.length > 0 || invitations > 0 },
+      { key: 'people', done: members.length > 1 || invitations > 0 },
     ];
     return {
       checklist,
@@ -84,7 +85,8 @@ export class CompanyInsightsService {
     ]);
     const [day, month] = await Promise.all([this.usage(w, `company-member-day:${w}:${c.userId}`), this.usage(w, `company-member-month:${w}:${c.userId}`)]);
     const [contactTotal, contactsReachable] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: c.userId } }), this.db.contact.count({ where: { ...consentWhere(w), ownerKey: c.userId } })]);
-    const permissions = c.isAdmin ? { canSend: true, requiresApproval: false, canSchedule: true, canImportRecipients: true, dailyQuota: null, monthlyQuota: null } : settings ? { canSend: settings.canSend, requiresApproval: settings.requiresApproval, canSchedule: settings.canSchedule, canImportRecipients: settings.canImportRecipients, dailyQuota: settings.dailyQuota, monthlyQuota: settings.monthlyQuota } : { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null };
+    // Editors and Analysts never send or add contacts, whatever is stored.
+    const permissions = !can(c, 'campaigns.send') ? { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null } : c.isAdmin ? { canSend: true, requiresApproval: false, canSchedule: true, canImportRecipients: true, dailyQuota: null, monthlyQuota: null } : settings ? { canSend: settings.canSend, requiresApproval: settings.requiresApproval, canSchedule: settings.canSchedule, canImportRecipients: settings.canImportRecipients, dailyQuota: settings.dailyQuota, monthlyQuota: settings.monthlyQuota } : { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null };
     const pick = (statuses: string[]) => campaigns.filter((x: any) => statuses.includes(x.status)).map((x: any) => ({ id: x.id, name: x.name, status: x.status, statusText: CAMPAIGN_STATUS_TEXT[x.status] || x.status, mine: x.ownerUserId === c.userId }));
     return {
       role: c.role, permissions,
@@ -96,11 +98,16 @@ export class CompanyInsightsService {
     };
   }
 
+  /**
+   * Delivery reports. Owners, Administrators and Analysts see every campaign in the company; Campaign Managers
+   * and Editors see the campaigns they own or were added to (Phase C). Numbers only, never contacts.
+   */
   async reports(c: CompanyContext, q: Record<string, string> = {}) {
-    requireAdmin(c); requireCompanyFeature(c, 'company.reports');
+    requireCapability(c, 'reports.own'); requireCompanyFeature(c, 'company.reports');
     const days = q.days === '7' ? 7 : q.days === '90' ? 90 : 30;
     const since = new Date(Date.now() - days * DAY_MS);
-    const jobs = await this.db.campaignSendJob.findMany({ where: { workspaceId: c.workspaceId, dispatchScope: 'CAMPAIGN', createdAt: { gte: since }, state: { in: [...SENT_STATES, 'QUEUED', 'RUNNING'] } }, include: { campaign: { select: { id: true, name: true, ownerUserId: true } } }, orderBy: { createdAt: 'desc' }, take: 200 });
+    const scope = can(c, 'reports.company') ? {} : { campaign: { OR: [{ ownerUserId: c.userId }, { assignments: { some: { userId: c.userId, removedAt: null } } }] } };
+    const jobs = await this.db.campaignSendJob.findMany({ where: { workspaceId: c.workspaceId, dispatchScope: 'CAMPAIGN', createdAt: { gte: since }, state: { in: [...SENT_STATES, 'QUEUED', 'RUNNING'] }, ...scope }, include: { campaign: { select: { id: true, name: true, ownerUserId: true } } }, orderBy: { createdAt: 'desc' }, take: 200 });
     const ids = jobs.map((j: any) => j.id);
     const count = (extra: any) => this.db.campaignRecipient.groupBy({ by: ['jobId'], where: { workspaceId: c.workspaceId, jobId: { in: ids }, ...extra }, _count: { _all: true } });
     const [total, accepted, delivered, bounced, unsubscribed] = await Promise.all([count({}), count({ acceptedAt: { not: null } }), count({ deliveredAt: { not: null } }), count({ bouncedAt: { not: null } }), count({ unsubscribedAt: { not: null } })]);
@@ -112,7 +119,7 @@ export class CompanyInsightsService {
     const byPerson = new Map<string, any>();
     for (const r of campaigns) { const p = byPerson.get(r.sentBy) || { name: r.sentBy, campaigns: 0, recipients: 0, delivered: 0, bounced: 0, unsubscribed: 0 }; p.campaigns++; for (const k of ['recipients', 'delivered', 'bounced', 'unsubscribed'] as const) p[k] += r[k]; byPerson.set(r.sentBy, p); }
     const totals = campaigns.reduce((t: any, r: any) => { for (const k of ['recipients', 'accepted', 'delivered', 'bounced', 'unsubscribed'] as const) t[k] += r[k]; return t; }, { campaigns: campaigns.length, recipients: 0, accepted: 0, delivered: 0, bounced: 0, unsubscribed: 0 });
-    return { days, totals, campaigns, people: [...byPerson.values()].sort((a, b) => b.recipients - a.recipients) };
+    return { days, scope: can(c, 'reports.company') ? 'company' : 'mine', totals, campaigns, people: [...byPerson.values()].sort((a, b) => b.recipients - a.recipients) };
   }
 
   /** Full audit log for admins: company events in plain sentences, engine events with a readable name. */

@@ -69,8 +69,8 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    for(const actor of ['outsider','staff']){const r=await request(actor,'/company/'+company.id);assert.equal(r.status,404,'non-members get not-found');}
    assert.equal((await request('owner','/company/'+individual.id)).status,404,'an individual workspace is not a company');
    assert.equal((await request('owner','/company/not-a-uuid')).status,404);
-   await db.membership.create({data:{workspaceId:company.id,userId:employeeId,role:'EDITOR'}});
-   const emp=await good('employee','/company/'+company.id);assert.equal(emp.me.role,'EMPLOYEE');assert.equal(emp.counts,undefined);assert.equal(emp.profile.postalAddress,undefined,'employees see only the public profile');
+   await db.membership.create({data:{workspaceId:company.id,userId:employeeId,role:'CAMPAIGN_MANAGER'}});
+   const emp=await good('employee','/company/'+company.id);assert.equal(emp.me.role,'CAMPAIGN_MANAGER');assert.equal(emp.counts,undefined);assert.equal(emp.profile.postalAddress,undefined,'employees see only the public profile');
    const denied=await request('employee','/company/'+company.id+'/profile','PATCH',{legalName:'Hacked',version:1});assert.equal(denied.status,403);assert.equal(denied.data.code,'COMPANY_ADMIN_REQUIRED');
    assert.equal((await request('owner','/company/'+company.id+'/profile','PATCH',{legalName:'Acme Limited'})).status,409,'a version is required');
    const updated=await good('owner','/company/'+company.id+'/profile','PATCH',{name:'Acme',legalName:'Acme Limited',version:1});assert.equal(updated.company.name,'Acme');assert.equal(updated.profile.legalName,'Acme Limited');assert.equal(updated.profile.version,2);
@@ -175,7 +175,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const denied=await request('employee',ap,'POST',{localPart:'x',domainId:company.id,kind:'SHARED',sharedReason:'Marketing team inbox'});assert.equal(denied.status,403);assert.equal(denied.data.code,'COMPANY_ADMIN_REQUIRED');
    const domain=(await good('owner',dp)).domains.find(d=>d.domain==='mail.acme.example.test');
    let d=await good('owner',dp+'/'+domain.id+'/check','POST');for(let i=0;i<3&&!d.usable;i++){await resetLimits();d=await good('owner',dp+'/'+domain.id+'/check','POST');}assert.equal(d.usable,true,JSON.stringify(d.technical));
-   let list=await good('owner',ap);assert.equal(list.canCreate,true);assert.deepEqual(list.connectedDomains.map(x=>x.domain),['mail.acme.example.test']);assert.ok(list.people.some(p=>p.userId===employeeId&&p.role==='EMPLOYEE'));assert.equal(list.hasPostalAddress,true);
+   let list=await good('owner',ap);assert.equal(list.canCreate,true);assert.deepEqual(list.connectedDomains.map(x=>x.domain),['mail.acme.example.test']);assert.ok(list.people.some(p=>p.userId===employeeId&&p.role==='CAMPAIGN_MANAGER'));assert.equal(list.hasPostalAddress,true);
    assert.equal((await request('owner',ap,'POST',{localPart:'news',domainId:domain.id,kind:'SHARED'})).status,400,'a shared address needs a reason');
    assert.equal((await request('owner',ap,'POST',{localPart:'bad address',domainId:domain.id,kind:'SHARED',sharedReason:'Marketing team inbox'})).status,400);
    const news2=await request('owner',ap,'POST',{localPart:'news',domainId:(await good('owner',dp)).domains.find(x=>x.domain==='news.acme.example.test').id,kind:'SHARED',sharedReason:'Marketing team inbox'});assert.equal(news2.status,409);assert.equal(news2.data.code,'DOMAIN_NOT_CONNECTED','addresses only on connected domains');
@@ -243,9 +243,9 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const offAddr=await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test',addressIds:[hello.id]});assert.equal(offAddr.status,409);assert.equal(offAddr.data.code,'ADDRESS_NOT_AVAILABLE');
    const member=await request('owner',cp+'/invitations','POST',{email:'co-employee@example.test'});assert.equal(member.status,409);assert.equal(member.data.code,'ALREADY_MEMBER');
    const inv=await good('owner',cp+'/invitations','POST',{email:'Co-NewHire@example.test',canSend:true,requiresApproval:false,dailyQuota:100,addressIds:[team.id]});
-   assert.equal(inv.email,'co-newhire@example.test');assert.equal(inv.role,'EMPLOYEE');assert.deepEqual(inv.permissions,{canSend:true,requiresApproval:false,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addresses:1});assert.ok(inv.developmentInviteToken);
+   assert.equal(inv.email,'co-newhire@example.test');assert.equal(inv.role,'CAMPAIGN_MANAGER');assert.deepEqual(inv.permissions,{canSend:true,requiresApproval:false,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addresses:1});assert.ok(inv.developmentInviteToken);
    const again=await request('owner',cp+'/invitations','POST',{email:'co-newhire@example.test'});assert.equal(again.status,409);assert.equal(again.data.code,'ALREADY_INVITED');
-   let people=await good('owner',cp+'/employees');assert.deepEqual(people.invitations.map(i=>[i.email,i.role,i.permissions.addresses]),[['co-newhire@example.test','EMPLOYEE',1]]);assert.equal(people.seatsUsed,3);
+   let people=await good('owner',cp+'/employees');assert.deepEqual(people.invitations.map(i=>[i.email,i.role,i.permissions.addresses]),[['co-newhire@example.test','CAMPAIGN_MANAGER',1]]);assert.equal(people.seatsUsed,3);
    await register(app,good,'newhire',{email:'co-newhire@example.test',password:pw,name:'New Hire'});const newhireId=await userId('co-newhire@example.test');
    assert.equal((await request('employee','/invitations/accept','POST',{token:inv.developmentInviteToken})).status,400,'only the invited person can accept');
    const accepted=await good('newhire','/invitations/accept','POST',{token:inv.developmentInviteToken});assert.equal(accepted.kind,'COMPANY');assert.equal(accepted.workspaceId,company.id);
@@ -277,7 +277,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('admin',cp+'/employees/'+employeeId+'/suspend','POST')).status,409);
    assert.equal((await good('admin',cp+'/employees/'+employeeId+'/reactivate','POST')).status,'ACTIVE');
    const listAsAdmin=await good('admin',cp+'/employees');assert.equal(listAsAdmin.people.find(x=>x.userId===ownerId).manageable,false);assert.equal(listAsAdmin.people.find(x=>x.userId===employeeId).manageable,true);
-   const demoted=await good('owner',cp+'/employees/'+adminId+'/role','POST',{role:'EMPLOYEE'});assert.equal(demoted.role,'EMPLOYEE');assert.equal(demoted.permissions.canSend,pol.policy.defaultCanSend,'a demoted admin starts from the company defaults');
+   const demoted=await good('owner',cp+'/employees/'+adminId+'/role','POST',{role:'EMPLOYEE'});assert.equal(demoted.role,'CAMPAIGN_MANAGER','the old name EMPLOYEE is still accepted');assert.equal(demoted.permissions.canSend,pol.policy.defaultCanSend,'a demoted admin starts from the company defaults');
    assert.equal((await request('admin',cp+'/employees')).status,403,'the demoted admin lost admin access');
    const lastOwner=await request('owner',cp+'/employees/'+ownerId+'/role','POST',{role:'EMPLOYEE'});assert.equal(lastOwner.status,403);
    // Removal moves campaigns and recipient lists to another member.
@@ -304,7 +304,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    // Activity feed: plain sentences, admins only.
    assert.equal((await request('employee',cp+'/activity')).status,403);
    const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
-   assert.ok(feed.includes('New Hire joined the company as an employee.'),feed.join('\n'));
+   assert.ok(feed.includes('New Hire joined the company as a campaign manager.'),feed.join('\n'));
    assert.ok(feed.some(x=>/^Company owner removed New Hire and moved their campaigns, lists and contacts to Company employee\.$/.test(x)),feed.join('\n'));
    assert.ok(feed.includes('Company admin suspended Company employee.'));
    assert.ok(feed.every(x=>!/company\.[a-z]|undefined|null|EDITOR|workspace/i.test(x)),'no technical words in the feed');
@@ -334,9 +334,9 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const empShare=await request('employee',cp+'/lists','POST',{name:'Shared by employee',visibility:'COMPANY'});assert.equal(empShare.status,403,'employees cannot share lists');assert.equal(empShare.data.code,'COMPANY_ADMIN_REQUIRED');
    assert.equal((await request('employee',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'})).status,403);
    assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id),'another employee cannot see a private list');
-   assert.ok(!(await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id),'R-14: admins do not see an employee’s private list unless the employee shares');
+   assert.ok((await good('owner',cp+'/lists')).lists.some(l=>l.id===list.id),'Phase C: the company Owner sees every member’s lists (company-wide contacts); Administrators keep R-14 (phase-b B13, phase-c C4)');
    let ownerList=await good('owner',cp+'/lists','POST',{name:'Everyone',kind:'ALL'});assert.equal(ownerList.visibility,'PRIVATE','admin lists start private too');assert.equal(ownerList.kind,'ALL');
-   const notOwn=await request('owner',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(notOwn.status,404,'an admin cannot share (or even find) an employee’s private list');
+   const notOwn=await request('owner',cp+'/lists/'+list.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(notOwn.status,403,'Phase C: the Owner can see an employee’s list but never share it');assert.equal(notOwn.data.code,'LIST_SHARE_OWN_ONLY');
    ownerList=await good('owner',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'COMPANY'});assert.equal(ownerList.visibility,'COMPANY');
    assert.ok((await good('admin',cp+'/lists')).lists.some(l=>l.id===ownerList.id),'company lists are visible to employees');
    assert.equal((await request('admin',cp+'/lists/'+ownerList.id+'/visibility','POST',{visibility:'PRIVATE'})).status,403);
@@ -433,7 +433,8 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
   await t.test('A6: admin overview, reports and the audit log',async()=>{
    const cp='/company/'+company.id;
    await resetLimits();
-   for(const r of ['/overview','/reports','/audit'])assert.equal((await request('employee',cp+r)).status,403,r);
+   for(const r of ['/overview','/audit'])assert.equal((await request('employee',cp+r)).status,403,r);
+   assert.equal((await good('employee',cp+'/reports')).scope,'mine','Phase C: every role has reports, scoped to their own campaigns');
    assert.equal((await request('outsider',cp+'/overview')).status,404);
    let o=await good('owner',cp+'/overview');
    assert.deepEqual(o.checklist.map(x=>[x.key,x.done]),[['company',true],['domain',true],['allowed',true],['approved',true],['address',true],['people',true]]);
@@ -473,7 +474,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    await resetLimits();
    await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:employeeId}},data:{dailyQuota:50}});
    const me=await good('employee',cp+'/me');
-   assert.equal(me.role,'EMPLOYEE');assert.deepEqual([me.permissions.canSend,me.permissions.requiresApproval,me.permissions.dailyQuota],[true,true,50]);
+   assert.equal(me.role,'CAMPAIGN_MANAGER');assert.deepEqual([me.permissions.canSend,me.permissions.requiresApproval,me.permissions.dailyQuota],[true,true,50]);
    assert.ok(me.addresses.ready>=1);assert.ok(me.campaigns.total>=2,'own campaigns, including reassigned ones');assert.ok(me.campaigns.approved.some(x=>x.name==='Winter news'&&x.statusText));
    assert.equal(me.usage.dailyLimit,50);assert.equal(me.usage.companyDailyLimit,500);assert.equal(me.sendingIncluded,true);
    const ownerMe=await good('owner',cp+'/me');assert.equal(ownerMe.permissions.requiresApproval,false);assert.equal(ownerMe.usage.dailyLimit,null);
@@ -523,16 +524,14 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    assert.equal((await request('employee',cp+'/contacts/'+theirs.id,'PATCH',{firstName:'Hacked'})).status,404);
    assert.equal((await request('employee',cp+'/contacts/'+theirs.id+'/remove','POST')).status,404);
    assert.equal((await request('outsider',cp+'/contacts')).status,404);
-   // Admin oversight (R-14): their own contacts by default; other people's only when those people share them, read-only.
-   let view=await good('owner',cp+'/contacts');assert.equal(view.total,0);assert.equal(view.viewing,ownerId);
-   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,0,'nobody shares yet');assert.deepEqual(view.people,[]);
-   assert.equal((await request('owner',cp+'/contacts?owner='+employeeId)).status,403);
-   await good('employee',cp+'/contacts/sharing','POST',{shared:true});
-   view=await good('owner',cp+'/contacts?owner=all');assert.equal(view.total,1);assert.ok(view.contacts.every(c=>!c.mine));
-   assert.deepEqual(view.people.map(p=>[p.userId,p.contacts]),[[employeeId,1]]);
+   // Phase C: the company Owner manages every member's contacts (company-wide), with no sharing needed. Administrators
+   // keep R-14 (their own, plus read-only views of members who share): covered in phase-b B13 and phase-c C4.
+   let view=await good('owner',cp+'/contacts');assert.equal(view.total,0);assert.equal(view.viewing,ownerId);assert.equal(view.companyWide,true);
+   view=await good('owner',cp+'/contacts?owner=all');assert.ok(view.contacts.some(c=>c.firstName==='Sam'),'the Owner sees everyone without sharing');assert.ok(view.contacts.every(c=>!c.mine));
+   assert.ok(view.people.some(p=>p.userId===employeeId&&p.contacts===1));
    assert.deepEqual((await good('owner',cp+'/contacts?owner='+employeeId)).contacts.map(c=>c.firstName),['Sam']);
-   assert.equal((await request('owner',cp+'/contacts?owner='+secondId)).status,403,'a member who does not share stays private');
-   assert.equal((await request('owner',cp+'/contacts/'+added.id,'PATCH',{firstName:'X'})).status,404,'admins cannot change an employee’s contacts');
+   await good('employee',cp+'/contacts/sharing','POST',{shared:true});
+   assert.equal((await request('owner',cp+'/contacts?owner='+secondId)).status,200,'the Owner can look at a member who does not share');
    // Manual list + file import into it.
    const spring=await good('employee',cp+'/lists','POST',{name:'May list'});assert.equal(spring.kind,'MANUAL');assert.equal(spring.canAddContacts,true);assert.equal(spring.canReceive,0);
    const file=csv('Email,First name,Last name\nalice@example.test,Alice,A\nbad-email,X,Y\nALICE@example.test,Dup,Dup\nbob@example.test,Bob,B\nshared@example.test,S,S\n,No,Email\n');

@@ -9,14 +9,14 @@ import { addressStatus } from './addresses.service';
 import { companyListAccess, companyListAllowed, sharedContactOwners } from '../sending/company-rules';
 import { compileRules } from '../audience/rules';
 import { consentWhere } from '../audience/audience.service';
-import { campaignVisibility, listVisibility, requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { campaignVisibility, can, listVisibility, requireAdmin, requireCapability, requireCompanyFeature, type CompanyContext } from './company-access';
 import { LIST_TAG_PREFIX, lockListNames, manualListTag, ownerListNameTaken, sharedListNameTaken } from './contact-lists';
 import { CompanyService } from './company.service';
 import { companyCopy, dispatchText } from './copy';
 import { bad, body, uuid, version } from './validate';
 
 type Visibility = 'PRIVATE' | 'COMPANY';
-const ACTIONS = ['request-approval', 'approve', 'reject', 'schedule', 'unschedule', 'send', 'pause', 'resume', 'cancel'] as const;
+const ACTIONS = ['request-approval', 'approve', 'reject', 'schedule', 'unschedule', 'send', 'pause', 'resume', 'cancel', 'delete'] as const;
 type Action = typeof ACTIONS[number];
 const ACTIVE_JOBS = ['PREPARING', 'QUEUED', 'RUNNING', 'PAUSED'];
 
@@ -53,7 +53,7 @@ function translate(e: unknown): never {
     const known: [RegExp, string, number?][] = [
       [/No consented, subscribed audience/, companyCopy.noAudience], [/Approve the current revision|valid approval for this revision/, companyCopy.needsApprovalFirst],
       [/Select a sender/, companyCopy.chooseSender], [/freeze audience rules/, companyCopy.chooseList], [/Sender identification, postal address/, companyCopy.senderDetailsMissing],
-      [/dispatch job already exists|already has a dispatch job/, companyCopy.alreadySending], [/Campaign changed|changed\. Reload|Campaign version/i, companyCopy.campaignChanged, 409],
+      [/dispatch job already exists|already has a dispatch job/, companyCopy.alreadySending], [/before archiving|cannot be archived/, companyCopy.cannotDeleteSent, 409], [/Campaign changed|changed\. Reload|Campaign version/i, companyCopy.campaignChanged, 409],
     ];
     for (const [re, text, status] of known) if (re.test(m)) bad(text, status ?? e.getStatus());
   }
@@ -82,17 +82,26 @@ export class CompanyCampaignsService {
     return row;
   }
 
+  /**
+   * What this person may do with one campaign (Phase C roles). Owners and Administrators: every campaign.
+   * Campaign Managers: their own and those they were added to, sending within their per-person settings.
+   * Editors: the content of their own and assigned campaigns, never recipients, sender or sending.
+   * Analysts: read only.
+   */
   private rights(c: CompanyContext, row: any, settings: any) {
     const mine = row.ownerUserId === c.userId;
     const collaborator = row.assignments?.some((a: any) => a.userId === c.userId);
-    const canEdit = c.isAdmin || mine || !!collaborator;
-    const employeeSend = !!settings?.canSend;
+    const works = c.isAdmin || ((mine || !!collaborator) && can(c, 'campaigns.create'));
+    const managerSend = c.role === 'CAMPAIGN_MANAGER' && !!settings?.canSend;
+    const canManage = c.isAdmin || (mine && can(c, 'campaigns.create'));
     return {
-      canEdit, canManage: c.isAdmin || mine,
-      canApprove: c.isAdmin || (mine && employeeSend && !settings?.requiresApproval),
-      canSend: canEdit && (c.isAdmin || employeeSend),
-      canSchedule: canEdit && (c.isAdmin || (employeeSend && !!settings?.canSchedule)),
-      needsAdminApproval: !c.isAdmin && (!employeeSend || !!settings?.requiresApproval),
+      canEdit: works, canManage, canDelete: canManage,
+      canChooseAudience: works && can(c, 'campaigns.audience'),
+      canRequestApproval: works && can(c, 'campaigns.send'),
+      canApprove: c.isAdmin || (mine && managerSend && !settings?.requiresApproval),
+      canSend: works && (c.isAdmin || managerSend),
+      canSchedule: works && (c.isAdmin || (managerSend && !!settings?.canSchedule)),
+      needsAdminApproval: can(c, 'campaigns.send') && !c.isAdmin && (!managerSend || !!settings?.requiresApproval),
     };
   }
 
@@ -113,13 +122,15 @@ export class CompanyCampaignsService {
 
   async create(c: CompanyContext, input: unknown) {
     requireCompanyFeature(c, 'company.access');
+    requireCapability(c, 'campaigns.create');
     const b = body(input, ['name', 'visibility']);
     const visibility: Visibility = b.visibility === undefined ? (c.isAdmin ? 'COMPANY' : 'PRIVATE') : b.visibility;
     if (visibility !== 'PRIVATE' && visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
     const profile = await this.db.companyProfile.findUnique({ where: { workspaceId: c.workspaceId } });
-    const created: any = await engine(() => this.campaigns.create(c.workspaceId, c.userId, { name: typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 200) : 'Untitled campaign', senderName: profile?.legalName || '', document: companyDocument('', '') }));
-    await this.db.campaign.update({ where: { id: created.id }, data: { ownerUserId: c.userId, visibility } });
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.created', { campaignId: created.id, visibility });
+    // Phase C (O2): campaign, owner, visibility and the company record are written in one transaction, so a
+    // failure never leaves an ownerless draft behind.
+    const created: any = await engine(() => this.campaigns.create(c.workspaceId, c.userId, { name: typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 200) : 'Untitled campaign', senderName: profile?.legalName || '', document: companyDocument('', '') },
+      { ownerUserId: c.userId, visibility, within: (tx, campaignId) => this.company.audit(tx, c.workspaceId, c.userId, 'campaign.created', { campaignId, visibility }) }));
     return this.detail(c, created.id);
   }
 
@@ -176,6 +187,11 @@ export class CompanyCampaignsService {
 
   /** The addresses and lists this person can choose in the editor. */
   async options(c: CompanyContext) {
+    // Editors and Analysts never choose recipients or a sender address.
+    if (!can(c, 'campaigns.audience')) {
+      const people = can(c, 'campaigns.create') ? await this.db.membership.findMany({ where: { workspaceId: c.workspaceId, status: 'ACTIVE', userId: { not: c.userId } }, include: { user: { select: { email: true, displayName: true } } } }) : [];
+      return { addresses: [], lists: [], people: people.map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email })) };
+    }
     const visible = await this.visibleLists(c);
     const [senders, lists, members] = await Promise.all([
       this.db.senderAddress.findMany({ where: c.isAdmin ? { workspaceId: c.workspaceId, disabledAt: null } : { workspaceId: c.workspaceId, disabledAt: null, grants: { some: { userId: c.userId, revokedAt: null } } }, orderBy: { email: 'asc' } }),
@@ -196,6 +212,9 @@ export class CompanyCampaignsService {
     const settings = await this.settings(c);
     if (!this.rights(c, row, settings).canEdit) bad(companyCopy.campaignReadOnly, 403, 'CAMPAIGN_READ_ONLY');
     const b = body(input, ['name', 'subject', 'preheader', 'senderName', 'replyTo', 'senderAddressId', 'segmentId', 'heading', 'message', 'version']);
+    // Phase C: Editors prepare the message only. Sending an unchanged value back is fine; changing it is not.
+    const changes = (value: unknown, current: unknown) => value !== undefined && ((value || null) !== (current || null));
+    if (!this.rights(c, row, settings).canChooseAudience && (changes(b.segmentId, row.segmentId) || changes(b.senderAddressId, row.senderAddressId))) bad(companyCopy.editorContentOnly, 403, 'COMPANY_ROLE_NOT_ALLOWED');
     const patch: Record<string, unknown> = { version: version(b.version) };
     for (const k of ['name', 'subject', 'preheader', 'senderName', 'replyTo'] as const) if (b[k] !== undefined) patch[k] = b[k];
     if (b.senderAddressId !== undefined && b.senderAddressId !== null && b.senderAddressId !== '') {
@@ -228,7 +247,7 @@ export class CompanyCampaignsService {
 
   async setVisibility(c: CompanyContext, id: unknown, input: unknown) {
     const row = await this.find(c, id);
-    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
+    if (!this.rights(c, row, null).canManage) bad(companyCopy.campaignOwnerOrAdmin, 403);
     const b = body(input, ['visibility']);
     if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
     await this.db.campaign.update({ where: { id: row.id }, data: { visibility: b.visibility } });
@@ -238,7 +257,7 @@ export class CompanyCampaignsService {
 
   async assign(c: CompanyContext, id: unknown, input: unknown, add: boolean) {
     const row = await this.find(c, id);
-    if (!(c.isAdmin || row.ownerUserId === c.userId)) bad(companyCopy.campaignOwnerOrAdmin, 403);
+    if (!this.rights(c, row, null).canManage) bad(companyCopy.campaignOwnerOrAdmin, 403);
     const b = body(input, ['userId']);
     const userId = uuid(b.userId, companyCopy.assignInvalid, 400);
     const m = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId } } });
@@ -261,6 +280,16 @@ export class CompanyCampaignsService {
     const b = body(input ?? {}, ['version', 'comments', 'localDateTime', 'timezone', 'idempotencyKey', 'scheduled']);
     const a = action as Action;
     if (!r.canEdit) bad(companyCopy.campaignReadOnly, 403, 'CAMPAIGN_READ_ONLY');
+    if (a === 'delete') {
+      // Archive (the engine keeps the history); only drafts, changes requested, cancelled or never-sent campaigns.
+      if (!r.canDelete) bad(companyCopy.campaignOwnerOrAdmin, 403);
+      if (!Number.isSafeInteger(b.version)) bad(companyCopy.invalidRequest, 400, 'VERSION_REQUIRED');
+      await engine(() => this.campaigns.remove(c.workspaceId, row.id, c.userId, { version: b.version }));
+      await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.deleted', { campaignId: row.id, campaignName: row.name, ownerUserId: row.ownerUserId });
+      return { ok: true, deleted: true };
+    }
+    // Phase C: Editors and Analysts never ask for approval, send, schedule, pause, resume or cancel.
+    requireCapability(c, 'campaigns.send');
     if (a === 'approve') {
       if (!c.isAdmin) {
         const pending = await this.db.campaignApproval.findFirst({ where: { workspaceId: c.workspaceId, campaignId: row.id, status: 'REQUESTED' }, orderBy: { createdAt: 'desc' } });
@@ -311,6 +340,7 @@ export class CompanyCampaignsService {
   }
 
   async lists(c: CompanyContext) {
+    requireCapability(c, 'contacts.use');
     const rows = await this.db.segment.findMany({ where: await this.visibleLists(c) as any, orderBy: { name: 'asc' }, take: 200 });
     const name = await this.names(rows.map((r: any) => r.ownerUserId));
     const counts = await this.listCounts(rows);
@@ -324,6 +354,7 @@ export class CompanyCampaignsService {
 
   async createList(c: CompanyContext, input: unknown) {
     requireCompanyFeature(c, 'company.access');
+    requireCapability(c, 'contacts.use');
     const b = body(input, ['name', 'description', 'kind', 'visibility']);
     const kind = b.kind ?? 'MANUAL';
     if (kind !== 'ALL' && kind !== 'MANUAL') bad(companyCopy.listKindInvalid);

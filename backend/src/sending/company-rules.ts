@@ -5,9 +5,10 @@
 // Only COMPANY workspaces are affected; for every other workspace these functions return the
 // neutral result after one lookup, and the existing individual-workspace rules apply unchanged.
 //
-// Who may dispatch: an active Owner or Admin, or an active employee (EDITOR) with `canSend`.
-// Who may approve:  an active Owner or Admin, or the employee themselves when they have
-//                   `canSend` and `requiresApproval = false` and approve their own request.
+// Who may dispatch: an active Owner or Admin, or an active Campaign Manager with `canSend` (Phase C).
+//                   Editors and Analysts never dispatch, whatever their settings say.
+// Who may approve:  an active Owner or Admin, or a Campaign Manager when they have `canSend` and
+//                   `requiresApproval = false` and approve their own request.
 // Access:           the company must hold the `company.sending` feature (preview or plan).
 // Privacy:          the frozen list must be limited to one member's private contacts.
 // Limits:           employee daily and 30-day limits, company daily and 30-day limits
@@ -18,6 +19,14 @@ type Tx = any;
 export const DAY_MS = 86_400_000;
 export const MONTH_MS = 30 * DAY_MS;
 export type CompanyBucket = { key: string; max: number; ms: number; code: string };
+
+const COMPANY_ADMIN_ROLES = ['OWNER', 'ADMIN'];
+/** Phase C: whether a company member may dispatch (or approve) given their role and per-person settings.
+ *  The engine's general operator list is NOT used for company workspaces: there a Campaign Manager is
+ *  governed by their company settings, and Editors and Analysts never send. */
+export function companyMayDispatch(role: string | null | undefined, settingsAllow: boolean) {
+  return !!role && (COMPANY_ADMIN_ROLES.includes(role) || (role === 'CAMPAIGN_MANAGER' && settingsAllow));
+}
 
 const min = (...v: (number | null | undefined)[]) => { const n = v.filter((x): x is number => typeof x === 'number'); return n.length ? Math.min(...n) : null; };
 
@@ -44,7 +53,7 @@ export async function companyBuckets(tx: Tx, job: { workspaceId: string; actorUs
   const companyMonth = min(policy?.companyMonthlyLimit, entitlement.monthlySendLimit);
   if (companyDay !== null) buckets.push({ key: 'company-day:' + w, max: companyDay, ms: DAY_MS, code: 'COMPANY_DAILY_LIMIT_REACHED' });
   if (companyMonth !== null) buckets.push({ key: 'company-month:' + w, max: companyMonth, ms: MONTH_MS, code: 'COMPANY_MONTHLY_LIMIT_REACHED' });
-  if (member?.role === 'EDITOR') {
+  if (member?.role === 'CAMPAIGN_MANAGER') {
     const s = await settingsFor(tx, w, job.actorUserId);
     if (s?.dailyQuota) buckets.push({ key: `company-member-day:${w}:${job.actorUserId}`, max: s.dailyQuota, ms: DAY_MS, code: 'EMPLOYEE_DAILY_LIMIT_REACHED' });
     if (s?.monthlyQuota) buckets.push({ key: `company-member-month:${w}:${job.actorUserId}`, max: s.monthlyQuota, ms: MONTH_MS, code: 'EMPLOYEE_MONTHLY_LIMIT_REACHED' });
@@ -89,7 +98,8 @@ export async function sharedContactOwners(tx: Tx, workspaceId: string): Promise<
  *  the campaign editor.
  *  - A list an active admin shares with the company (company-managed contacts): any campaign.
  *  - A private list: only its owner's own campaigns (PB-1), and (R-14) only dispatched by the owner, unless
- *    the owner explicitly shares their contacts. Being an admin or a collaborator never grants access. */
+ *    the owner explicitly shares their contacts or (Phase C) the company Owner dispatches. Being an Admin or
+ *    a collaborator never grants access by itself. */
 export async function companyListAccess(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined, actor?: string | null): Promise<'OK' | 'NOT_ALLOWED' | 'NOT_SHARED'> {
   if (typeof segmentId !== 'string' || !segmentId) return 'NOT_ALLOWED';
   const seg = await tx.segment.findFirst({ where: { id: segmentId, workspaceId }, select: { ownerUserId: true, visibility: true } });
@@ -100,7 +110,11 @@ export async function companyListAccess(tx: Tx, workspaceId: string, segmentId: 
   }
   if (!campaignOwner || listOwner !== campaignOwner) return 'NOT_ALLOWED';
   if (!actor || actor === listOwner) return 'OK';
-  return await privateContactsShared(tx, workspaceId, listOwner) ? 'OK' : 'NOT_SHARED';
+  if (await privateContactsShared(tx, workspaceId, listOwner)) return 'OK';
+  // Phase C: the Owner manages every member's contacts, so the Owner may send a member's own campaign to that
+  // member's own list without the member sharing. Still never another person's campaign (rule above).
+  const a = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: actor } } });
+  return a?.status === 'ACTIVE' && a.role === 'OWNER' ? 'OK' : 'NOT_SHARED';
 }
 export async function companyListAllowed(tx: Tx, workspaceId: string, segmentId: unknown, listOwner: string, campaignOwner: string | null | undefined, actor?: string | null) {
   return await companyListAccess(tx, workspaceId, segmentId, listOwner, campaignOwner, actor) === 'OK';
@@ -138,7 +152,7 @@ export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): 
   // Phase B: a schedule armed earlier fires only while the person who armed it may still schedule.
   if (job.campaign?.status === 'SCHEDULED' && job.actorUserId) {
     const m = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId: job.actorUserId } } });
-    if (m?.role === 'EDITOR' && !actor?.canSchedule) errors.push('COMPANY_SCHEDULE_NOT_ALLOWED');
+    if (m && !COMPANY_ADMIN_ROLES.includes(m.role) && !(m.role === 'CAMPAIGN_MANAGER' && actor?.canSchedule)) errors.push('COMPANY_SCHEDULE_NOT_ALLOWED');
   }
   const actorCanSend = !!actor?.canSend;
   const reviewer = job.approval?.reviewedBy;

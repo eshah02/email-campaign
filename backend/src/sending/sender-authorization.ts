@@ -187,9 +187,9 @@ export class SenderGrants {
       const member = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: w, userId } } });
       // Same response for "not in this workspace" and "unknown user": no cross-workspace probing.
       if (!member || member.status !== 'ACTIVE') fail('This person is not an active member of this workspace.', 404);
-      // Company Campaign Sending: company employees are workspace EDITORs whose sending is governed by the company
-      // module (CompanyMemberSettings), so they may hold sender grants in COMPANY workspaces only.
-      if (!SENDER_GRANT_ROLES.includes(member.role) && !(member.role === 'EDITOR' && (await tx.workspace.findUnique({ where: { id: w }, select: { kind: true } }))?.kind === 'COMPANY')) fail('Only Owners, Admins and Campaign Managers can send campaigns. Change this member\'s role before granting sender access.', 409);
+      // Company Campaign Sending (Phase C): company senders are Owners, Admins and Campaign Managers, the same roles
+      // as everywhere else. Company Editors and Analysts never send, so they never hold a sender grant.
+      if (!SENDER_GRANT_ROLES.includes(member.role)) fail('Only Owners, Admins and Campaign Managers can send campaigns. Change this member\'s role before granting sender access.', 409);
       const address = normalizeSenderEmail(sender.email);
       if (type === 'PERSONAL') {
         if (sender.assignedUserId !== userId) fail('A personal mailbox can only be granted to the member it is assigned to.', 409);

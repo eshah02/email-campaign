@@ -5,7 +5,8 @@ type Event = { action: string; actorUserId: string | null; metadata: any };
 
 const count = (n: unknown) => n === 1 ? '1 contact' : `${typeof n === 'number' ? n.toLocaleString('en-US') : 'some'} contacts`;
 const campaign = (m: any) => typeof m?.campaignName === 'string' && m.campaignName ? `the campaign “${m.campaignName}”` : 'a campaign';
-const role = (r: unknown) => r === 'ADMIN' ? 'an admin' : 'an employee';
+// Older records say EMPLOYEE (the pre-Phase C name for a Campaign Manager).
+const role = (r: unknown) => ({ OWNER: 'the owner', ADMIN: 'an admin', CAMPAIGN_MANAGER: 'a campaign manager', EMPLOYEE: 'a campaign manager', EDITOR: 'an editor', ANALYST: 'an analyst' } as Record<string, string>)[String(r)] || 'a member';
 const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'a later date';
 
 export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => string> = {
@@ -49,13 +50,15 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.campaign.pause': (a, m) => `${a} paused ${campaign(m)}.`,
   'company.campaign.resume': (a, m) => `${a} resumed ${campaign(m)}.`,
   'company.campaign.cancel': (a, m) => `${a} cancelled ${campaign(m)}.`,
+  'company.campaign.deleted': (a, m) => `${a} deleted ${campaign(m)}.`,
   'company.list.created': (a, m) => m?.name ? `${a} created the recipient list “${m.name}”.` : `${a} created a recipient list.`,
   'company.list.contacts_added': (a, m) => `${a} added ${count(m?.count)} to ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
   'company.list.contacts_removed': (a, m) => `${a} removed ${count(m?.count)} from ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
   'company.contact.added': a => `${a} added a contact.`,
   'company.contacts.sharing_changed': (a, m) => m?.shared ? `${a} shared their contacts with company admins and campaign collaborators.` : `${a} stopped sharing their contacts.`,
-  'company.contact.private_viewed': (a, m, n) => m?.allMembers ? `${a} looked at the contacts of everyone who shares them.` : `${a} looked at the shared contacts of ${n.person(m?.userId)}.`,
-  'company.contact.removed': a => `${a} deleted a contact.`,
+  'company.contact.private_viewed': (a, m, n) => m?.companyWide ? (m?.allMembers ? `${a} looked at everyone’s contacts.` : `${a} looked at the contacts of ${n.person(m?.userId)}.`) : m?.allMembers ? `${a} looked at the contacts of everyone who shares them.` : `${a} looked at the shared contacts of ${n.person(m?.userId)}.`,
+  'company.contact.removed': (a, m, n) => m?.userId ? `${a} deleted one of ${n.person(m.userId)}’s contacts.` : `${a} deleted a contact.`,
+  'company.contact.member_contact_updated': (a, m, n) => `${a} changed one of ${n.person(m?.userId)}’s contacts.`,
   'company.contact.imported': (a, m) => `${a} imported a file and added ${count(m?.added)}.`,
   'company.suppression.added': a => `${a} added an address to the company do-not-email list.`,
   'company.suppression.removed': a => `${a} took an address off the company do-not-email list.`,

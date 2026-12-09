@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Database } from '../database';
 import { SendingSetupService } from '../sending/sending-setup.service';
 import { SenderGrants, effectiveMailboxType, personalOwnerConfirmed, sharedMailboxConfirmed } from '../sending/sender-authorization';
-import { requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { companyRole, requireAdmin, requireCompanyFeature, roleCan, type CompanyContext } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { staffSenderConfirmation } from './entitlement';
@@ -47,7 +47,7 @@ export class CompanyAddressesService {
 
   private async people(c: CompanyContext) {
     const rows = await this.db.membership.findMany({ where: { workspaceId: c.workspaceId, status: 'ACTIVE' }, select: { userId: true, role: true, user: { select: { email: true, displayName: true } } }, orderBy: { joinedAt: 'asc' } });
-    return rows.map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email, email: m.user.email, role: m.role === 'OWNER' ? 'OWNER' : m.role === 'ADMIN' ? 'ADMIN' : 'EMPLOYEE' }));
+    return rows.map((m: any) => ({ userId: m.userId, name: m.user.displayName || m.user.email, email: m.user.email, role: companyRole(m.role), canSend: roleCan(companyRole(m.role), 'campaigns.send') }));
   }
 
   async list(c: CompanyContext) {
@@ -91,6 +91,8 @@ export class CompanyAddressesService {
       ownerUserId = uuid(b.ownerUserId, companyCopy.addressOwnerInvalid, 400);
       const member = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: ownerUserId } } });
       if (!member || member.status !== 'ACTIVE') bad(companyCopy.addressOwnerInvalid);
+      // Phase C: Editors and Analysts never send, so they never get a sender address.
+      if (!roleCan(companyRole(member.role), 'campaigns.send')) bad(companyCopy.addressRoleCannotSend, 409, 'ROLE_CANNOT_SEND');
     } else {
       reason = text(b.sharedReason, companyCopy.addressReasonInvalid, 500, { required: true });
       if (reason.length < 10) bad(companyCopy.addressReasonInvalid);
@@ -128,6 +130,8 @@ export class CompanyAddressesService {
     const s = await this.sender(c, id);
     const b = body(input, ['userId']);
     const userId = uuid(b.userId, companyCopy.addressPersonInvalid, 400);
+    const member = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId } } });
+    if (member && !roleCan(companyRole(member.role), 'campaigns.send')) bad(companyCopy.addressRoleCannotSend, 409, 'ROLE_CANNOT_SEND');
     const kind = effectiveMailboxType(s);
     await this.grants.grant(c.workspaceId, c.userId, s.id, kind === 'SHARED' ? { userId, kind, confirmShared: true } : { userId, kind });
     await this.company.audit(this.db, c.workspaceId, c.userId, 'address.assigned', { senderId: s.id, userId });

@@ -110,8 +110,11 @@ export class MemberAdmin {
    * lose their owner confirmation but stay assigned (never silently transferred: an administrator
    * must reclassify them explicitly), their pending invitations to this workspace expire, and their
    * Google connections in this workspace are disconnected after the removal commits.
+   *
+   * `within` (Phase C, O2) runs inside the same transaction after the membership is deleted, so a caller can
+   * move the member's work and write its records atomically: if it throws, the member is not removed.
    */
-  async remove(w: string, actorUserId: string, memberId: string, raw: any) {
+  async remove<T = undefined>(w: string, actorUserId: string, memberId: string, raw: any, within?: (tx: Tx, removed: { id: string; userId: string; role: string; email: string }) => Promise<T>, txOptions?: { maxWait?: number; timeout?: number }) {
     if (raw?.confirm !== true) fail(400, 'Confirm that this member should be removed from the workspace.');
     const result = await this.db.$transaction(async (tx: Tx) => {
       const { target } = await this.locked(tx, w, actorUserId, id(memberId, 'member'));
@@ -125,16 +128,17 @@ export class MemberAdmin {
       const deleted = await tx.membership.deleteMany({ where: { id: target.id, workspaceId: w } });
       if (deleted.count !== 1) fail(409, 'This member changed. Refresh and try again.');
       await this.audit(tx, w, actorUserId, 'member.removed', { memberId: target.id, userId: target.userId, role: target.role, endedSenderGrants: senderGrants, cancelledConfirmations, personalSendersAwaitingReassignment: personalSenders, expiredInvitations, googleConnections: connections.length });
-      return { id: target.id, userId: target.userId, endedSenderGrants: senderGrants, cancelledConfirmations, personalSendersAwaitingReassignment: personalSenders, expiredInvitations, connectionIds: connections.map((c: any) => c.id) };
-    });
+      const extra = within ? await within(tx, { id: target.id, userId: target.userId, role: target.role, email: target.user.email }) : undefined;
+      return { id: target.id, userId: target.userId, endedSenderGrants: senderGrants, cancelledConfirmations, personalSendersAwaitingReassignment: personalSenders, expiredInvitations, connectionIds: connections.map((c: any) => c.id), extra };
+    }, txOptions);
     // The member can no longer dispatch through any connection: Gmail requires the connecting user as
     // the dispatching member. Disconnecting also clears the stored credentials and revokes them.
     let googleDisconnected = 0; const googleFailures: string[] = [];
     for (const connectionId of result.connectionIds) {
       try { await this.google!.disconnect(w, connectionId, actorUserId); googleDisconnected++; } catch { googleFailures.push(connectionId); }
     }
-    const { connectionIds, ...summary } = result;
-    return { removed: true, ...summary, googleDisconnected, googleDisconnectFailures: googleFailures.length };
+    const { connectionIds, extra, ...summary } = result;
+    return { removed: true as const, ...summary, googleDisconnected, googleDisconnectFailures: googleFailures.length, extra: extra as T };
   }
 
   async revokeInvitation(w: string, actorUserId: string, invitationId: string) {

@@ -27,7 +27,7 @@ export class CompanyService {
     const memberships = await this.db.membership.findMany({ where: { userId, status: 'ACTIVE', workspace: { kind: 'COMPANY' } }, select: { role: true, workspace: { select: { id: true, name: true, createdAt: true } } }, orderBy: { joinedAt: 'asc' } });
     const companies = await Promise.all(memberships.map(async (m: any) => {
       const role = companyRole(m.role);
-      return { id: m.workspace.id, name: m.workspace.name, role, isAdmin: role !== 'EMPLOYEE', createdAt: m.workspace.createdAt, access: entitlementSummary(await resolveEntitlement(this.db, m.workspace.id)) };
+      return { id: m.workspace.id, name: m.workspace.name, role, isAdmin: role === 'OWNER' || role === 'ADMIN', createdAt: m.workspace.createdAt, access: entitlementSummary(await resolveEntitlement(this.db, m.workspace.id)) };
     }));
     return { enabled: true, isPlatformStaff: staff, companies };
   }

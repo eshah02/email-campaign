@@ -72,6 +72,9 @@ const REVIEWABLE = ['IN_REVIEW', 'PENDING_APPROVAL', 'APPROVED', 'SCHEDULED', 'R
 export async function reassignMember(tx: any, workspaceId: string, from: string, to: string, fromName: string) {
   const now = new Date();
   await lockListNames(tx, workspaceId);
+  // Phase C (O2): the heir's contact lock, taken last (members -> list names -> contacts), so a contact add by
+  // the heir waits for the transfer instead of racing it.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'company-contacts:' + workspaceId + ':' + to}))`;
   const contacts = await transferContacts(tx, workspaceId, from, to);
   const campaigns = (await tx.campaign.updateMany({ where: { workspaceId, ownerUserId: from }, data: { ownerUserId: to } })).count;
   const moving = await tx.segment.findMany({ where: { workspaceId, ownerUserId: from }, select: { id: true, name: true }, orderBy: { createdAt: 'asc' } });

@@ -15,8 +15,9 @@ test('address status follows the sending engine confirmation rules',()=>{
   for(const v of Object.values(ADDRESS_STATUS_TEXT))assert.doesNotMatch(v.title+' '+v.detail,/\b(sender identity|grant|relay|workspace|classif)/i);
 });
 
-test('company employees may hold sender grants only in company workspaces',()=>{
+test('Phase C: company senders hold grants through the standard sender roles; company Editors and Analysts never do',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/sending/sender-authorization.ts'),'utf8');
-  assert.match(src,/!SENDER_GRANT_ROLES\.includes\(member\.role\) && !\(member\.role === 'EDITOR' && \(await tx\.workspace\.findUnique\(\{ where: \{ id: w \}, select: \{ kind: true \} \}\)\)\?\.kind === 'COMPANY'\)\) fail\(/);
+  assert.match(src,/if \(!SENDER_GRANT_ROLES\.includes\(member\.role\)\) fail\(/,'no company exception: Campaign Managers are already sender roles');
+  assert.doesNotMatch(src,/member\.role === 'EDITOR'/,'the pre-Phase C company Employee (EDITOR) exception is gone');
   assert.match(src,/export const SENDER_GRANT_ROLES = \['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'\];/,'the role list itself is unchanged');
 });

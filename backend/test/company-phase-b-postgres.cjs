@@ -120,14 +120,16 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    assert.ok(!(await good('admin',cp+'/campaign-options')).lists.some(l=>l.id===l1.id||l.id===l2.id),'admins only pick their own or shared lists');
    let d=await good('emp2',cp+'/campaigns/'+c2.id,'PATCH',{segmentId:l2.id,version:c2.version});
    d=await good('admin',cp+'/campaigns/'+c2.id,'PATCH',{name:'Renamed by admin',segmentId:l2.id,version:d.version});assert.equal(d.segmentId,l2.id,'an admin can still edit an employee campaign that uses the employee’s own list');
-   for(const route of ['/overview','/reports','/audit','/employees','/policy'])status(await request('emp1',cp+route),403,undefined,route);
+   for(const route of ['/overview','/audit','/employees','/policy'])status(await request('emp1',cp+route),403,undefined,route);
+   assert.equal((await good('emp1',cp+'/reports')).scope,'mine','Phase C: reports cover only the person’s own campaigns');
    const act=await request('emp1',cp+'/activity');if(act.status===200)assert.ok(act.data.items.every(i=>!/@/.test(i.text)));else assert.equal(act.status,403);
    const theirs=await good('outsider',op+'/contacts','POST',{email:'theirs@example.test',...ok});const theirList=await good('outsider',op+'/lists','POST',{name:'Their list',kind:'MANUAL'});const theirCampaign=await good('outsider',op+'/campaigns','POST',{name:'Theirs'});
    for(const [m,route,body] of [['GET',op+'/contacts'],['GET',op+'/do-not-email'],['POST',op+'/contacts',{email:'x@example.test',...ok}],['GET',op+'/campaigns/'+theirCampaign.id]])status(await request('emp1',route,m,body),404,undefined,route);
    status(await request('emp1',cp+'/contacts/'+theirs.id,'PATCH',{firstName:'x'}),404);status(await request('emp1',cp+'/contacts/'+theirs.id+'/remove','POST'),404);
    status(await request('emp1',cp+'/lists/'+theirList.id+'/contacts','POST',{contactIds:[e1.id]}),404);
    status(await request('owner',cp+'/campaigns/'+theirCampaign.id),404);status(await request('owner',cp+'/campaigns/'+c1.id,'PATCH',{segmentId:theirList.id,version:c1.version}),403);
-   status(await request('owner',cp+'/contacts?owner='+ids.outsider),403,'PRIVATE_CONTACTS_NOT_SHARED','admin oversight never crosses companies');
+   status(await request('owner',cp+'/contacts?owner='+ids.outsider),404,'PERSON_NOT_FOUND','Owner oversight never crosses companies');
+   status(await request('admin',cp+'/contacts?owner='+ids.outsider),403,'PRIVATE_CONTACTS_NOT_SHARED','admin oversight never crosses companies');
    for(const [m,s] of [['GET','/suppressions'],['POST','/suppressions'],['GET','/contacts'],['POST','/contacts/import'],['GET','/segments']])status(await request('owner','/workspaces/'+company.id+s,m,m==='POST'?{}:undefined),404,'COMPANY_WORKSPACE_ROUTE',s);
    await good('owner','/workspaces/'+individual.id+'/contacts','POST',{email:'legacy@example.test'});
    const legacy=await db.contact.findFirstOrThrow({where:{workspaceId:individual.id,normalizedEmail:'legacy@example.test'}});assert.equal(legacy.ownerKey,'','individual workspaces keep one shared contact base');
@@ -468,8 +470,9 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    const sees=async(who,q)=>request(who,cp+'/contacts'+q);
    const shareState=async()=>(await good('emp1',cp+'/contacts')).sharing.shared;
    assert.equal(await shareState(),false,'private by default');
-   // Not shared: admins and collaborators get nothing, directly or indirectly.
-   for(const who of ['owner','admin']){
+   // Not shared: admins and collaborators get nothing, directly or indirectly. (Phase C: the company Owner is the
+   // exception and manages everyone's contacts; checked just below and in company-phase-c-postgres.)
+   for(const who of ['admin']){
     status(await sees(who,'?owner='+ids.emp1),403,'PRIVATE_CONTACTS_NOT_SHARED','admin without sharing: '+who);
     const all=await good(who,cp+'/contacts?owner=all&q=r14');assert.equal(all.total,0,'search never reaches unshared contacts');
     assert.ok(!all.people.some(p=>p.userId===ids.emp1),'no per-person count for members who do not share');
@@ -478,7 +481,9 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    for(const who of ['emp2','outsider'])assert.notEqual((await sees(who,'?owner='+ids.emp1)).status,200,'collaborator / other company: '+who);
    assert.equal((await good('emp2',cp+'/campaigns/'+c.id)).listBlocked,true,'the collaborator is told they cannot send it');
    assert.equal((await good('emp1',cp+'/campaigns/'+c.id)).listBlocked,false,'the owner can');
-   for(const actor of [ids.emp2,ids.admin,ids.owner])assert.ok((await engine(actor)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'engine refuses dispatch by '+actor);
+   for(const actor of [ids.emp2,ids.admin])assert.ok((await engine(actor)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'engine refuses dispatch by '+actor);
+   assert.ok(!(await engine(ids.owner)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'Phase C: the company Owner may dispatch the member\u2019s own campaign to the member\u2019s own list');
+   assert.ok((await good('owner',cp+'/contacts?owner='+ids.emp1)).contacts.some(x=>x.email==='r14-private@example.test'),'Phase C: the Owner sees a member\u2019s contacts without sharing');
    assert.ok(!(await engine(ids.emp1)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'the owner may dispatch');
    // Only the member controls sharing, with exact input.
    status(await request('emp1',cp+'/contacts/sharing','POST',{shared:true,userId:ids.emp2}),400,undefined,'unknown fields are refused');
@@ -487,24 +492,25 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    await good('emp2',cp+'/contacts/sharing','POST',{shared:false});assert.equal(await shareState(),false,'a colleague cannot change someone else\u2019s sharing');
    // The employee authorizes access.
    const on=await good('emp1',cp+'/contacts/sharing','POST',{shared:true});assert.equal(on.shared,true);assert.ok(on.since);
-   assert.ok((await good('owner',cp+'/contacts?owner='+ids.emp1)).contacts.some(x=>x.email==='r14-private@example.test'),'admin can look (read only) once shared');
-   assert.ok((await good('owner',cp+'/contacts?owner=all')).people.some(p=>p.userId===ids.emp1&&p.contacts>=1));
+   assert.ok((await good('admin',cp+'/contacts?owner='+ids.emp1)).contacts.some(x=>x.email==='r14-private@example.test'),'admin can look (read only) once shared');
+   assert.ok((await good('admin',cp+'/contacts?owner=all')).people.some(p=>p.userId===ids.emp1&&p.contacts>=1));
    assert.ok((await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id&&!l.canAddContacts));
-   status(await request('owner',cp+'/contacts/'+(await good('owner',cp+'/contacts?owner='+ids.emp1)).contacts[0].id,'PATCH',{firstName:'X'}),404,undefined,'still read only');
+   status(await request('admin',cp+'/contacts/'+(await good('admin',cp+'/contacts?owner='+ids.emp1)).contacts[0].id,'PATCH',{firstName:'X'}),404,undefined,'still read only for admins');
    assert.ok(!(await engine(ids.emp2)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'the collaborator may now dispatch the owner\u2019s campaign');
    assert.equal((await good('emp2',cp+'/campaigns/'+c.id)).listBlocked,false);
    const ca=await good('admin',cp+'/campaigns','POST',{name:'R14 admin campaign'});
    status(await request('admin',cp+'/campaigns/'+ca.id,'PATCH',{segmentId:list.id,version:ca.version}),403,'LIST_NOT_VISIBLE','sharing never lets an admin use the list in their own campaign');
-   status(await request('outsider',op+'/contacts?owner='+ids.emp1),403,'PRIVATE_CONTACTS_NOT_SHARED','sharing never crosses companies');
+   status(await request('outsider',op+'/contacts?owner='+ids.emp1),404,'PERSON_NOT_FOUND','sharing never crosses companies (the other company’s Owner: not a member there)');
    assert.ok(!(await good('outsider',op+'/contacts?owner=all')).contacts.some(x=>x.email==='r14-private@example.test'));
    // Audited: the sharing change and each look at someone else's contacts.
    assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contacts.sharing_changed',actorUserId:ids.emp1}}),1);
-   assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed',actorUserId:ids.owner}})>=1);
+   assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed',actorUserId:ids.admin}})>=1);
+   assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed',actorUserId:ids.owner}})>=1,'the Owner\u2019s look is recorded too');
    const feed=(await good('owner',cp+'/activity')).items.map(i=>i.text);
-   assert.ok(feed.some(x=>/^Eve One shared their contacts/.test(x))&&feed.some(x=>/^Olive Owner looked at the shared contacts of Eve One\.$/.test(x)),feed.slice(0,8).join('\n'));
+   assert.ok(feed.some(x=>/^Eve One shared their contacts/.test(x))&&feed.some(x=>/^Ada Admin looked at the shared contacts of Eve One\.$/.test(x))&&feed.some(x=>/^Olive Owner looked at the contacts of Eve One\.$/.test(x)),feed.slice(0,8).join('\n'));
    // Revoking applies immediately.
    await good('emp1',cp+'/contacts/sharing','POST',{shared:false});
-   status(await sees('owner','?owner='+ids.emp1),403,'PRIVATE_CONTACTS_NOT_SHARED','revoked: no more access');
+   status(await sees('admin','?owner='+ids.emp1),403,'PRIVATE_CONTACTS_NOT_SHARED','revoked: no more access');
    assert.ok(!(await good('admin',cp+'/lists')).lists.some(l=>l.id===list.id));
    assert.ok((await engine(ids.emp2)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'revoked: the next dispatch step refuses');
    assert.equal((await good('owner',cp+'/activity')).items.some(i=>/^Eve One stopped sharing their contacts\.$/.test(i.text)),true);
@@ -599,7 +605,8 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    const resumeCodes=async actor=>{try{await sending.control(company.id,c.id,actor,'resume');return ['RESUMED'];}catch(e){return (e.getResponse?.().errors||[]).map(x=>x.code);}};
    try{
     // M1: an admin resuming must pass the private-contacts rule as themselves, not as the employee who started the send.
-    for(const actor of [ids.owner,ids.admin])assert.ok((await resumeCodes(actor)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'administrative resume refused without sharing: '+actor);
+    assert.ok((await resumeCodes(ids.admin)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'administrative resume refused without sharing (admin)');
+    assert.ok(!(await resumeCodes(ids.owner)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'Phase C: the company Owner may resume (company-wide contact management)');
     assert.ok(!(await resumeCodes(ids.emp1)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'the employee may resume their own send');
     await good('emp1',cp+'/contacts/sharing','POST',{shared:true});
     try{assert.ok(!(await resumeCodes(ids.admin)).includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED'),'with sharing on, the admin is not refused for privacy');}

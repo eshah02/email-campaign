@@ -3,7 +3,7 @@ import { Database } from '../database';
 import { importEmail, parseImportFile } from '../import-file';
 import { SendingService } from '../sending/sending.service';
 import { sharedContactOwners } from '../sending/company-rules';
-import { requireAdmin, requireCompanyFeature, type CompanyContext } from './company-access';
+import { can, requireAdmin, requireCapability, requireCompanyFeature, type CompanyContext } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { bad, body, text, uuid } from './validate';
@@ -40,9 +40,11 @@ export class CompanyContactsService {
 
   private settings(c: CompanyContext) { return this.db.companyMemberSettings.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } } }); }
 
-  /** Admins always may add contacts; employees need "Can add and import contacts". */
+  /** Owners and Administrators always may add contacts; Campaign Managers need "Can add and import contacts";
+   *  Editors and Analysts never have contacts (Phase C). */
   private async requireAddRight(c: CompanyContext) {
     requireCompanyFeature(c, 'company.access');
+    requireCapability(c, 'contacts.use');
     if (c.isAdmin) return;
     const s = await this.settings(c);
     if (!s?.canImportRecipients) bad(companyCopy.noContactPermission, 403, 'NO_CONTACT_PERMISSION');
@@ -83,6 +85,7 @@ export class CompanyContactsService {
 
   /** R-14: a member explicitly shares (or stops sharing) their own private contacts. Only the member can change it. */
   async setSharing(c: CompanyContext, input: unknown) {
+    requireCapability(c, 'contacts.use');
     const b = body(input, ['shared']);
     if (typeof b.shared !== 'boolean') bad(companyCopy.invalidRequest);
     const now = new Date(), key = { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } };
@@ -96,12 +99,18 @@ export class CompanyContactsService {
    *  `owner` = a member who explicitly shares their contacts, or "all" = everyone who shares. Private contacts of
    *  members who do not share are never returned, counted per person or searchable by anyone else. */
   async list(c: CompanyContext, q: Record<string, string> = {}) {
+    requireCapability(c, 'contacts.use');
     let ownerFilter: string | null = c.userId;
-    const shared = c.isAdmin ? (await sharedContactOwners(this.db, c.workspaceId)).filter(id => id !== c.userId) : [];
+    // Phase C: the Owner manages every member's contacts (company-wide); Administrators keep R-14 (members who share).
+    const companyWide = can(c, 'contacts.companyWide');
+    const others = companyWide ? (await this.db.membership.findMany({ where: { workspaceId: c.workspaceId }, select: { userId: true } })).map((m: any) => m.userId as string)
+      : c.isAdmin ? await sharedContactOwners(this.db, c.workspaceId) : [];
+    const shared = others.filter(id => id !== c.userId);
     if (q.owner && q.owner !== c.userId) {
       requireAdmin(c);
       ownerFilter = q.owner === 'all' ? null : uuid(q.owner, companyCopy.contactOwnerInvalid, 400);
-      if (ownerFilter && !shared.includes(ownerFilter)) bad(companyCopy.contactsNotShared, 403, 'PRIVATE_CONTACTS_NOT_SHARED');
+      // For the Owner every member is in `shared`, so anyone else is simply not a member of this company.
+      if (ownerFilter && !shared.includes(ownerFilter)) companyWide ? bad(companyCopy.personNotFound, 404, 'PERSON_NOT_FOUND') : bad(companyCopy.contactsNotShared, 403, 'PRIVATE_CONTACTS_NOT_SHARED');
     }
     const page = Math.max(1, Math.min(10000, Number.parseInt(q.page || '1', 10) || 1));
     const where: any = ownerFilter ? { workspaceId: c.workspaceId, ownerKey: ownerFilter } : { workspaceId: c.workspaceId, ownerKey: { in: [c.userId, ...shared] } };
@@ -133,7 +142,7 @@ export class CompanyContactsService {
       people = shared.map(id => ({ ...n(id), contacts: count.get(id) ?? 0 })).sort((a: any, b: any) => a.name.localeCompare(b.name));
     }
     // R-14: looking at someone else's shared contacts is recorded in the company's activity.
-    if (ownerFilter !== c.userId && (ownerFilter || shared.length)) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.private_viewed', ownerFilter ? { userId: ownerFilter } : { allMembers: true, members: shared.length });
+    if (ownerFilter !== c.userId && (ownerFilter || shared.length)) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.private_viewed', { ...(ownerFilter ? { userId: ownerFilter } : { allMembers: true, members: shared.length }), ...(companyWide ? { companyWide: true } : {}) });
     const mySettings = c.isAdmin ? await this.settings(c) : settings;
     return {
       contacts: rows.map((r: any) => {
@@ -152,12 +161,15 @@ export class CompanyContactsService {
       canAdd: c.isAdmin || !!settings?.canImportRecipients,
       people,
       sharing: { shared: !!mySettings?.contactsShared, since: mySettings?.contactsShared ? mySettings.contactsSharedAt : null },
+      companyWide, canManageOthers: companyWide,
     };
   }
 
+  /** A contact this person may change: their own, or (Phase C) any member's for the company Owner. */
   private async contact(c: CompanyContext, id: unknown) {
+    requireCapability(c, 'contacts.use');
     const contactId = uuid(id, companyCopy.contactNotFound, 404);
-    const row = await this.db.contact.findFirst({ where: { id: contactId, workspaceId: c.workspaceId, ownerKey: c.userId } });
+    const row = await this.db.contact.findFirst({ where: can(c, 'contacts.companyWide') ? { id: contactId, workspaceId: c.workspaceId, ownerKey: { not: '' } } : { id: contactId, workspaceId: c.workspaceId, ownerKey: c.userId } });
     if (!row) bad(companyCopy.contactNotFound, 404);
     return row;
   }
@@ -238,6 +250,8 @@ export class CompanyContactsService {
     if (b.firstName !== undefined) data.firstName = text(b.firstName, companyCopy.contactNameInvalid, NAME_MAX) || null;
     if (b.lastName !== undefined) data.lastName = text(b.lastName, companyCopy.contactNameInvalid, NAME_MAX) || null;
     await this.db.contact.update({ where: { id: row.id }, data });
+    // The Owner changing a member's contact is recorded, so the member can see it happened.
+    if (row.ownerKey !== c.userId) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.member_contact_updated', { contactId: row.id, userId: row.ownerKey, fields: Object.keys(data) });
     return { ok: true };
   }
 
@@ -245,7 +259,7 @@ export class CompanyContactsService {
   async remove(c: CompanyContext, id: unknown) {
     const row = await this.contact(c, id);
     await this.db.contact.delete({ where: { id: row.id } });
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.removed', { contactId: row.id });
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.removed', { contactId: row.id, ...(row.ownerKey !== c.userId ? { userId: row.ownerKey } : {}) });
     return { ok: true };
   }
 

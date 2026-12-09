@@ -31,17 +31,40 @@ test('entitlement resolves only an unrevoked grant inside its window and drops u
 
 test('preview limits follow the approved defaults (3 domains, 90 days)',()=>{assert.equal(E.PREVIEW_LIMITS.maxDomains,3);assert.equal(E.PREVIEW_LIMITS.maxDays,90);});
 
-test('company roles map onto workspace roles and admin and owner checks are enforced',()=>{
-  assert.equal(A.companyRole('OWNER'),'OWNER');assert.equal(A.companyRole('ADMIN'),'ADMIN');assert.equal(A.companyRole('EDITOR'),'EMPLOYEE');assert.equal(A.companyRole('ANALYST'),'EMPLOYEE');
-  const emp={workspaceId:'w',userId:'u',isAdmin:false,isOwner:false},adm={workspaceId:'w',userId:'a',isAdmin:true,isOwner:false};
-  throwsWith(()=>A.requireAdmin(emp),'COMPANY_ADMIN_REQUIRED',403);A.requireAdmin(adm);throwsWith(()=>A.requireOwner(adm),'COMPANY_OWNER_REQUIRED',403);
+test('Phase C: company roles are the five workspace roles; unknown values get the least access',()=>{
+  for(const r of ['OWNER','ADMIN','CAMPAIGN_MANAGER','EDITOR','ANALYST'])assert.equal(A.companyRole(r),r);
+  assert.equal(A.companyRole('SOMETHING_ELSE'),'ANALYST');assert.equal(A.companyRole(''),'ANALYST');
+  const ctx=(role,extra={})=>({workspaceId:'w',userId:'u',role,isAdmin:role==='OWNER'||role==='ADMIN',isOwner:role==='OWNER',...extra});
+  throwsWith(()=>A.requireAdmin(ctx('CAMPAIGN_MANAGER')),'COMPANY_ADMIN_REQUIRED',403);A.requireAdmin(ctx('ADMIN'));throwsWith(()=>A.requireOwner(ctx('ADMIN')),'COMPANY_OWNER_REQUIRED',403);
+  throwsWith(()=>A.requireCapability(ctx('EDITOR'),'campaigns.send'),'COMPANY_ROLE_NOT_ALLOWED',403);A.requireCapability(ctx('CAMPAIGN_MANAGER'),'campaigns.send');
 });
 
-test('visibility helpers scope employees to their own or assigned rows and admins to the company',()=>{
-  const emp={workspaceId:'w',userId:'u',isAdmin:false},adm={workspaceId:'w',userId:'a',isAdmin:true};
-  assert.deepEqual(A.campaignVisibility(adm),{workspaceId:'w'});
-  assert.deepEqual(A.campaignVisibility(emp),{workspaceId:'w',OR:[{ownerUserId:'u'},{assignments:{some:{userId:'u',removedAt:null}}}]});
+test('Phase C permission matrix: Owner everything; Admin operations; Campaign Manager the campaign lifecycle; Editor content; Analyst read only',()=>{
+  const can=(role,cap)=>A.roleCan(role,cap);
+  const caps=Object.keys(A.CAPABILITIES);
+  for(const cap of caps)assert.equal(can('OWNER',cap),true,'Owner must have '+cap);
+  for(const cap of caps)assert.equal(can('ADMIN',cap),cap!=='contacts.companyWide','Admin '+cap);
+  const expect={
+    CAMPAIGN_MANAGER:['reports.own','campaigns.create','campaigns.audience','campaigns.send','contacts.use'],
+    EDITOR:['reports.own','campaigns.create'],
+    ANALYST:['reports.company','reports.own'],
+  };
+  for(const [role,allowed] of Object.entries(expect))for(const cap of caps)assert.equal(can(role,cap),allowed.includes(cap),`${role} ${cap}`);
+  // Optional roles are never required: everything an Editor or Analyst can do, an Owner, Admin and (for campaign work) a Campaign Manager can do too.
+  for(const cap of [...expect.EDITOR,...expect.ANALYST])assert.ok(can('OWNER',cap)&&can('ADMIN',cap));
+  for(const cap of expect.EDITOR)assert.ok(can('CAMPAIGN_MANAGER',cap));
+  assert.deepEqual([...A.ADMIN_MANAGED_ROLES],['CAMPAIGN_MANAGER','EDITOR','ANALYST'],'Admins never manage Owners or Admins');
+  assert.deepEqual([...A.SETTINGS_ROLES],['CAMPAIGN_MANAGER']);
+});
+
+test('visibility helpers: Owner and Admin see the company; others their own or assigned rows; the Owner sees every member list',()=>{
+  const ctx=(role,userId='u')=>({workspaceId:'w',userId,role,isAdmin:role==='OWNER'||role==='ADMIN',isOwner:role==='OWNER'});
+  const emp=ctx('CAMPAIGN_MANAGER'),adm=ctx('ADMIN','a'),own=ctx('OWNER','o');
+  assert.deepEqual(A.campaignVisibility(adm),{workspaceId:'w'});assert.deepEqual(A.campaignVisibility(own),{workspaceId:'w'});
+  for(const r of ['CAMPAIGN_MANAGER','EDITOR','ANALYST'])assert.deepEqual(A.campaignVisibility(ctx(r)),{workspaceId:'w',OR:[{ownerUserId:'u'},{assignments:{some:{userId:'u',removedAt:null}}}]});
   assert.deepEqual(A.listVisibility(emp),{workspaceId:'w',OR:[{ownerUserId:'u'},{visibility:'COMPANY',ownerUserId:{not:null}}]});
+  assert.deepEqual(A.listVisibility(adm,['x']),{workspaceId:'w',OR:[{ownerUserId:'a'},{visibility:'COMPANY',ownerUserId:{not:null}},{ownerUserId:{in:['x']}}]},'R-14 for admins');
+  assert.deepEqual(A.listVisibility(own),{workspaceId:'w',ownerUserId:{not:null}},'Phase C: Owner sees every member list');
   assert.deepEqual(A.identityVisibility(emp),{workspaceId:'w',grants:{some:{userId:'u',revokedAt:null}}});
   for(const f of [A.campaignVisibility,A.listVisibility,A.identityVisibility])assert.equal(f(emp).workspaceId,'w');
 });
@@ -50,11 +73,15 @@ test('company context hides non-members, inactive members and individual workspa
   const prev=process.env.COMPANY_MODULE_ENABLED;process.env.COMPANY_MODULE_ENABLED='true';
   try{
     const id='00000000-0000-4000-8000-000000000001',grants={findFirst:async()=>null};
-    const rows=[null,{status:'SUSPENDED',role:'EDITOR',workspace:{kind:'COMPANY'}},{status:'ACTIVE',role:'OWNER',workspace:{kind:'INDIVIDUAL'}}];
+    const rows=[null,{status:'SUSPENDED',role:'CAMPAIGN_MANAGER',workspace:{kind:'COMPANY'}},{status:'ACTIVE',role:'OWNER',workspace:{kind:'INDIVIDUAL'}}];
     for(const row of rows){await assert.rejects(A.companyContext({membership:{findUnique:async()=>row},companyEntitlementGrant:grants},id,'u'),e=>status(e)===404&&payload(e).message===companyCopy.companyNotFound);}
     await assert.rejects(A.companyContext({},'not-a-uuid','u'),e=>status(e)===404);
-    const c=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role:'EDITOR',workspace:{kind:'COMPANY'}})},companyEntitlementGrant:grants},id,'u');
-    assert.equal(c.role,'EMPLOYEE');assert.equal(c.isAdmin,false);assert.equal(c.entitlement.active,false);
+    for(const role of ['CAMPAIGN_MANAGER','EDITOR','ANALYST']){
+      const c=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role,workspace:{kind:'COMPANY'}})},companyEntitlementGrant:grants},id,'u');
+      assert.equal(c.role,role);assert.equal(c.isAdmin,false);assert.equal(c.isOwner,false);assert.equal(c.entitlement.active,false);
+    }
+    const o=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role:'OWNER',workspace:{kind:'COMPANY'}})},companyEntitlementGrant:grants},id,'u');
+    assert.equal(o.isAdmin,true);assert.equal(o.isOwner,true);
     process.env.COMPANY_MODULE_ENABLED='false';
     await assert.rejects(A.companyContext({},id,'u'),e=>status(e)===503&&payload(e).code==='COMPANY_MODULE_DISABLED');
   }finally{if(prev===undefined)delete process.env.COMPANY_MODULE_ENABLED;else process.env.COMPANY_MODULE_ENABLED=prev;}
@@ -79,5 +106,6 @@ test('legacy-route guard identifies company workspaces and caches the immutable 
 });
 
 test('company API copy is plain English without technical jargon',()=>{
-  for(const [k,v] of Object.entries(companyCopy)){assert.match(v,/^[A-Z].*[.)]$/,k);assert.doesNotMatch(v,/\b(DNS|DKIM|SPF|DMARC|API|entitlement|workspace|null|undefined|HTTP|JSON|uuid)\b/i,k);}
+  const texts=Object.entries(companyCopy).flatMap(([k,v])=>typeof v==='function'?[...Object.keys(A.CAPABILITIES),'unknown'].map(cap=>[k+':'+cap,v(cap)]):[[k,v]]);
+  for(const [k,v] of texts){assert.match(v,/^[A-Z].*[.)]$/,k);assert.doesNotMatch(v,/(DNS|DKIM|SPF|DMARC|API|entitlement|workspace|null|undefined|HTTP|JSON|uuid|CAMPAIGN_MANAGER|EDITOR|ANALYST)/i,k);}
 });
