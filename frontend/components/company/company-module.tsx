@@ -12,7 +12,15 @@ import { ContactsView } from './contacts';
 import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
-export type CompanySummary = { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; isAdmin: boolean; createdAt: string; access: CompanyAccess };
+/** Phase C company roles. Editor and Analyst are optional; a company works with only an Owner. */
+export type CompanyRole = 'OWNER' | 'ADMIN' | 'CAMPAIGN_MANAGER' | 'EDITOR' | 'ANALYST';
+/** What each role may use. The server enforces the same rules (company-access.ts); this only shapes the screens. */
+export const roleUses = (role: CompanyRole) => ({
+  contacts: role === 'OWNER' || role === 'ADMIN' || role === 'CAMPAIGN_MANAGER',
+  createCampaigns: role !== 'ANALYST',
+  addresses: role === 'OWNER' || role === 'ADMIN' || role === 'CAMPAIGN_MANAGER',
+});
+export type CompanySummary = { id: string; name: string; role: CompanyRole; isAdmin: boolean; createdAt: string; access: CompanyAccess };
 type Context = { enabled: boolean; isPlatformStaff: boolean; companies: CompanySummary[] };
 type Detail = {
   company: { id: string; name: string; createdAt: string };
@@ -156,23 +164,37 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
   useEffect(() => { load(); }, [load]);
   if (error) return <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section>;
   if (!detail) return <div className="company-loading" role="status">{copy.loading}</div>;
-  const views: { id: typeof view; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, { id: 'campaigns', label: copy.nav.campaigns }, { id: 'contacts', label: copy.nav.contacts }, { id: 'lists', label: copy.nav.lists }, ...(detail.me.isAdmin ? [{ id: 'domains' as const, label: copy.nav.domains }] : []), { id: 'addresses' as const, label: detail.me.isAdmin ? copy.nav.addresses : copy.nav.myAddresses }, ...(detail.me.isAdmin ? [{ id: 'people' as const, label: copy.nav.people }, { id: 'policy' as const, label: copy.nav.policy }, { id: 'activity' as const, label: copy.nav.activity }, { id: 'reports' as const, label: copy.nav.reports }, { id: 'audit' as const, label: copy.nav.audit }] : []), { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
+  const uses = roleUses(detail.me.role), admin = detail.me.isAdmin;
+  type View = typeof view;
+  // Two areas: day-to-day campaign sending, and company configuration (Owner and Administrators only).
+  const sending: { id: View; label: string }[] = [{ id: 'overview', label: copy.nav.overview }, { id: 'campaigns', label: copy.nav.campaigns },
+    ...(uses.contacts ? [{ id: 'contacts' as const, label: copy.nav.contacts }, { id: 'lists' as const, label: copy.nav.lists }] : []),
+    { id: 'reports', label: copy.nav.reports },
+    ...(!admin && uses.addresses ? [{ id: 'addresses' as const, label: copy.nav.myAddresses }] : [])];
+  const configuration: { id: View; label: string }[] = [
+    ...(admin ? [{ id: 'domains' as const, label: copy.nav.domains }, { id: 'addresses' as const, label: copy.nav.addresses }, { id: 'people' as const, label: copy.nav.people }, { id: 'policy' as const, label: copy.nav.policy }, { id: 'activity' as const, label: copy.nav.activity }, { id: 'audit' as const, label: copy.nav.audit }] : []),
+    { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
+  const tab = (v: { id: View; label: string }) => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>;
   return <>
     <header className="company-header">
       <div><h2 id="company-title">{detail.company.name}</h2><p className="muted">{copy.roles[detail.me.role]} · <AccessBadge access={detail.access} />{detail.access.active && detail.access.expiresAt ? <> · {copy.access.until(formatDate(detail.access.expiresAt))}</> : null}</p></div>
     </header>
-    <nav className="company-tabs" aria-label={detail.company.name}>{views.map(v => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>)}</nav>
+    <nav className="company-tabs" aria-label={detail.company.name}>
+      <div className="company-tab-group" role="group" aria-label={copy.nav.sendingGroup}><span className="company-tab-group-label" aria-hidden="true">{copy.nav.sendingGroup}</span>{sending.map(tab)}</div>
+      <div className="company-tab-group" role="group" aria-label={copy.nav.configurationGroup}><span className="company-tab-group-label" aria-hidden="true">{copy.nav.configurationGroup}</span>{configuration.map(tab)}</div>
+    </nav>
+    {!uses.contacts && <p className="company-hint" role="note">{copy.roleNotes[detail.me.role]}</p>}
     {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
     {view === 'overview' && (detail.me.isAdmin ? <AdminOverview companyId={summary.id} /> : detail.access.active ? <EmployeeOverview companyId={summary.id} companyName={detail.company.name} onCampaigns={() => setView('campaigns')} /> : <Overview detail={detail} />)}
-    {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} />}
-    {view === 'contacts' && <ContactsView key={summary.id + contactList} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} initialList={contactList} />}
-    {view === 'lists' && <ListsView companyId={summary.id} canUsePlan={detail.access.active} isAdmin={detail.me.isAdmin} onOpenContacts={id => { setContactList(id); setView('contacts'); }} />}
+    {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} canCreate={uses.createCampaigns} />}
+    {view === 'contacts' && uses.contacts && <ContactsView key={summary.id + contactList} companyId={summary.id} isAdmin={detail.me.isAdmin} isOwner={detail.me.isOwner} canUsePlan={detail.access.active} initialList={contactList} />}
+    {view === 'lists' && uses.contacts && <ListsView companyId={summary.id} canUsePlan={detail.access.active} isAdmin={detail.me.isAdmin} onOpenContacts={id => { setContactList(id); setView('contacts'); }} />}
     {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}
-    {view === 'addresses' && <AddressesView companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active && detail.access.features.includes('company.identities')} />}
+    {view === 'addresses' && uses.addresses && <AddressesView companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active && detail.access.features.includes('company.identities')} />}
     {view === 'people' && detail.me.isAdmin && <PeopleView companyId={summary.id} isOwner={detail.me.isOwner} canUsePlan={detail.access.active && detail.access.features.includes('company.employees')} />}
     {view === 'policy' && detail.me.isAdmin && <PolicyView companyId={summary.id} editable={detail.me.isAdmin} />}
     {view === 'activity' && detail.me.isAdmin && <ActivityView companyId={summary.id} />}
-    {view === 'reports' && detail.me.isAdmin && <ReportsView companyId={summary.id} />}
+    {view === 'reports' && <ReportsView companyId={summary.id} />}
     {view === 'audit' && detail.me.isAdmin && <AuditView companyId={summary.id} />}
     {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
     {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}

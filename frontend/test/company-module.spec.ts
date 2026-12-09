@@ -2,12 +2,12 @@ import {test,expect,type Page} from '@playwright/test';
 
 // Company Campaign Sending (Phase A) smoke tests against a production build with mocked APIs only.
 // Nothing leaves the browser; every write is recorded and answered by the fixture.
-type Company={id:string;name:string;role:'OWNER'|'ADMIN'|'EMPLOYEE';isAdmin:boolean;createdAt:string;access:any};
+type Company={id:string;name:string;role:'OWNER'|'ADMIN'|'CAMPAIGN_MANAGER'|'EDITOR'|'ANALYST';isAdmin:boolean;createdAt:string;access:any};
 type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:string;name:string;kind:'INDIVIDUAL'|'COMPANY'}[];writes:{method:string;path:string;body:any}[];errors:string[];domainApi?:(m:string,p:string,body:any)=>Promise<any>};
 const NO_ACCESS={active:false,source:'NONE',features:[],maxEmployees:null,maxDomains:null,dailySendLimit:null,monthlySendLimit:null,expiresAt:null};
 const PREVIEW={active:true,source:'INTERNAL_PREVIEW',features:['company.access'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:null,expiresAt:'2027-01-06T00:00:00Z'};
 const CID='11111111-1111-4111-8111-111111111111';
-const ME={role:'EMPLOYEE',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null},addresses:{total:0,ready:0},campaigns:{drafts:[],changesRequested:[],waiting:[],approved:[],total:0},usage:{today:0,dailyLimit:null,period:0,monthlyLimit:null,companyDailyLimit:null},sendingIncluded:false};
+const ME={role:'CAMPAIGN_MANAGER',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null},addresses:{total:0,ready:0},campaigns:{drafts:[],changesRequested:[],waiting:[],approved:[],total:0},usage:{today:0,dailyLimit:null,period:0,monthlyLimit:null,companyDailyLimit:null},sendingIncluded:false};
 const OVERVIEW={checklist:[{key:'company',done:true},{key:'domain',done:false},{key:'allowed',done:false},{key:'approved',done:false},{key:'address',done:false},{key:'people',done:false}],counts:{people:1,active:1,suspended:0,invitations:0,domains:0,connectedDomains:0,addresses:0,readyAddresses:0,waitingApprovals:0},campaigns:[],sending:{paused:false,today:{used:0,limit:null},period:{used:0,limit:null},people:[]}};
 
 async function fixture(page:Page,init:Partial<State>={}){
@@ -75,7 +75,7 @@ test('landing, create-company wizard, locked state and versioned settings for an
 });
 
 test('an employee sees the plain locked message and read-only settings',async({page})=>{
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:NO_ACCESS}]});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:NO_ACCESS}]});
  await page.goto('/#company');
  await expect(page.getByText('Your company does not have access to sending features yet. Please contact your company admin.')).toBeVisible();
  await expect(page.getByRole('heading',{name:'Getting started'})).toHaveCount(0);
@@ -165,7 +165,7 @@ test('Domain Connection: add a domain, follow the steps, copy records and instru
 });
 
 test('Domain Connection: employees have no Domains tab; disconnect is blocked while addresses are in use',async({page})=>{
- const emp=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ const emp=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
  await page.goto('/#company');await expect(page.getByRole('button',{name:'Company settings'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Domains'})).toHaveCount(0);expect(emp.writes).toEqual([]);
  const page2=await page.context().newPage();
@@ -180,7 +180,7 @@ test('Domain Connection: employees have no Domains tab; disconnect is blocked wh
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
 
-const PEOPLE=[{userId:'u1',name:'Owner',email:'owner@example.test',role:'OWNER'},{userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'EMPLOYEE'}];
+const PEOPLE=[{userId:'u1',name:'Owner',email:'owner@example.test',role:'OWNER'},{userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'CAMPAIGN_MANAGER'}];
 function address(over:any={}){return {id:'a1',email:'news@mail.acme.example',displayName:'Acme News',replyTo:'',domain:'mail.acme.example',kind:'SHARED',status:'NEEDS_CONFIRMATION',statusText:{title:'Needs confirmation',detail:'Send a confirmation email so we know your company controls this mailbox.'},owner:null,usable:false,version:1,assigned:[],...over};}
 
 test('Sender addresses: create a shared address, send the confirmation, give an employee access and remove it',async({page})=>{
@@ -207,7 +207,7 @@ test('Sender addresses: create a shared address, send the confirmation, give an 
  await page.getByRole('button',{name:'Give access'}).click();
  const dialog=page.getByRole('dialog');await expect(dialog.getByRole('heading',{name:'Who can send from news@mail.acme.example?'})).toBeVisible();
  await dialog.getByLabel('Person').selectOption('u2');await dialog.getByRole('button',{name:'Give access'}).click();
- await expect(page.getByText('Jane Employee')).toBeVisible();
+ await expect(page.getByText('Jane Employee',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Remove Jane Employee'}).click();await expect(page.getByText('Nobody yet')).toBeVisible();
  expect(s.writes.map(w=>w.method+' '+w.path.replace(`/api/company/${CID}`,''))).toEqual(['POST /addresses','POST /addresses/a1/send-confirmation','POST /addresses/a1/assign','POST /addresses/a1/unassign']);
  expect(s.writes[0].body).toEqual({localPart:'news',domainId:'d1',kind:'SHARED',displayName:'Acme News',sharedReason:'Marketing team inbox, managed by Jane'});
@@ -225,7 +225,7 @@ test('Sender addresses: creation is explained when no domain is connected',async
 });
 
 test('My addresses: an employee sees only usable addresses and a plain hint for their own unconfirmed one',async({page})=>{
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>p===`/api/company/${CID}/addresses`?{json:{addresses:[{...address({status:'READY',usable:true}),assigned:undefined,version:undefined},{...address({id:'a2',email:'jane@mail.acme.example',displayName:'Jane',kind:'PERSONAL',owner:PEOPLE[1],status:'WAITING_FOR_CONFIRMATION'}),assigned:undefined,version:undefined,waitingForMe:true}]}}:null});
  await page.goto('/#company');await expect(page.getByRole('button',{name:'Domains'})).toHaveCount(0);
  await page.getByRole('button',{name:'My addresses'}).click();
@@ -235,7 +235,7 @@ test('My addresses: an employee sees only usable addresses and a plain hint for 
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
 
-const PERSON=(over:any={})=>({userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'EMPLOYEE',status:'ACTIVE',joinedAt:'2026-12-01T00:00:00Z',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null,version:1},campaigns:2,addresses:1,isMe:false,manageable:true,...over});
+const PERSON=(over:any={})=>({userId:'u2',name:'Jane Employee',email:'jane@example.test',role:'CAMPAIGN_MANAGER',status:'ACTIVE',joinedAt:'2026-12-01T00:00:00Z',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null,version:1},campaigns:2,addresses:1,isMe:false,manageable:true,...over});
 const OWNER_ROW={userId:'u1',name:'Owner',email:'owner@example.test',role:'OWNER',status:'ACTIVE',joinedAt:'2026-12-01T00:00:00Z',campaigns:0,addresses:0,isMe:true,manageable:false};
 const POLICY={defaultCanSend:false,defaultRequiresApproval:true,defaultCanSchedule:true,defaultCanImport:true,defaultDailyQuota:null,defaultMonthlyQuota:null,companyDailyLimit:500,companyMonthlyLimit:null,version:3};
 
@@ -248,14 +248,14 @@ test('People: invite an employee with permissions and an address, edit permissio
    if(p===b+'/employees')return {json:{people,invitations,limits:{companyDaily:500,companyMonthly:null,accessDaily:1000,accessMonthly:null},maxPeople:25,seatsUsed:people.length+invitations.length,canInvite:true}};
    if(p===b+'/policy')return {json:{policy:POLICY,access:{dailySendLimit:1000,monthlySendLimit:null}}};
    if(p===b+'/addresses')return {json:{addresses:[address({status:'READY',usable:true}),address({id:'a2',email:'jane@mail.acme.example',kind:'PERSONAL',status:'READY'})],people:PEOPLE,connectedDomains:[],hasPostalAddress:true,canCreate:true}};
-   if(p===b+'/invitations'){invitations=[{id:'i1',email:body.email,role:'EMPLOYEE',expiresAt:'2026-12-14T00:00:00Z',permissions:{...body,addresses:1},cancellable:true}];return {status:201,json:{id:'i1',email:body.email,developmentInviteToken:'abc123'}};}
+   if(p===b+'/invitations'){invitations=[{id:'i1',email:body.email,role:'CAMPAIGN_MANAGER',expiresAt:'2026-12-14T00:00:00Z',permissions:{...body,addresses:1},cancellable:true}];return {status:201,json:{id:'i1',email:body.email,developmentInviteToken:'abc123'}};}
    if(p===b+'/employees/u2/permissions'){people=[OWNER_ROW,PERSON({permissions:{...body,version:2}})];return {json:people[1]};}
    if(p===b+'/employees/u2/suspend'){people=[OWNER_ROW,PERSON({status:'SUSPENDED'})];return {json:people[1]};}
    if(p===b+'/employees/u2/remove'){people=[OWNER_ROW];return {json:{ok:true,campaigns:2,lists:0}};}
    return null;
   }});
  await page.goto('/#company');await page.getByRole('button',{name:'People'}).click();
- await expect(page.getByText('Jane Employee')).toBeVisible();
+ await expect(page.getByText('Jane Employee',{exact:true})).toBeVisible();
  await expect(page.getByText('Cannot send yet')).toBeVisible();
  await expect(page.getByText('2 of 25 places used (people and open invitations).')).toBeVisible();
  await page.getByLabel('Email address').fill('new@example.test');
@@ -278,7 +278,7 @@ test('People: invite an employee with permissions and an address, edit permissio
  await rm.getByLabel('I understand this cannot be undone').check();await rm.getByRole('button',{name:'Remove person'}).click();
  await expect(page.getByText('Jane Employee has been removed.')).toBeVisible();
  expect(s.writes.map(w=>w.method+' '+w.path.replace(`/api/company/${CID}`,''))).toEqual(['POST /invitations','PATCH /employees/u2/permissions','POST /employees/u2/suspend','POST /employees/u2/remove']);
- expect(s.writes[0].body).toEqual({email:'new@example.test',role:'EMPLOYEE',canSend:true,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addressIds:['a1']});
+ expect(s.writes[0].body).toEqual({email:'new@example.test',role:'CAMPAIGN_MANAGER',canSend:true,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:100,monthlyQuota:null,addressIds:['a1']});
  expect(s.writes[1].body).toEqual({canSend:true,requiresApproval:false,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null,version:1});
  expect(s.writes[3].body).toEqual({confirm:true,reassignTo:'u1'});
  expect(s.errors).toEqual([]);
@@ -305,7 +305,7 @@ test('Sending rules and activity for admins; employees do not see the admin scre
  await expect(page.getByText('Jane Employee joined the company as an employee.')).toBeVisible();
  expect(s.errors).toEqual([]);
  const page2=await page.context().newPage();
- const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
  await page2.goto('/#company');await expect(page2.getByRole('button',{name:'My addresses'})).toBeVisible();
  for(const name of ['People','Sending rules','Activity'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
  expect(s2.writes).toEqual([]);expect(s2.errors).toEqual([]);
@@ -313,7 +313,7 @@ test('Sending rules and activity for admins; employees do not see the admin scre
 
 test('Joining a company with an invitation code; a bad code gets a plain explanation',async({page})=>{
  const s=await fixture(page,{domainApi:async(m,p,body)=>{
-  if(p==='/api/invitations/accept'){if(body.token!=='good-code')return {status:400,json:{message:'Invalid, expired or mismatched invitation'}};s.companies.push({id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW});return {status:201,json:{ok:true,workspaceId:CID,kind:'COMPANY'}};}
+  if(p==='/api/invitations/accept'){if(body.token!=='good-code')return {status:400,json:{message:'Invalid, expired or mismatched invitation'}};s.companies.push({id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW});return {status:201,json:{ok:true,workspaceId:CID,kind:'COMPANY'}};}
   return null;
  }});
  await page.goto('/#company');
@@ -333,7 +333,7 @@ const OPTIONS={addresses:[{id:'a1',email:'jane@mail.acme.example',displayName:'J
 
 test('Campaigns: an employee creates a private campaign, writes it, chooses an address and list, and asks for approval',async({page})=>{
  let current:any=null;
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p,body)=>{
    const b=`/api/company/${CID}`;
    if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:current?[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]:[]}};
@@ -365,7 +365,7 @@ test('Campaigns: an employee creates a private campaign, writes it, chooses an a
 test('Campaigns: a cancelled approval is explained, and shared lists show who shares them',async({page})=>{
  const current=CAMPAIGN({segmentId:'l1',subject:'Winter',notice:'The approval of this campaign was cancelled because contacts were moved to the owner of its recipient list. Check who will receive it and ask for approval again.',approvals:[{status:'INVALIDATED',requestedBy:{userId:'u1',name:'Owner'},reviewedBy:{userId:'u9',name:'Ada'},comments:'',createdAt:'2026-12-06T00:00:00Z'}]});
  const options={...OPTIONS,lists:[{id:'l1',name:'Newsletter',mine:true,visibility:'PRIVATE',ownerName:'Owner'},{id:'l2',name:'Newsletter',mine:false,visibility:'COMPANY',ownerName:'Ada Admin'}]};
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>{const b=`/api/company/${CID}`;
    if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:'DRAFT',statusText:'Draft',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
    if(p===b+'/campaign-options')return {json:options};
@@ -516,9 +516,9 @@ function contactsApi(state:{contacts:any[];canAdd:boolean;lists:any[];dne:any;pe
 test('Contacts (employee): add with agreement, import a file into a list, add people to a list and stop emailing an address',async({page})=>{
  let releaseImport=()=>{};
  const state={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true},{id:'l9',name:'Company list',kind:'ALL',mine:false}],dne:{total:3,canView:false,canRemove:false,entries:[]},importGate:new Promise<void>(r=>{releaseImport=r;})};
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
- await expect(page.getByText('Your contacts are private to you. Nobody else in your company can see them or send to them unless you choose to share them.')).toBeVisible();
+ await expect(page.getByText('Your contacts are private to you. Only your company owner can see them. Nobody else can see them or send to them unless you choose to share them.')).toBeVisible();
  await expect(page.getByText('1 of 50,000 contacts')).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Show contacts of'})).toHaveCount(0);
  // Add one contact: the button stays off until agreement is confirmed and explained.
@@ -564,7 +564,7 @@ test('Contacts (employee): add with agreement, import a file into a list, add pe
 test('Phone size (390 px): contacts and lists fit the screen; wide tables scroll inside their own box',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const state={contacts:[contact('c0','a-very-long-address-for-testing@example.test',{firstName:'Zoe'})],canAdd:true,lists:[{id:'l1',name:'Spring list',kind:'MANUAL',mine:true}],dne:{total:3,canView:false,canRemove:false,entries:[]}};
- await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
  await expect(page.getByText('1 of 50,000 contacts')).toBeVisible();
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);expect(overflow).toBeLessThanOrEqual(1);
@@ -576,7 +576,7 @@ test('Phone size (390 px): contacts and lists fit the screen; wide tables scroll
 test('R-14 Contacts: an employee explicitly shares and stops sharing their contacts; admins with nobody sharing see a plain note',async({page})=>{
  page.on('dialog',d=>d.accept());
  const state:any={contacts:[contact('c0','zoe@example.test',{firstName:'Zoe'})],canAdd:true,lists:[],dne:{total:0,canView:false,canRemove:false,entries:[]},shared:false};
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
  await expect(page.getByText('Your contacts are private. Company admins cannot see them, and only you can send campaigns to your lists.')).toBeVisible();
  await page.getByRole('button',{name:'Share my contacts'}).click();
@@ -591,7 +591,7 @@ test('R-14 Contacts: an employee explicitly shares and stops sharing their conta
 
 test('R-14 Campaigns: a collaborator cannot send or schedule a campaign that goes to someone else’s private contacts',async({page})=>{
  const current=CAMPAIGN({status:'APPROVED',statusText:'Approved, ready to send',subject:'Hello',senderAddressId:'a1',segmentId:'l1',version:2,mine:false,owner:{userId:'u2',name:'Jane Employee'},listBlocked:true,sendingPaused:false,schedule:null,rights:{...RIGHTS,canSchedule:true,canSend:true}});
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>{
    const b=`/api/company/${CID}`;
    if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:current.owner,mine:false,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
@@ -613,7 +613,7 @@ test('R-14 Campaigns: a collaborator cannot send or schedule a campaign that goe
 test('Contacts (admin): look at everyone read-only, manage the do-not-email list; without permission employees cannot add',async({page})=>{
  const state={contacts:[contact('c1','sam@example.test',{mine:false,owner:{userId:'u2',name:'Jane'},status:'DO_NOT_EMAIL',statusText:'On the company do-not-email list',canReceive:false})],canAdd:true,lists:[],people:[{userId:'u2',name:'Jane',contacts:1}],
   dne:{total:2,canView:true,canRemove:true,matching:2,page:1,pageSize:50,entries:[{email:'sam@example.test',reason:'manual',reasonText:'Added by your company',canRemove:true,addedAt:'2026-12-05T00:00:00Z'},{email:'gone@example.test',reason:'unsubscribed',reasonText:'Unsubscribed',canRemove:false,addedAt:'2026-12-04T00:00:00Z'}]}};
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'ADMIN',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],domainApi:contactsApi(state)});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
  await expect(page.getByText(/You can look at other people’s contacts only if they choose to share them, and you cannot change them\./)).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Show contacts of'}).locator('option')).toHaveText(['Me','Everyone','Jane (1)']);
@@ -627,7 +627,7 @@ test('Contacts (admin): look at everyone read-only, manage the do-not-email list
  expect(s.writes.map(w=>[w.path.replace(`/api/company/${CID}`,''),w.body])).toEqual([['/do-not-email/remove',{email:'sam@example.test'}]]);
  expect(await a11yProblems(page)).toEqual([]);
  // An employee without the permission sees why they cannot add contacts.
- state.canAdd=false;s.companies[0]={...s.companies[0],role:'EMPLOYEE',isAdmin:false};
+ state.canAdd=false;s.companies[0]={...s.companies[0],role:'CAMPAIGN_MANAGER',isAdmin:false};
  await page.reload();await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Contacts'}).click();
  await expect(page.getByText('You cannot add or import contacts yet. Ask a company admin for permission.')).toBeVisible();
  await expect(page.getByRole('heading',{name:'Import a file'})).toHaveCount(0);
@@ -665,14 +665,15 @@ test('Reports explain when the plan does not include them; employees have no adm
  await expect(page.getByText('Reports need a Company Plan or early access that includes reports.')).toBeVisible();
  expect(s.errors).toEqual([]);
  const page2=await page.context().newPage();
- const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
+ const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
  await page2.goto('/#company');await expect(page2.getByRole('button',{name:'My addresses'})).toBeVisible();
- for(const name of ['Reports','Audit log'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
+ await expect(page2.getByRole('button',{name:'Reports',exact:true})).toBeVisible();// Phase C: every role has reports (own campaigns or company-wide).
+ for(const name of ['Audit log','People','Domains'])await expect(page2.getByRole('button',{name,exact:true})).toHaveCount(0);
  expect(s2.errors).toEqual([]);
 });
 
 test('Employee dashboard: permissions, limits and campaigns needing attention',async({page})=>{
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>{
    const b=`/api/company/${CID}`;
    if(p===b+'/me')return {json:{...ME,permissions:{...ME.permissions,canSend:true,dailyQuota:100},addresses:{total:1,ready:1},campaigns:{drafts:[{id:'c2',name:'Spring draft',statusText:'Draft'}],changesRequested:[{id:'c1',name:'Winter news',statusText:'Changes requested'}],waiting:[],approved:[],total:2},usage:{today:20,dailyLimit:100,period:0,monthlyLimit:null,companyDailyLimit:500},sendingIncluded:true}};
@@ -709,7 +710,7 @@ test('Accessibility: every company screen has labelled controls, named buttons a
    const map:Record<string,any>={
     '/domains':{domains:[],limits:{maxDomains:3,used:0},companyItems:[],canAdd:true},
     '/addresses':{addresses:[address({status:'READY',usable:true,assigned:[{grantId:'g1',userId:'u2',name:'Jane Employee'}]})],people:PEOPLE,connectedDomains:[{id:'d1',domain:'mail.acme.example'}],hasPostalAddress:true,canCreate:true},
-    '/employees':{people:[OWNER_ROW,PERSON()],invitations:[{id:'i1',email:'new@example.test',role:'EMPLOYEE',expiresAt:'2026-12-14T00:00:00Z',permissions:{...PERSON().permissions,addresses:0},cancellable:true}],limits:{companyDaily:500,companyMonthly:null,accessDaily:1000,accessMonthly:null},maxPeople:25,seatsUsed:3,canInvite:true},
+    '/employees':{people:[OWNER_ROW,PERSON()],invitations:[{id:'i1',email:'new@example.test',role:'CAMPAIGN_MANAGER',expiresAt:'2026-12-14T00:00:00Z',permissions:{...PERSON().permissions,addresses:0},cancellable:true}],limits:{companyDaily:500,companyMonthly:null,accessDaily:1000,accessMonthly:null},maxPeople:25,seatsUsed:3,canInvite:true},
     '/policy':{policy:POLICY,access:{dailySendLimit:1000,monthlySendLimit:null}},
     '/activity':{items:[{id:'e1',at:'2026-12-07T10:00:00Z',text:'Jane Employee joined the company as an employee.'}]},
     '/campaigns':{campaigns:[{id:'c1',name:'Winter news',subject:'Hi',status:'DRAFT',statusText:'Draft',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]},
@@ -742,7 +743,7 @@ test('Accessibility: every company screen has labelled controls, named buttons a
 test('Campaigns: preview shows the saved email in a sandbox, explains blank personal details and asks to save first',async({page})=>{
  let current:any=CAMPAIGN({subject:'Winter is here',heading:'Hello {{first_name}}',message:'Our winter offer is live.',senderAddressId:'a1',segmentId:'l1'});
  const previews:number[]=[];
- const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EMPLOYEE',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>{
    const b=`/api/company/${CID}`;
    if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[{id:'c1',name:current.name,subject:current.subject,status:current.status,statusText:current.statusText,visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
@@ -790,4 +791,46 @@ test('Audit log: choose a date range in local days; the server gets the exact st
  await expect.poll(()=>{const u=new URL(audits[audits.length-1]);return u.searchParams.has('from')||u.searchParams.has('to');}).toBe(false);
  await expect(page.getByText('Nothing has been recorded yet.')).toBeVisible();
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('Phase C roles: two areas in the menu; Editors prepare content only; Analysts only read',async({page})=>{
+ const editorRights={canEdit:true,canManage:true,canDelete:true,canChooseAudience:false,canRequestApproval:false,canApprove:false,canSend:false,canSchedule:false,needsAdminApproval:false};
+ let deleted=false;
+ const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'EDITOR',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p,body)=>{const b=`/api/company/${CID}`;
+   if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:deleted?[]:[{id:'c1',name:'Winter news',subject:'',status:'DRAFT',statusText:'Draft',visibility:'PRIVATE',owner:{userId:'u1',name:'Owner'},mine:true,updatedAt:'2026-12-07T00:00:00Z',canEdit:true}]}};
+   if(p===b+'/campaign-options')return {json:{addresses:[],lists:[],people:[{userId:'u3',name:'Sam'}]}};
+   if(p===b+'/campaigns/c1'&&m==='GET')return {json:CAMPAIGN({rights:editorRights})};
+   if(p===b+'/campaigns/c1/delete'&&m==='POST'){expect(body).toEqual({version:1});deleted=true;return {json:{ok:true,deleted:true}};}
+   if(p===b+'/reports')return {json:{days:30,scope:'mine',totals:{campaigns:0,recipients:0,accepted:0,delivered:0,bounced:0,unsubscribed:0},campaigns:[],people:[]}};
+   return null;}});
+ await page.goto('/#company');
+ const nav=page.getByRole('navigation',{name:'Acme'});
+ const sendingArea=nav.getByRole('group',{name:'Campaign sending'}),configArea=nav.getByRole('group',{name:'Company configuration'});
+ await expect(sendingArea.getByRole('button')).toHaveText(['Overview','Campaigns','Reports']);
+ await expect(configArea.getByRole('button')).toHaveText(['Company settings']);
+ await expect(page.getByText('You are an editor: you write and edit campaign content.')).toBeVisible();
+ await sendingArea.getByRole('button',{name:'Reports'}).click();
+ await expect(page.getByText('How your campaigns, and the campaigns you work on, performed.')).toBeVisible();
+ await sendingArea.getByRole('button',{name:'Campaigns'}).click();
+ await page.getByRole('button',{name:'Winter news'}).first().click();
+ await expect(page.getByText('Recipients and the sender address are chosen by a campaign manager or admin.')).toBeVisible();
+ await expect(page.getByLabel('Send to')).toHaveCount(0);await expect(page.locator('#ce-sender')).toHaveCount(0);
+ for(const name of ['Ask for approval','Send now','Cancel campaign'])await expect(page.getByRole('button',{name})).toHaveCount(0);
+ await expect(page.getByText('As an editor you prepare the message.')).toBeVisible();
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Delete campaign'}).click();
+ await expect(page.locator('#company-campaigns-title')).toBeVisible();
+ expect(deleted).toBe(true);
+ expect(s.errors).toEqual([]);
+ const page2=await page.context().newPage();
+ const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'ANALYST',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
+  domainApi:async(m,p)=>{const b=`/api/company/${CID}`;if(p===b+'/campaigns'&&m==='GET')return {json:{campaigns:[]}};return null;}});
+ await page2.goto('/#company');
+ const nav2=page2.getByRole('navigation',{name:'Acme'});
+ await expect(nav2.getByRole('group',{name:'Campaign sending'}).getByRole('button')).toHaveText(['Overview','Campaigns','Reports']);
+ await expect(page2.getByText('You are an analyst: you can read reports')).toBeVisible();
+ await nav2.getByRole('button',{name:'Campaigns',exact:true}).click();
+ await expect(page2.getByText('Analysts read campaigns and reports. Creating campaigns needs another role.')).toBeVisible();
+ await expect(page2.locator('#new-campaign')).toHaveCount(0);
+ expect(s2.errors).toEqual([]);
 });

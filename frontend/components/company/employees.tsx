@@ -5,10 +5,15 @@ import { Dialog } from '../ui/dialog';
 import { Icon } from '../ui/primitives';
 import { CompanyApiError, companyApi, errorText, send } from './company-api';
 import { copy } from './copy';
+import type { CompanyRole } from './company-module';
+
+type ManagedRole = Exclude<CompanyRole, 'OWNER'>;
+/** Roles this person may give: Administrators manage day-to-day roles; only the Owner adds or removes Administrators. */
+const assignable = (isOwner: boolean): ManagedRole[] => [...(isOwner ? ['ADMIN' as const] : []), 'CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST'];
 
 type Permissions = { canSend: boolean; requiresApproval: boolean; canSchedule: boolean; canImportRecipients: boolean; dailyQuota: number | null; monthlyQuota: number | null; version?: number };
-type Person = { userId: string; name: string; email: string; role: 'OWNER' | 'ADMIN' | 'EMPLOYEE'; status: 'ACTIVE' | 'SUSPENDED'; joinedAt: string; permissions?: Permissions | null; campaigns: number; addresses: number; isMe: boolean; manageable: boolean };
-type Invitation = { id: string; email: string; role: 'ADMIN' | 'EMPLOYEE'; expiresAt: string; permissions: (Permissions & { addresses: number }) | null; cancellable: boolean };
+type Person = { userId: string; name: string; email: string; role: CompanyRole; status: 'ACTIVE' | 'SUSPENDED'; joinedAt: string; permissions?: Permissions | null; campaigns: number; addresses: number; isMe: boolean; manageable: boolean };
+type Invitation = { id: string; email: string; role: ManagedRole; expiresAt: string; permissions: (Permissions & { addresses: number }) | null; cancellable: boolean };
 type Limits = { companyDaily: number | null; companyMonthly: number | null; accessDaily: number | null; accessMonthly: number | null };
 type PeopleList = { people: Person[]; invitations: Invitation[]; limits: Limits; maxPeople: number; seatsUsed: number; canInvite: boolean };
 type Policy = { defaultCanSend: boolean; defaultRequiresApproval: boolean; defaultCanSchedule: boolean; defaultCanImport: boolean; defaultDailyQuota: number | null; defaultMonthlyQuota: number | null; companyDailyLimit: number | null; companyMonthlyLimit: number | null; personContactLimit?: number | null; version: number };
@@ -77,13 +82,15 @@ export function PeopleView({ companyId, isOwner, canUsePlan }: { companyId: stri
         <div>
           <strong>{x.name}</strong>{x.isMe && <> <span className="badge badge-pending">{p.you}</span></>} <span className="badge badge-subscribed">{copy.roles[x.role]}</span>{x.status === 'SUSPENDED' && <> <span className="badge badge-unsubscribed">{p.suspended}</span></>}<br />
           <small>{x.email} · {p.campaigns(x.campaigns)} · {p.addresses(x.addresses)}</small><br />
-          <small className="muted">{x.role === 'EMPLOYEE' ? (x.permissions ? summary(x.permissions) : p.canSendNo) : p.adminsHaveNoLimits}</small>
+          <small className="muted">{x.role === 'CAMPAIGN_MANAGER' ? (x.permissions ? summary(x.permissions) : p.canSendNo) : x.role === 'OWNER' || x.role === 'ADMIN' ? p.adminsHaveNoLimits : copy.roleHelp[x.role]}</small>
         </div>
         {x.manageable && <div className="company-actions">
-          {x.role === 'EMPLOYEE' && <button className="button button-secondary" disabled={!!busy} onClick={() => setEditing(x)}>{p.editPermissions}</button>}
-          {isOwner && (x.role === 'EMPLOYEE'
-            ? <button className="button button-ghost" disabled={!!busy} onClick={() => act(x.userId + 'role', `/employees/${x.userId}/role`, { role: 'ADMIN' }, p.role_notice(x.name), p.makeAdminConfirm(x.name))}>{p.makeAdmin}</button>
-            : x.role === 'ADMIN' && <button className="button button-ghost" disabled={!!busy} onClick={() => act(x.userId + 'role', `/employees/${x.userId}/role`, { role: 'EMPLOYEE' }, p.role_notice(x.name), p.makeEmployeeConfirm(x.name))}>{p.makeEmployee}</button>)}
+          {x.role === 'CAMPAIGN_MANAGER' && <button className="button button-secondary" disabled={!!busy} onClick={() => setEditing(x)}>{p.editPermissions}</button>}
+          <label className="sr-only" htmlFor={'role-' + x.userId}>{p.roleFor(x.name)}</label>
+          <select id={'role-' + x.userId} className="company-role-select" value={x.role} disabled={!!busy} onChange={ev => { const role = ev.target.value as ManagedRole; act(x.userId + 'role', `/employees/${x.userId}/role`, { role }, p.role_notice(x.name), p.roleChangeConfirm(x.name, copy.roles[role])); }}>
+            {assignable(isOwner).includes(x.role as ManagedRole) ? null : <option value={x.role}>{copy.roles[x.role]}</option>}
+            {assignable(isOwner).map(role => <option key={role} value={role}>{copy.roles[role]}</option>)}
+          </select>
           {x.status === 'ACTIVE'
             ? <button className="button button-ghost" disabled={!!busy} onClick={() => act(x.userId + 'suspend', `/employees/${x.userId}/suspend`, undefined, p.suspended_notice(x.name), p.suspendConfirm(x.name))}>{p.suspend}</button>
             : <button className="button button-secondary" disabled={!!busy} onClick={() => act(x.userId + 'reactivate', `/employees/${x.userId}/reactivate`, undefined, p.reactivated_notice(x.name))}>{p.reactivate}</button>}
@@ -95,7 +102,7 @@ export function PeopleView({ companyId, isOwner, canUsePlan }: { companyId: stri
       <h3 id="company-invitations-title">{p.invitationsTitle}</h3>
       {!list.invitations.length && <p className="muted">{p.noInvitations}</p>}
       <ul className="company-address-list">{list.invitations.map(i => <li key={i.id}>
-        <div><strong>{i.email}</strong><br /><small>{p.invitedAs(copy.roles[i.role])} · {p.expires(formatDate(i.expiresAt))}</small>{i.permissions && i.role === 'EMPLOYEE' && <><br /><small className="muted">{summary(i.permissions)}</small></>}</div>
+        <div><strong>{i.email}</strong><br /><small>{p.invitedAs(copy.roles[i.role])} · {p.expires(formatDate(i.expiresAt))}</small>{i.permissions && i.role === 'CAMPAIGN_MANAGER' && <><br /><small className="muted">{summary(i.permissions)}</small></>}</div>
         {i.cancellable && <div className="company-actions"><button className="button button-ghost" disabled={!!busy} onClick={() => act(i.id + 'cancel', `/invitations/${i.id}/cancel`, undefined, p.cancelled_notice, p.cancelInvitationConfirm(i.email))}>{p.cancelInvitation}</button></div>}
       </li>)}</ul>
     </section>
@@ -107,7 +114,7 @@ export function PeopleView({ companyId, isOwner, canUsePlan }: { companyId: stri
 
 function InviteForm({ base, isOwner, list, canUsePlan, onSent }: { base: string; isOwner: boolean; list: PeopleList; canUsePlan: boolean; onSent: (email: string) => void }) {
   const t = copy.invite;
-  const blank = (): PermForm & { email: string; role: 'EMPLOYEE' | 'ADMIN'; addressIds: string[] } => ({ email: '', role: 'EMPLOYEE', canSend: false, requiresApproval: true, canSchedule: true, canImportRecipients: true, dailyQuota: '', monthlyQuota: '', addressIds: [] });
+  const blank = (): PermForm & { email: string; role: ManagedRole; addressIds: string[] } => ({ email: '', role: 'CAMPAIGN_MANAGER', canSend: false, requiresApproval: true, canSchedule: true, canImportRecipients: true, dailyQuota: '', monthlyQuota: '', addressIds: [] });
   const [form, setForm] = useState(blank);
   const [addresses, setAddresses] = useState<SharedAddress[]>([]);
   const [busy, setBusy] = useState(false);
@@ -121,7 +128,7 @@ function InviteForm({ base, isOwner, list, canUsePlan, onSent }: { base: string;
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError(''); setDevCode('');
     const body: Record<string, unknown> = { email: form.email.trim(), role: form.role };
-    if (form.role === 'EMPLOYEE') Object.assign(body, { canSend: form.canSend, requiresApproval: form.requiresApproval, canSchedule: form.canSchedule, canImportRecipients: form.canImportRecipients, dailyQuota: numberOrNull(form.dailyQuota), monthlyQuota: numberOrNull(form.monthlyQuota), addressIds: form.addressIds });
+    if (form.role === 'CAMPAIGN_MANAGER') Object.assign(body, { canSend: form.canSend, requiresApproval: form.requiresApproval, canSchedule: form.canSchedule, canImportRecipients: form.canImportRecipients, dailyQuota: numberOrNull(form.dailyQuota), monthlyQuota: numberOrNull(form.monthlyQuota), addressIds: form.addressIds });
     try {
       const result = await companyApi<{ email: string; developmentInviteToken?: string }>(base + '/invitations', send('POST', body));
       if (result.developmentInviteToken) setDevCode(result.developmentInviteToken);
@@ -133,11 +140,11 @@ function InviteForm({ base, isOwner, list, canUsePlan, onSent }: { base: string;
     {devCode && <p className="company-hint" role="note">{t.devCode} <code>{devCode}</code></p>}
     {blocked ? <p className="muted">{blocked}</p> : <form className="form-stack" onSubmit={submit}>
       <div className="company-field"><label htmlFor="inv-email">{t.email}</label><input id="inv-email" type="email" required maxLength={254} value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} aria-describedby="inv-email-help" /><small id="inv-email-help">{t.emailHelp}</small></div>
-      {isOwner && <fieldset className="company-radios"><legend>{t.role}</legend>
-        <label><input type="radio" name="inv-role" value="EMPLOYEE" checked={form.role === 'EMPLOYEE'} onChange={() => setForm(f => ({ ...f, role: 'EMPLOYEE' }))} /><span><strong>{t.employee}</strong><small>{t.employeeHelp}</small></span></label>
-        <label><input type="radio" name="inv-role" value="ADMIN" checked={form.role === 'ADMIN'} onChange={() => setForm(f => ({ ...f, role: 'ADMIN' }))} /><span><strong>{t.admin}</strong><small>{t.adminHelp}</small></span></label>
-      </fieldset>}
-      {form.role === 'EMPLOYEE' && <>
+      <fieldset className="company-radios"><legend>{t.role}</legend>
+        {assignable(isOwner).map(role => <label key={role}><input type="radio" name="inv-role" value={role} checked={form.role === role} onChange={() => setForm(f => ({ ...f, role }))} /><span><strong>{copy.roles[role]}</strong><small>{copy.roleHelp[role]}</small></span></label>)}
+        {!isOwner && <small className="muted">{t.ownerInvitesAdmins}</small>}
+      </fieldset>
+      {form.role === 'CAMPAIGN_MANAGER' && <>
         <fieldset className="company-checks"><legend>{t.permissions}</legend><PermissionFields prefix="inv" form={form} set={patch => setForm(f => ({ ...f, ...patch }))} /></fieldset>
         <fieldset className="company-checks"><legend>{t.addresses}</legend><small className="muted">{t.addressesHelp}</small>
           {!addresses.length ? <p className="muted">{t.noAddresses}</p> : addresses.map(a => <Check key={a.id} id={'inv-addr-' + a.id} label={`${a.displayName} <${a.email}>`} checked={form.addressIds.includes(a.id)} onChange={v => setForm(f => ({ ...f, addressIds: v ? [...f.addressIds, a.id] : f.addressIds.filter(x => x !== a.id) }))} />)}

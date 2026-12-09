@@ -60,7 +60,20 @@ export const copy = {
 
   switcher: { label: 'Company', choose: 'Choose a company', newCompany: 'Set up another company' },
 
-  roles: { OWNER: 'Owner', ADMIN: 'Admin', EMPLOYEE: 'Employee' } as Record<string, string>,
+  // Phase C roles. EMPLOYEE is the pre-Phase C name of a Campaign Manager, kept for older screens and links.
+  roles: { OWNER: 'Owner', ADMIN: 'Admin', CAMPAIGN_MANAGER: 'Campaign manager', EDITOR: 'Editor', ANALYST: 'Analyst', EMPLOYEE: 'Campaign manager' } as Record<string, string>,
+  roleHelp: {
+    OWNER: 'Full control of the company, including everyone’s contacts. Only one person, and nobody else can change them.',
+    ADMIN: 'Runs the company day to day: domains, addresses, people, rules and every campaign. Only the owner can add or remove admins.',
+    CAMPAIGN_MANAGER: 'Creates campaigns, adds contacts and sends, within the sending rules you set for them.',
+    EDITOR: 'Optional. Writes and edits campaign content. Cannot choose recipients, add contacts or send.',
+    ANALYST: 'Optional. Reads reports and campaigns. Cannot change anything.',
+    EMPLOYEE: 'Creates campaigns, adds contacts and sends, within the sending rules you set for them.',
+  } as Record<string, string>,
+  roleNotes: {
+    EDITOR: 'You are an editor: you write and edit campaign content. A campaign manager or admin chooses the recipients and sends it.',
+    ANALYST: 'You are an analyst: you can read reports and the campaigns shared with you. You cannot change anything.',
+  } as Record<string, string>,
 
   locked: {
     title: 'Sending features are locked',
@@ -78,7 +91,7 @@ export const copy = {
     people: (n: number) => `Up to ${n} people`,
   },
 
-  nav: { overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
+  nav: { sendingGroup: 'Campaign sending', configurationGroup: 'Company configuration', overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
 
   overview: {
     welcome: (name: string) => `Welcome to ${name}`,
@@ -199,7 +212,9 @@ export const copy = {
 
   people: {
     title: 'People',
-    intro: 'Everyone in your company. Admins manage domains, addresses and people. Employees create campaigns and send them within the rules you set.',
+    intro: 'Everyone in your company. Admins manage domains, addresses and people. Campaign managers create and send campaigns within the rules you set. Editors and analysts are optional.',
+    roleFor: (name: string) => `Role for ${name}`,
+    roleChangeConfirm: (name: string, role: string) => `Make ${name} ${/^[AEIOU]/i.test(role) ? 'an' : 'a'} ${role.toLowerCase()}? ${role === 'Admin' ? 'Admins can manage domains, addresses and people.' : 'What they can do changes straight away.'}`,
     you: 'You',
     active: 'Active',
     suspended: 'Suspended',
@@ -247,6 +262,7 @@ export const copy = {
     employeeHelp: 'Creates campaigns and sends them within the rules you set.',
     admin: 'Admin',
     adminHelp: 'Manages domains, addresses and people. Only the owner can invite admins.',
+    ownerInvitesAdmins: 'Only the company owner can invite admins.',
     permissions: 'What can this person do?',
     addresses: 'Addresses they can send from',
     addressesHelp: 'Only shared addresses that are ready to use are listed. Personal addresses are created after the person joins.',
@@ -320,6 +336,7 @@ export const copy = {
     title: 'Campaigns',
     intro: 'Create campaigns, ask for approval and send them from your company addresses.',
     adminIntro: 'Every campaign in your company. Approve campaigns that are waiting, or create your own.',
+    readOnlyRole: 'Analysts read campaigns and reports. Creating campaigns needs another role.',
     all: 'All',
     mine: 'Mine',
     waiting: 'Waiting for approval',
@@ -405,6 +422,10 @@ export const copy = {
     cancel: 'Cancel campaign',
     cancelConfirm: 'Cancel this campaign? It will not be sent. You can duplicate it later.',
     noSendPermission: 'You can prepare campaigns, but a company admin must allow you to send.',
+    editorNote: 'As an editor you prepare the message. A campaign manager or admin chooses the recipients and sends it.',
+    editorAudience: 'Recipients and the sender address are chosen by a campaign manager or admin.',
+    delete: 'Delete campaign',
+    deleteConfirm: (name: string) => `Delete “${name}”? It will no longer appear in your company. Campaigns that were sent cannot be deleted.`,
     needsApproval: 'A company admin must approve this campaign before it is sent.',
     selfApprove: 'You are allowed to approve your own campaigns.',
     done: {
@@ -446,8 +467,9 @@ export const copy = {
 
   contacts: {
     title: 'Contacts',
-    intro: 'Your contacts are private to you. Nobody else in your company can see them or send to them unless you choose to share them.',
-    adminIntro: 'Your contacts are private to you. You can look at other people’s contacts only if they choose to share them, and you cannot change them.',
+    intro: 'Your contacts are private to you. Only your company owner can see them. Nobody else can see them or send to them unless you choose to share them.',
+    ownerIntro: 'As the company owner you can see every member’s contacts and send a member’s campaign to their own lists. Each look is recorded.',
+    adminIntro: 'Your contacts are private to you (the company owner can see them). You can look at other people’s contacts only if they choose to share them, and you cannot change them.',
     sharingOff: 'Your contacts are private. Company admins cannot see them, and only you can send campaigns to your lists.',
     sharingOn: 'You share your contacts. Company admins can look at them (but not change them). Company admins, and anyone added to one of your campaigns, can send your campaigns to your lists.',
     share: 'Share my contacts',
@@ -490,6 +512,7 @@ export const copy = {
     page: (p: number, pages: number) => `Page ${p} of ${pages}`,
     noPermission: 'You cannot add or import contacts yet. Ask a company admin for permission.',
     readOnlyView: 'You are looking at someone else’s contacts. You cannot change them.',
+    ownerView: 'As the company owner you can see every member’s contacts. Each time you look is recorded in the activity log.',
     addTitle: 'Add a contact',
     firstName: 'First name (optional)',
     lastName: 'Last name (optional)',
@@ -601,6 +624,7 @@ export const copy = {
   reports: {
     title: 'Reports',
     intro: 'How your company’s campaigns performed. Numbers update as delivery reports arrive.',
+    introMine: 'How your campaigns, and the campaigns you work on, performed. Numbers update as delivery reports arrive.',
     range: 'Period',
     days: (n: number) => `Last ${n} days`,
     locked: 'Reports need a Company Plan or early access that includes reports.',

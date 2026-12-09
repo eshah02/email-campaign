@@ -23,6 +23,9 @@
 .company-tabs button:hover { color: var(--text); background: var(--surface-hover); }
 .company-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 .company-tabs button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.company-tab-group { display: flex; align-items: center; gap: 4px; }
+.company-tab-group + .company-tab-group { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--border); }
+.company-tab-group-label { padding: 0 6px; color: var(--text-secondary); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
 .company-locked { display: flex; gap: 12px; padding: 14px 16px; border: 1px solid var(--amber); border-radius: 10px; background: var(--amber-soft); color: var(--text); }
 .company-locked .icon { flex: 0 0 auto; color: var(--amber-text); }
 .company-locked p { margin: 4px 0 0; }

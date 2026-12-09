@@ -6,7 +6,7 @@ import { companyApi, errorText, send } from './company-api';
 import { copy } from './copy';
 
 type Person = { userId: string; name: string };
-type Rights = { canEdit: boolean; canManage: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
+type Rights = { canEdit: boolean; canManage: boolean; canDelete?: boolean; canChooseAudience?: boolean; canRequestApproval?: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
 type Row = { id: string; name: string; subject: string; status: string; statusText: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; updatedAt: string; canEdit: boolean };
 type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person | null; comments: string; createdAt: string };
 type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; listBlocked?: boolean; sendingPaused?: boolean; schedule?: { armed: boolean; overdue: boolean } | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
@@ -24,7 +24,7 @@ function Flash({ notice, error, onClose }: { notice: string; error: string; onCl
   return <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label={copy.close} onClick={onClose}><Icon name="close" /></button></div>;
 }
 
-export function CampaignsView({ companyId, isAdmin, canUsePlan }: { companyId: string; isAdmin: boolean; canUsePlan: boolean }) {
+export function CampaignsView({ companyId, isAdmin, canUsePlan, canCreate = true }: { companyId: string; isAdmin: boolean; canUsePlan: boolean; canCreate?: boolean }) {
   const [filter, setFilter] = useState<'all' | 'mine' | 'waiting'>('all');
   const [rows, setRows] = useState<Row[] | null>(null);
   const [inbox, setInbox] = useState<Inbox['items']>([]);
@@ -45,7 +45,7 @@ export function CampaignsView({ companyId, isAdmin, canUsePlan }: { companyId: s
     try { const d = await companyApi<Detail>(`${base}/campaigns`, send('POST', name.trim() ? { name: name.trim() } : {})); setName(''); setOpen(d.id); }
     catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
-  if (open) return <CampaignEditor base={base} id={open} onBack={() => { setOpen(''); load(); }} />;
+  if (open) return <CampaignEditor base={base} id={open} onBack={() => { setOpen(''); load(); }} onDeleted={() => { setOpen(''); setError(''); load(); }} />;
   if (!rows) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
   return <div className="company-module">
     <Flash notice="" error={error} onClose={() => setError('')} />
@@ -64,7 +64,8 @@ export function CampaignsView({ companyId, isAdmin, canUsePlan }: { companyId: s
         <div><strong>{r.name}</strong> <span className={`badge ${badge(r.status)}`}>{r.statusText}</span><br /><small>{r.subject || '—'} · {r.owner ? c.ownedBy(r.owner.name) : ''} · {r.visibility === 'PRIVATE' ? c.private : c.company}</small></div>
         <div className="company-actions"><button className="button button-secondary" aria-label={c.openNamed(r.name)} onClick={() => setOpen(r.id)}>{c.open}</button></div>
       </li>)}</ul>
-      {canUsePlan && <form className="company-inline" onSubmit={create}>
+      {!canCreate && <p className="company-hint" role="note">{c.readOnlyRole}</p>}
+      {canUsePlan && canCreate && <form className="company-inline" onSubmit={create}>
         <label htmlFor="new-campaign" className="sr-only">{c.nameNew}</label>
         <input id="new-campaign" maxLength={200} placeholder={c.nameNew} value={name} onChange={ev => setName(ev.target.value)} />
         <button className="button button-primary" disabled={busy}><Icon name="plus" />{busy ? c.creating : c.create}</button>
@@ -73,7 +74,7 @@ export function CampaignsView({ companyId, isAdmin, canUsePlan }: { companyId: s
   </div>;
 }
 
-function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack: () => void }) {
+function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: string; onBack: () => void; onDeleted: () => void }) {
   const [d, setD] = useState<Detail | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
   const [form, setForm] = useState({ name: '', subject: '', heading: '', message: '', senderAddressId: '', segmentId: '' });
@@ -101,6 +102,11 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
   }
   const save = (ev: FormEvent) => { ev.preventDefault(); run('save', () => companyApi<Detail>(url, send('PATCH', { ...form, senderAddressId: form.senderAddressId || null, segmentId: form.segmentId || null, version: d.version })), e.saved); };
   const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), e.done[extra.scheduled === true ? 'send_scheduled' : action]); };
+  async function remove() {
+    if (!d || !window.confirm(e.deleteConfirm(d.name))) return;
+    setBusy('delete'); setError(''); setNotice('');
+    try { await companyApi(`${url}/delete`, send('POST', { version: d.version })); onDeleted(); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
+  }
   const sendBack = () => { const comments = window.prompt(e.sendBackPrompt); if (comments?.trim()) act('reject', { comments: comments.trim() }); };
   async function schedule() {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -128,7 +134,7 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
       <p className="muted">{e.status}: <span className={`badge ${badge(d.status)}`}>{d.statusText}</span>{d.owner ? <> · {c.ownedBy(d.owner.name)}</> : null}</p>
       {d.notice ? <p className="form-error" role="status">{d.notice}</p> : null}
       {!r.canEdit && <p className="company-hint" role="note">{e.readOnly}</p>}
-      {r.canEdit && !r.canSend && <p className="company-hint" role="note">{e.noSendPermission}</p>}
+      {r.canEdit && !r.canSend && <p className="company-hint" role="note">{r.canRequestApproval === false ? e.editorNote : e.noSendPermission}</p>}
       {r.canEdit && r.canSend && r.needsAdminApproval && <p className="muted"><small>{e.needsApproval}</small></p>}
       {r.canEdit && r.canApprove && !r.needsAdminApproval && d.mine && <p className="muted"><small>{e.selfApprove}</small></p>}
       <form className="form-stack" onSubmit={save}>
@@ -137,10 +143,10 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
           <div className="company-field"><label htmlFor="ce-subject">{e.subject}</label><input id="ce-subject" maxLength={300} value={form.subject} onChange={set('subject')} aria-describedby="ce-subject-help" /><small id="ce-subject-help">{e.subjectHelp}</small></div>
           <div className="company-field"><label htmlFor="ce-heading">{e.heading}</label><input id="ce-heading" maxLength={200} value={form.heading} onChange={set('heading')} /></div>
           <div className="company-field"><label htmlFor="ce-message">{e.message}</label><textarea id="ce-message" rows={8} maxLength={20000} value={form.message} onChange={set('message')} aria-describedby="ce-message-help" /><small id="ce-message-help">{e.messageHelp}</small></div>
-          <div className="company-two">
+          {r.canChooseAudience !== false ? <div className="company-two">
             <div className="company-field"><label htmlFor="ce-sender">{e.sender}</label>{opts.addresses.length ? <select id="ce-sender" value={form.senderAddressId} onChange={set('senderAddressId')} aria-describedby="ce-sender-help"><option value="">{e.chooseSender}</option>{opts.addresses.map(a => <option key={a.id} value={a.id}>{a.displayName} &lt;{a.email}&gt;</option>)}</select> : <p className="muted" id="ce-sender">{e.noSenders}</p>}<small id="ce-sender-help">{e.senderHelp}</small></div>
             <div className="company-field"><label htmlFor="ce-list">{e.list}</label>{opts.lists.length || form.segmentId ? <select id="ce-list" value={form.segmentId} onChange={set('segmentId')}><option value="">{e.chooseList}</option>{form.segmentId && !opts.lists.some(l => l.id === form.segmentId) ? <option value={form.segmentId}>{e.currentList}</option> : null}{opts.lists.map(l => <option key={l.id} value={l.id}>{l.mine === false && l.ownerName ? e.sharedBy(l.name, l.ownerName) : l.name}</option>)}</select> : <p className="muted" id="ce-list">{e.noLists}</p>}</div>
-          </div>
+          </div> : <p className="company-hint" role="note">{e.editorAudience}</p>}
         </fieldset>
         {editable && <div className="company-actions"><button className="button button-primary" disabled={!!busy}>{busy === 'save' ? copy.saving : e.save}</button></div>}
       </form>
@@ -166,17 +172,18 @@ function CampaignEditor({ base, id, onBack }: { base: string; id: string; onBack
       {dirty && <p className="company-hint" role="note">{e.unsavedFirst}</p>}
       {d.listBlocked && <p className="company-hint" role="note">{e.privateListBlocked}</p>}
       <div className="company-actions">
-        {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={locked} onClick={() => act('request-approval')}>{e.askApproval}</button>}
+        {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={locked} onClick={() => act('request-approval')}>{e.askApproval}</button>}
         {waiting && r.canApprove && <button className="button button-primary" disabled={locked} onClick={() => act('approve')}>{e.approve}</button>}
         {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={locked} onClick={sendBack}>{e.sendBack}</button>}
         {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={blocked} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
         {d.status === 'SCHEDULED' && r.canSchedule && d.schedule && !d.schedule.armed && !d.schedule.overdue && !d.sendingPaused && <button className="button button-primary" disabled={blocked} onClick={() => act('send', { scheduled: true })}>{e.confirmSchedule}</button>}
         {d.status === 'SCHEDULED' && r.canSchedule && <button className="button button-secondary" disabled={!!busy} onClick={() => act('unschedule')}>{e.unschedule}</button>}
-        {['SENDING', 'READY_TO_SEND'].includes(d.status) && r.canEdit && <button className="button button-secondary" disabled={!!busy} onClick={() => act('pause')}>{e.pause}</button>}
+        {['SENDING', 'READY_TO_SEND'].includes(d.status) && r.canEdit && r.canRequestApproval !== false && <button className="button button-secondary" disabled={!!busy} onClick={() => act('pause')}>{e.pause}</button>}
         {d.status === 'PAUSED' && r.canSend && <button className="button button-secondary" disabled={!!busy} onClick={() => act('resume')}>{e.resume}</button>}
-        {r.canEdit && !['CANCELLED', 'COMPLETED'].includes(d.status) && <button className="button button-ghost" disabled={!!busy} onClick={() => act('cancel', {}, e.cancelConfirm)}>{e.cancel}</button>}
+        {r.canEdit && r.canRequestApproval !== false && !['CANCELLED', 'COMPLETED'].includes(d.status) && <button className="button button-ghost" disabled={!!busy} onClick={() => act('cancel', {}, e.cancelConfirm)}>{e.cancel}</button>}
+        {r.canDelete && ['DRAFT', 'CHANGES_REQUESTED', 'CANCELLED'].includes(d.status) && <button className="button button-danger" disabled={!!busy} onClick={remove}>{busy === 'delete' ? copy.saving : e.delete}</button>}
       </div>
-      {r.canEdit && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{e.askApprovalHelp}</small></p>}
+      {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{e.askApprovalHelp}</small></p>}
       {d.status === 'SCHEDULED' && d.schedule && !d.schedule.armed && <p className="company-schedule-note" role="status">{d.schedule.overdue ? e.scheduleOverdue : d.sendingPaused ? e.scheduleWaitingPaused : e.scheduleNeedsConfirm}</p>}
       {d.status === 'APPROVED' && r.canSchedule && <div className="company-inline">
         <label htmlFor="ce-when">{e.scheduleAt}</label>

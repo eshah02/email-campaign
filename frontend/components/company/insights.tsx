@@ -11,7 +11,7 @@ type Overview = {
   sending: { paused: boolean; today: { used: number; limit: number | null }; period: { used: number; limit: number | null }; people: { userId: string; name: string; status: string; canSend: boolean; today: number; dailyLimit: number | null; period: number; monthlyLimit: number | null }[] };
 };
 type Totals = { campaigns: number; recipients: number; accepted: number; delivered: number; bounced: number; unsubscribed: number };
-type Report = { days: number; totals: Totals; campaigns: { campaignId: string; name: string; sentBy: string; startedAt: string; recipients: number; delivered: number; bounced: number; unsubscribed: number }[]; people: { name: string; campaigns: number; recipients: number; delivered: number; bounced: number; unsubscribed: number }[] };
+type Report = { scope?: 'company' | 'mine'; days: number; totals: Totals; campaigns: { campaignId: string; name: string; sentBy: string; startedAt: string; recipients: number; delivered: number; bounced: number; unsubscribed: number }[]; people: { name: string; campaigns: number; recipients: number; delivered: number; bounced: number; unsubscribed: number }[] };
 type Audit = { page: number; pageSize: number; total: number; items: { id: string; at: string; actor: string; text: string; technical: boolean }[] };
 
 const t = copy.insights;
@@ -62,7 +62,7 @@ export function ReportsView({ companyId }: { companyId: string }) {
   const tot = data.totals;
   return <div className="company-module">
     <section className="panel company-panel" aria-labelledby="rp-title">
-      <h3 id="rp-title">{r.title}</h3><p className="muted">{r.intro}</p>
+      <h3 id="rp-title">{r.title}</h3><p className="muted">{data.scope === 'mine' ? r.introMine : r.intro}</p>
       <div className="company-filters" role="group" aria-label={r.range}>{[7, 30, 90].map(d => <button key={d} className={`button ${days === d ? 'button-secondary' : 'button-ghost'}`} aria-pressed={days === d} onClick={() => setDays(d)}>{r.days(d)}</button>)}</div>
       <dl className="company-facts-inline">
         <div className="company-fact"><dt>{r.campaigns}</dt><dd>{tot.campaigns}</dd></div>
