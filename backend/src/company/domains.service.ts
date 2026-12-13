@@ -104,6 +104,9 @@ export class CompanyDomainsService {
     requireAdmin(c); requireCompanyFeature(c, 'company.domains');
     const d = await this.owned(c, id);
     if (!d.disabledAt) bad(companyCopy.domainAlreadyConnected, 409, 'DOMAIN_CONNECTED');
+    // Security review L1: the same one-at-a-time guard as adding, so two reconnects (or an add and a reconnect)
+    // sent together cannot both pass the domain limit check.
+    await this.setup.limit('company-domain-add:' + c.workspaceId, 1, 5000);
     const used = await this.db.sendingDomain.count({ where: { workspaceId: c.workspaceId, disabledAt: null } });
     if (used >= this.limit(c)) bad(companyCopy.domainLimitReached, 409, 'DOMAIN_LIMIT_REACHED');
     await this.setup.domainAction(c.workspaceId, d.id, c.userId, { enabled: true });

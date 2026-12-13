@@ -2,7 +2,14 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon } from '../ui/primitives';
-import { companyApi, errorText, send } from './company-api';
+import { SESSION_ENDED, companyApi, errorText, send } from './company-api';
+
+/** A load failure: when the session has ended, offer sign-in instead of a retry that cannot work. */
+function LoadFailed({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <section className="panel company-panel" role="alert"><p>{message}</p>{message === SESSION_ENDED
+    ? <a className="button button-primary" href="/auth/login">{copy.signIn}</a>
+    : <button className="button button-secondary" onClick={onRetry}>{copy.retry}</button>}</section>;
+}
 import { copy } from './copy';
 import { DomainsView } from './domains';
 import { AddressesView } from './addresses';
@@ -19,6 +26,7 @@ export const roleUses = (role: CompanyRole) => ({
   contacts: role === 'OWNER' || role === 'ADMIN' || role === 'CAMPAIGN_MANAGER',
   createCampaigns: role !== 'ANALYST',
   addresses: role === 'OWNER' || role === 'ADMIN' || role === 'CAMPAIGN_MANAGER',
+  exportReports: role !== 'EDITOR', // D-C5
 });
 export type CompanySummary = { id: string; name: string; role: CompanyRole; isAdmin: boolean; createdAt: string; access: CompanyAccess };
 type Context = { enabled: boolean; isPlatformStaff: boolean; companies: CompanySummary[] };
@@ -57,7 +65,7 @@ export function CompanyModule({ onExit }: { onExit?: () => void }) {
 
   const active = useMemo(() => context?.companies.find(c => c.id === activeId) || null, [context, activeId]);
 
-  if (loadError) return <section className="panel company-panel" role="alert"><p>{loadError}</p><button className="button button-secondary" onClick={() => load()}>{copy.retry}</button></section>;
+  if (loadError) return <LoadFailed message={loadError} onRetry={() => load()} />;
   if (!context) return <div className="company-loading" role="status">{copy.loading}</div>;
   if (!context.enabled) return <ComingSoon onExit={onExit} />;
 
@@ -162,7 +170,7 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
   const [view, setView] = useState<'overview' | 'campaigns' | 'contacts' | 'lists' | 'domains' | 'addresses' | 'people' | 'policy' | 'activity' | 'reports' | 'audit' | 'settings' | 'staff'>('overview');
   const load = useCallback(async () => { setError(''); try { setDetail(await companyApi<Detail>(`/company/${summary.id}`)); } catch (e) { setError(errorText(e)); } }, [summary.id]);
   useEffect(() => { load(); }, [load]);
-  if (error) return <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section>;
+  if (error) return <LoadFailed message={error} onRetry={load} />;
   if (!detail) return <div className="company-loading" role="status">{copy.loading}</div>;
   const uses = roleUses(detail.me.role), admin = detail.me.isAdmin;
   type View = typeof view;
@@ -187,14 +195,14 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
     {view === 'overview' && (detail.me.isAdmin ? <AdminOverview companyId={summary.id} /> : detail.access.active ? <EmployeeOverview companyId={summary.id} companyName={detail.company.name} onCampaigns={() => setView('campaigns')} /> : <Overview detail={detail} />)}
     {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} canCreate={uses.createCampaigns} />}
-    {view === 'contacts' && uses.contacts && <ContactsView key={summary.id + contactList} companyId={summary.id} isAdmin={detail.me.isAdmin} isOwner={detail.me.isOwner} canUsePlan={detail.access.active} initialList={contactList} />}
+    {view === 'contacts' && uses.contacts && <ContactsView key={summary.id + contactList} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} initialList={contactList} />}
     {view === 'lists' && uses.contacts && <ListsView companyId={summary.id} canUsePlan={detail.access.active} isAdmin={detail.me.isAdmin} onOpenContacts={id => { setContactList(id); setView('contacts'); }} />}
     {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}
     {view === 'addresses' && uses.addresses && <AddressesView companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active && detail.access.features.includes('company.identities')} />}
     {view === 'people' && detail.me.isAdmin && <PeopleView companyId={summary.id} isOwner={detail.me.isOwner} canUsePlan={detail.access.active && detail.access.features.includes('company.employees')} />}
     {view === 'policy' && detail.me.isAdmin && <PolicyView companyId={summary.id} editable={detail.me.isAdmin} />}
     {view === 'activity' && detail.me.isAdmin && <ActivityView companyId={summary.id} />}
-    {view === 'reports' && <ReportsView companyId={summary.id} />}
+    {view === 'reports' && <ReportsView companyId={summary.id} canExport={uses.exportReports} />}
     {view === 'audit' && detail.me.isAdmin && <AuditView companyId={summary.id} />}
     {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
     {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}

@@ -86,7 +86,7 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    // Day-to-day changes by an Administrator.
    let p=await good('admin',cp+'/employees/'+ids.analyst+'/role','POST',{role:'EDITOR'});assert.equal(p.role,'EDITOR');
    p=await good('admin',cp+'/employees/'+ids.analyst+'/role','POST',{role:'CAMPAIGN_MANAGER'});assert.equal(p.role,'CAMPAIGN_MANAGER');assert.ok(p.permissions,'settings are created for a new Campaign Manager');
-   assert.equal(p.permissions.canSend,false,'company defaults apply: no sending until an admin allows it');
+   assert.equal(p.permissions.canSend,true,'D-C3 company defaults: a Campaign Manager sends on their own');assert.equal(p.permissions.requiresApproval,false);
    p=await good('admin',cp+'/employees/'+ids.analyst+'/role','POST',{role:'ANALYST'});assert.equal(p.role,'ANALYST');
    await good('admin',cp+'/employees/'+ids.analyst+'/suspend','POST');await good('admin',cp+'/employees/'+ids.analyst+'/reactivate','POST');
    const roleEvents=await db.auditEvent.findMany({where:{workspaceId:company.id,action:'company.employee.role_changed',actorUserId:ids.admin}});assert.deepEqual(roleEvents.map(e=>e.metadata.to),['EDITOR','CAMPAIGN_MANAGER','ANALYST']);
@@ -105,31 +105,57 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    for(const a of ['cm','editor','analyst'])assert.deepEqual((await good(a,cp+'/addresses')).addresses,[],a);
   });
 
-  await t.test('C4 contacts and lists: Owner company-wide, Administrator and Campaign Manager their own, never Editors or Analysts',async()=>{
+  await t.test('C4 D-C2 contacts and lists are private to each member: not even the Owner sees them unless shared',async()=>{
    await resetLimits();
    const mine=await good('cm',cp+'/contacts','POST',{email:'cleo-customer@example.test',firstName:'Kim',...ok});
-   await good('cm',cp+'/lists','POST',{name:'Cleo everyone',kind:'ALL'});
+   const cleoList=await good('cm',cp+'/lists','POST',{name:'Cleo everyone',kind:'ALL'});
    for(const a of ['editor','analyst']){
     for(const [route,method,body] of [[cp+'/contacts'],[cp+'/lists'],[cp+'/contacts','POST',{email:'nope@example.test',...ok}],[cp+'/contacts/import/preview','POST',csv('Email\na@example.test\n')],[cp+'/contacts/import','POST',{...csv('Email\na@example.test\n'),mapping:{email:'Email'},...ok}],[cp+'/lists','POST',{name:'X',kind:'ALL'}],[cp+'/contacts/'+mine.id,'PATCH',{firstName:'X'}],[cp+'/contacts/'+mine.id+'/remove','POST'],[cp+'/contacts/sharing','POST',{shared:true}],[cp+'/contacts?owner='+ids.cm]]){
      await resetLimits();const r=await request(a,route,method,body);assert.equal(r.status,403,a+' '+(method||'GET')+' '+route+' '+JSON.stringify(r.data));assert.equal(r.data.code,'COMPANY_ROLE_NOT_ALLOWED');
     }
    }
    assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:{in:[ids.editor,ids.analyst]}}}),0);
-   // Owner: every member's contacts without sharing, can correct them; recorded in the history.
-   const ownerView=await good('owner',cp+'/contacts?owner='+ids.cm);assert.equal(ownerView.companyWide,true);assert.ok(ownerView.contacts.some(x=>x.id===mine.id));
-   assert.ok((await good('owner',cp+'/contacts?owner=all')).people.some(p=>p.userId===ids.cm),'the Owner sees everyone in the people picker');
-   const fixed=await good('owner',cp+'/contacts/'+mine.id,'PATCH',{firstName:'Kimberly'});assert.equal(fixed.firstName??(await db.contact.findUniqueOrThrow({where:{id:mine.id}})).firstName,'Kimberly');
-   assert.equal((await db.contact.findUniqueOrThrow({where:{id:mine.id}})).ownerKey,ids.cm,'the contact stays with its member');
-   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.member_contact_updated',actorUserId:ids.owner}}),1);
-   assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed',actorUserId:ids.owner}})>=1,'the Owner looking is recorded');
-   // Administrator: R-14 unchanged — nothing until the member shares, then read only.
-   status(await request('admin',cp+'/contacts?owner='+ids.cm),403,'PRIVATE_CONTACTS_NOT_SHARED');
-   status(await request('admin',cp+'/contacts/'+mine.id,'PATCH',{firstName:'X'}),404);
-   assert.equal((await good('admin',cp+'/contacts')).companyWide,false);
-   // Campaign Manager: own contacts only.
-   status(await request('cm',cp+'/contacts?owner='+ids.owner),403);
-   const other=await good('admin',cp+'/contacts','POST',{email:'ada-own@example.test',...ok});status(await request('cm',cp+'/contacts/'+other.id,'PATCH',{firstName:'X'}),404);
-   assert.equal((await good('cm',cp+'/contacts')).companyWide,false);
+   const viewed=()=>db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed'}});
+   const before=await viewed();
+   // Not shared: the Owner and Administrators get nothing, by any route.
+   for(const a of ['owner','admin']){
+    status(await request(a,cp+'/contacts?owner='+ids.cm),403,'PRIVATE_CONTACTS_NOT_SHARED',a+' cannot open an unshared member');
+    const all=await good(a,cp+'/contacts?owner=all');assert.ok(!all.contacts.some(x=>x.id===mine.id),a+' owner=all hides private contacts');
+    const own=await good(a,cp+'/contacts');assert.ok(!own.contacts.some(x=>x.id===mine.id),a+' own list');assert.equal(own.companyWide,undefined,'no company-wide flag exists any more');
+    assert.equal((await good(a,cp+'/contacts?q=cleo-customer')).contacts.length,0,a+' search finds nothing private');
+    assert.equal((await good(a,cp+'/contacts?q=cleo-customer')).total,0,a+' counts exclude private contacts');
+    status(await request(a,cp+'/contacts/'+mine.id,'PATCH',{firstName:'X'}),404,undefined,a+' cannot edit');
+    status(await request(a,cp+'/contacts/'+mine.id+'/remove','POST'),404,undefined,a+' cannot delete');
+    assert.ok(!(await good(a,cp+'/lists')).lists.some(l=>l.id===cleoList.id),a+' does not see the member list');
+    assert.ok(!(await good(a,cp+'/campaign-options')).lists.some(l=>l.id===cleoList.id),a+' cannot pick the member list as recipients');
+    const raw=JSON.stringify(await good(a,cp+'/contacts?owner=all'));assert.ok(!raw.includes('cleo-customer'),a+' no private address in any response');
+   }
+   assert.equal((await db.contact.findUniqueOrThrow({where:{id:mine.id}})).firstName,'Kim','nothing changed');
+   assert.equal(await viewed(),before,'nothing was viewed');
+   // Shared (R-14): read only for the Owner and Administrators, every look recorded.
+   await good('cm',cp+'/contacts/sharing','POST',{shared:true});
+   for(const a of ['owner','admin']){
+    const v=await good(a,cp+'/contacts?owner='+ids.cm);assert.ok(v.contacts.some(x=>x.id===mine.id),a+' sees shared contacts');
+    status(await request(a,cp+'/contacts/'+mine.id,'PATCH',{firstName:'X'}),404,undefined,a+' still cannot edit a shared contact');
+    status(await request(a,cp+'/contacts/'+mine.id+'/remove','POST'),404,undefined,a+' still cannot delete');
+   }
+   const listLooks=()=>db.auditEvent.count({where:{workspaceId:company.id,action:'company.contact.private_viewed',actorUserId:ids.owner,metadata:{path:['lists'],equals:true}}});
+   const l0=await listLooks();assert.ok((await good('owner',cp+'/lists')).lists.some(l=>l.id===cleoList.id),'shared lists are visible while shared');assert.equal(await listLooks(),l0+1,'security review M1: viewing shared lists is recorded too');
+   const looks=await db.auditEvent.findMany({where:{workspaceId:company.id,action:'company.contact.private_viewed'}});
+   assert.ok(looks.length>=before+2,'each look is recorded');assert.ok([ids.owner,ids.admin].every(u=>looks.some(e=>e.actorUserId===u)));
+   status(await request('cm',cp+'/contacts?owner='+ids.owner),403,undefined,'a Campaign Manager never views others');
+   // Revoked: access stops at once.
+   await good('cm',cp+'/contacts/sharing','POST',{shared:false});
+   for(const a of ['owner','admin'])status(await request(a,cp+'/contacts?owner='+ids.cm),403,'PRIVATE_CONTACTS_NOT_SHARED',a+' after revoke');
+   assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contacts.sharing_changed',actorUserId:ids.cm}})>=2);
+   // Campaign Manager: own contacts only; another member's contact is invisible.
+   const adas=await good('admin',cp+'/contacts','POST',{email:'ada-own@example.test',...ok});status(await request('cm',cp+'/contacts/'+adas.id,'PATCH',{firstName:'X'}),404);
+   // Cross-company: never, shared or not.
+   await good('cm',cp+'/contacts/sharing','POST',{shared:true});
+   status(await request('outsider',cp+'/contacts?owner='+ids.cm),404,undefined,'another company');
+   status(await request('outsider',op+'/contacts?owner='+ids.cm),403,'PRIVATE_CONTACTS_NOT_SHARED','not a member of this company');
+   status(await request('outsider',op+'/contacts/'+mine.id,'PATCH',{firstName:'X'}),404);
+   await good('cm',cp+'/contacts/sharing','POST',{shared:false});
   });
 
   let address;
@@ -144,33 +170,57 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    process.env.COMPANY_STAFF_SENDER_CONFIRMATION='true';try{await good('staff','/platform/company-addresses/'+address.id+'/confirm','POST',{reason:'Phase C local test, no email'});}finally{delete process.env.COMPANY_STAFF_SENDER_CONFIRMATION;}
    for(const a of ['editor','analyst'])status(await request('admin',cp+'/addresses/'+address.id+'/assign','POST',{userId:ids[a]}),409,'ROLE_CANNOT_SEND','no sender address for '+a);
    await good('admin',cp+'/addresses/'+address.id+'/assign','POST',{userId:ids.cm});
-   await set(ids.cm,{canSend:true,requiresApproval:false,canSchedule:true});
+   const cmSettings=await db.companyMemberSettings.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}}});
+   assert.deepEqual([cmSettings.canSend,cmSettings.requiresApproval],[true,false],'D-C3: a new Campaign Manager sends on their own by default, nobody set anything');
    const list=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
    let c=await good('cm',cp+'/campaigns','POST',{name:'Cleo spring'});
    assert.ok(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.campaign.created',metadata:{path:['campaignId'],equals:c.id}}}),'created with its record');
    c=await good('cm',cp+'/campaigns/'+c.id,'PATCH',{subject:'Spring',heading:'Hello',message:'Our spring news.',senderAddressId:address.id,segmentId:list.id,version:c.version});
-   assert.deepEqual(c.rights,{canEdit:true,canManage:true,canDelete:true,canChooseAudience:true,canRequestApproval:true,canApprove:true,canSend:true,canSchedule:true,needsAdminApproval:false});
+   assert.deepEqual(c.rights,{canEdit:true,canManage:true,canDelete:true,canChooseAudience:true,canChangeSender:true,canRequestApproval:true,canApprove:true,canSend:true,canSchedule:true,needsAdminApproval:false});
    const pv=await good('cm',cp+'/campaigns/'+c.id+'/preview');assert.equal(pv.subject,'Spring');
    c=await good('cm',cp+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});
-   if(c.status!=='APPROVED')c=await good('cm',cp+'/campaigns/'+c.id+'/approve','POST',{version:c.version});
-   assert.equal(c.status,'APPROVED','approved by the Campaign Manager alone');
+   assert.equal(c.status,'APPROVED','D-C3: getting ready approves it at once, no second step and no Administrator');
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.campaign.approve',actorUserId:ids.cm,metadata:{path:['selfApproved'],equals:true}}}),1,'recorded as their own approval');
    const when=new Date(Date.now()+3*86400000).toISOString().slice(0,16);
    c=await good('cm',cp+'/campaigns/'+c.id+'/schedule','POST',{version:c.version,localDateTime:when,timezone:'UTC'});assert.equal(c.status,'SCHEDULED');
-   c=await good('cm',cp+'/campaigns/'+c.id+'/cancel','POST',{version:c.version});assert.equal(c.status,'CANCELLED');
-   assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0,'no delivery is ever created (sending is suspended in tests)');
+   c=await good('cm',cp+'/campaigns/'+c.id+'/unschedule','POST',{version:c.version});
+   // Safety controls still apply to an independent sender: while sending is suspended nothing is created.
+   const held=await request('cm',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version});
+   assert.ok(held.status>=400&&held.status<500,'suspension holds: '+held.status+' '+JSON.stringify(held.data));assert.ok(!['NO_SEND_PERMISSION','COMPANY_ROLE_NOT_ALLOWED','ADMIN_APPROVAL_REQUIRED'].includes(held.data.code),'refused by the safety control, not by role: '+held.data.code);
+   assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0,'no delivery while suspended');
+   // With the suspension lifted for this local process only (the provider fetcher still refuses every campaign email),
+   // the Campaign Manager's own send is accepted by the engine: a delivery job exists with the Campaign Manager as actor.
+   // Platform approval of the company is a staff precondition (K-S3), not an approval of this campaign; without it
+   // an independent sender is refused even with the suspension lifted.
+   process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+   try{status(await request('cm',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version}),400,'SEND_BLOCKED','no platform approval yet');}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+   assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0);
+   await require('./phase7c-fixtures.cjs').platformApproved(db,company.id);
+   process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+   try{c=await good('cm',cp+'/campaigns/'+c.id);const sent=await request('cm',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version});
+    assert.ok(sent.status<300,'Campaign Manager sends without anyone else: '+sent.status+' '+JSON.stringify(sent.data));
+    const job=await db.campaignSendJob.findFirstOrThrow({where:{campaignId:c.id}});assert.equal(job.actorUserId,ids.cm);
+    c=await good('cm',cp+'/campaigns/'+c.id+'/cancel','POST',{version:sent.data.version});
+   }finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+   assert.equal(await db.campaignRecipient.count({where:{workspaceId:company.id,state:{in:['ACCEPTED','DELIVERED']}}}),0,'nothing ever left the process');
    const acts=(await db.auditEvent.findMany({where:{workspaceId:company.id,metadata:{path:['campaignId'],equals:c.id}}})).map(e=>[e.action,e.actorUserId]);
    assert.ok(acts.every(([,u])=>u===ids.cm),'every step was the Campaign Manager: '+JSON.stringify(acts));
    // The engine agrees: a Campaign Manager whose settings allow sending may dispatch.
-   const job={workspace:{kind:'COMPANY'}};void job;
    assert.equal(rules.companyMayDispatch('CAMPAIGN_MANAGER',true),true);assert.equal(rules.companyMayDispatch('CAMPAIGN_MANAGER',false),false);
    for(const r of ['EDITOR','ANALYST',null,'VIEWER'])assert.equal(rules.companyMayDispatch(r,true),false,'never dispatches: '+r);
    for(const r of ['OWNER','ADMIN'])assert.equal(rules.companyMayDispatch(r,false),true);
-   // Settings still govern: with approval required, the Campaign Manager cannot approve their own campaign.
+   // Security review L1: with separation of duties on, asking never approves one's own campaign.
+   await db.workspace.update({where:{id:company.id},data:{campaignSeparationOfDuties:true}});
+   try{let c3=await good('cm',cp+'/campaigns','POST',{name:'Cleo separated'});
+    c3=await good('cm',cp+'/campaigns/'+c3.id,'PATCH',{subject:'S',heading:'H',message:'M',senderAddressId:address.id,segmentId:list.id,version:c3.version});
+    c3=await good('cm',cp+'/campaigns/'+c3.id+'/request-approval','POST',{version:c3.version});assert.notEqual(c3.status,'APPROVED','waits for a second person, no error');
+   }finally{await db.workspace.update({where:{id:company.id},data:{campaignSeparationOfDuties:false}});}
+   // Administrators can still require approval for a person: then the Campaign Manager cannot approve their own campaign.
    await set(ids.cm,{requiresApproval:true});
    let c2=await good('cm',cp+'/campaigns','POST',{name:'Cleo needs approval'});
    c2=await good('cm',cp+'/campaigns/'+c2.id,'PATCH',{subject:'S',heading:'H',message:'M',senderAddressId:address.id,segmentId:list.id,version:c2.version});
    assert.equal(c2.rights.needsAdminApproval,true);
-   c2=await good('cm',cp+'/campaigns/'+c2.id+'/request-approval','POST',{version:c2.version});
+   c2=await good('cm',cp+'/campaigns/'+c2.id+'/request-approval','POST',{version:c2.version});assert.notEqual(c2.status,'APPROVED','waits for an Administrator');
    status(await request('cm',cp+'/campaigns/'+c2.id+'/approve','POST',{version:c2.version}),403,'ADMIN_APPROVAL_REQUIRED');
    c2=await good('admin',cp+'/campaigns/'+c2.id+'/approve','POST',{version:c2.version});assert.equal(c2.status,'APPROVED','an Administrator approves');
    await set(ids.cm,{requiresApproval:false});
@@ -186,11 +236,16 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    await resetLimits();
    const opts=await good('editor',cp+'/campaign-options');assert.deepEqual([opts.addresses,opts.lists],[[],[]],'no recipients or sender for an Editor');
    let e=await good('editor',cp+'/campaigns','POST',{name:'Edna draft'});
-   assert.deepEqual(e.rights,{canEdit:true,canManage:true,canDelete:true,canChooseAudience:false,canRequestApproval:false,canApprove:false,canSend:false,canSchedule:false,needsAdminApproval:false});
+   assert.deepEqual(e.rights,{canEdit:true,canManage:true,canDelete:true,canChooseAudience:false,canChangeSender:false,canRequestApproval:false,canApprove:false,canSend:false,canSchedule:false,needsAdminApproval:false});
    e=await good('editor',cp+'/campaigns/'+e.id,'PATCH',{subject:'Edited',heading:'Hi',message:'Content by the Editor.',version:e.version});assert.equal(e.message,'Content by the Editor.');
    const ownerList=await good('owner',cp+'/lists','POST',{name:'Owner list',kind:'ALL'});
    status(await request('editor',cp+'/campaigns/'+e.id,'PATCH',{segmentId:ownerList.id,version:e.version}),403,'COMPANY_ROLE_NOT_ALLOWED','no recipients');
    status(await request('editor',cp+'/campaigns/'+e.id,'PATCH',{senderAddressId:address.id,version:e.version}),403,'COMPANY_ROLE_NOT_ALLOWED','no sender');
+   // Security review M3: the sender name and reply-to address are sender settings too. Sending the unchanged name back is fine.
+   status(await request('editor',cp+'/campaigns/'+e.id,'PATCH',{replyTo:'outside@example.test',version:e.version}),403,'COMPANY_ROLE_NOT_ALLOWED','no reply-to');
+   status(await request('editor',cp+'/campaigns/'+e.id,'PATCH',{senderName:'Someone else',version:e.version}),403,'COMPANY_ROLE_NOT_ALLOWED','no sender name');
+   e=await good('editor',cp+'/campaigns/'+e.id,'PATCH',{senderName:e.senderName,subject:'Edited',version:e.version});assert.equal(e.subject,'Edited','unchanged sender name is accepted');
+   assert.equal((await db.campaign.findUniqueOrThrow({where:{id:e.id}})).replyTo,'','reply-to never changed');
    for(const a of ['request-approval','approve','send','schedule','pause','resume','cancel'])status(await request('editor',cp+'/campaigns/'+e.id+'/'+a,'POST',{version:e.version}),403,'COMPANY_ROLE_NOT_ALLOWED','Editor cannot '+a);
    // The Editor hands the campaign to a Campaign Manager, who adds recipients and sends it.
    await good('editor',cp+'/campaigns/'+e.id+'/collaborators','POST',{userId:ids.cm});
@@ -213,14 +268,36 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    assert.deepEqual((await good('analyst',cp+'/approvals')).items,[]);
   });
 
-  await t.test('C7 a company works with no Editors or Analysts (optional roles never block)',async()=>{
+  await t.test('C7 a new company with only an Owner and a Campaign Manager: the Campaign Manager creates, schedules and sends alone',async()=>{
    await resetLimits();
    const roles=(await db.membership.findMany({where:{workspaceId:other.id}})).map(m=>m.role).sort();assert.deepEqual(roles,['CAMPAIGN_MANAGER','OWNER']);
    const ov=await good('outsider',op+'/overview');assert.ok(ov,'dashboard works');
    const ppl=await good('outsider',op+'/employees');assert.equal(ppl.people.length,2);
-   await set(ids.cm2,{canSend:true,requiresApproval:false},other.id);
-   await good('cm2',op+'/contacts','POST',{email:'solo-customer@example.test',...ok});await good('cm2',op+'/lists','POST',{name:'All mine',kind:'ALL'});
-   const c=await good('cm2',op+'/campaigns','POST',{name:'Solo'});assert.equal(c.rights.canSend,true);assert.equal(c.rights.needsAdminApproval,false);
+   const st=await db.companyMemberSettings.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId:other.id,userId:ids.cm2}}});
+   assert.deepEqual([st.canSend,st.requiresApproval],[true,false],'defaults, nobody changed anything');
+   // The Owner sets up sending once (permission, domain, address) and gives the address to the Campaign Manager.
+   await good('outsider',op+'/sending-permission','POST',{confirm:true});
+   let d=await good('outsider',op+'/domains','POST',{domain:'mail.solo.example.test'});
+   for(let i=0;i<6&&!d.usable;i++){await resetLimits();d=await good('outsider',op+'/domains/'+d.id+'/check','POST');}
+   assert.equal(d.usable,true);
+   const addr=await good('outsider',op+'/addresses','POST',{localPart:'news',domainId:d.id,displayName:'Solo',kind:'SHARED',sharedReason:'Shop newsletter for tests'});
+   process.env.COMPANY_STAFF_SENDER_CONFIRMATION='true';try{await good('staff','/platform/company-addresses/'+addr.id+'/confirm','POST',{reason:'Phase C local test, no email'});}finally{delete process.env.COMPANY_STAFF_SENDER_CONFIRMATION;}
+   await good('outsider',op+'/addresses/'+addr.id+'/assign','POST',{userId:ids.cm2});
+   await good('cm2',op+'/contacts','POST',{email:'solo-customer@example.test',...ok});const list=await good('cm2',op+'/lists','POST',{name:'All mine',kind:'ALL'});
+   let c=await good('cm2',op+'/campaigns','POST',{name:'Solo'});assert.equal(c.rights.canSend,true);assert.equal(c.rights.needsAdminApproval,false);
+   c=await good('cm2',op+'/campaigns/'+c.id,'PATCH',{subject:'Solo news',heading:'Hello',message:'News from the shop.',senderAddressId:addr.id,segmentId:list.id,version:c.version});
+   assert.equal((await good('cm2',op+'/campaigns/'+c.id+'/preview')).subject,'Solo news');
+   c=await good('cm2',op+'/campaigns/'+c.id+'/request-approval','POST',{version:c.version});assert.equal(c.status,'APPROVED');
+   const when=new Date(Date.now()+2*86400000).toISOString().slice(0,16);
+   c=await good('cm2',op+'/campaigns/'+c.id+'/schedule','POST',{version:c.version,localDateTime:when,timezone:'UTC'});assert.equal(c.status,'SCHEDULED');
+   c=await good('cm2',op+'/campaigns/'+c.id+'/unschedule','POST',{version:c.version});
+   await require('./phase7c-fixtures.cjs').platformApproved(db,other.id);
+   process.env.CAMPAIGN_SENDING_SUSPENDED='false';
+   try{const sent=await request('cm2',op+'/campaigns/'+c.id+'/send','POST',{version:c.version});assert.ok(sent.status<300,'sent by the Campaign Manager alone: '+sent.status+' '+JSON.stringify(sent.data));
+    const job=await db.campaignSendJob.findFirstOrThrow({where:{campaignId:c.id}});assert.equal(job.actorUserId,ids.cm2);assert.equal(job.workspaceId,other.id);
+   }finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+   const acts=(await db.auditEvent.findMany({where:{workspaceId:other.id,metadata:{path:['campaignId'],equals:c.id}}})).map(e=>e.actorUserId);
+   assert.ok(acts.length&&acts.every(u=>u===ids.cm2),'no Owner or Administrator step: '+JSON.stringify(acts));
    assert.equal((await good('cm2',op+'/reports')).scope,'mine');
   });
 
@@ -239,7 +316,7 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    status(await request('owner',cp+'/employees/'+ids.cm2+'/remove','POST',{confirm:true}),404);
    const soloContact=(await db.contact.findFirstOrThrow({where:{workspaceId:other.id}}));
    status(await request('owner',cp+'/contacts/'+soloContact.id,'PATCH',{firstName:'X'}),404,undefined,'company-wide means this company only');
-   status(await request('owner',cp+'/contacts?owner='+ids.cm2),404,undefined,'not a member here');
+   status(await request('owner',cp+'/contacts?owner='+ids.cm2),403,'PRIVATE_CONTACTS_NOT_SHARED','someone from another company looks exactly like an unshared member: nothing shown, membership not revealed');
    // Inside the company, across people.
    for(const a of ['editor','analyst'])status(await request(a,cp+'/campaigns/'+cmCampaign.id),404,undefined,a);
    status(await request('editor',cp+'/campaigns/'+cmCampaign.id,'PATCH',{subject:'x',version:cmCampaign.version}),404);
@@ -318,6 +395,550 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    for(const [a,r] of [['owner','OWNER'],['admin','ADMIN'],['cm','CAMPAIGN_MANAGER'],['analyst','ANALYST']])assert.equal(await roleOf(ids[a]),r,'other roles unchanged: '+a);
    const after=await snapshot();await db.$executeRawUnsafe(sql);assert.equal(await snapshot(),after,'running it again changes nothing');
    assert.equal(await db.membership.count({where:{workspace:{kind:'COMPANY'},role:'EDITOR'}}),0);
+  });
+
+  await t.test('C12 D-C5 CSV report export: scoped, escaped, no contact data, audited',async()=>{
+   await resetLimits();
+   // A completed delivery in the company with real recipient rows. The campaign name tries formula and CSV injection.
+   const evil='=HYPERLINK("http://x.test","a"),b\nline';
+   const job=await db.campaignSendJob.findFirstOrThrow({where:{workspaceId:company.id,actorUserId:ids.cm},include:{campaign:true}});
+   await db.campaign.update({where:{id:job.campaignId},data:{name:evil}});
+   await db.campaignSendJob.update({where:{id:job.id},data:{state:'COMPLETED',completedAt:new Date()}});
+   await db.campaignRecipient.deleteMany({where:{jobId:job.id}});
+   const rec=(n,extra)=>({workspaceId:company.id,jobId:job.id,email:'secret'+n+'@customer.example.test',normalizedEmail:'secret'+n+'@customer.example.test',destinationDomain:'customer.example.test',messageId:'pc-export-'+n+'-'+Date.now(),...extra});
+   await db.campaignRecipient.createMany({data:[rec(1,{state:'DELIVERED',acceptedAt:new Date(),deliveredAt:new Date()}),rec(2,{state:'DELIVERED',acceptedAt:new Date(),deliveredAt:new Date(),unsubscribedAt:new Date()}),rec(3,{state:'BOUNCED',acceptedAt:new Date(),bouncedAt:new Date()}),rec(4,{state:'FAILED'})]});
+   const ex=async(actor,query,companyPath=cp,extra={})=>{const r=await fetch(base+'/api'+companyPath+'/reports/export?'+query,{headers:{Origin:'http://localhost:3000',...(cookies[actor]?{Cookie:cookies[actor]}:{}),...extra}});const buf=Buffer.from(await r.arrayBuffer());return {status:r.status,headers:r.headers,buf,text:buf.toString('utf8'),data:(r.headers.get('content-type')||'').includes('json')?JSON.parse(buf.toString('utf8')):null};};
+   const audits=()=>db.auditEvent.count({where:{workspaceId:company.id,action:'company.report.exported'}});
+   const a0=await audits();
+   const r=await ex('owner','type=campaigns&days=30');
+   assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'text/csv; charset=utf-8');assert.match(r.headers.get('content-disposition'),/^attachment; filename="company-report-campaigns-\d{4}-\d{2}-\d{2}\.csv"$/);
+   assert.match(r.headers.get('cache-control'),/no-store/);assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+   assert.deepEqual([...r.buf.subarray(0,3)],[0xef,0xbb,0xbf],'UTF-8 BOM for spreadsheet apps');
+   const lines=r.text.slice(1).split('\r\n');assert.ok(lines[0].startsWith('"Campaign","Campaign ID"'));
+   assert.ok(r.text.includes('"\'=HYPERLINK(""http://x.test"",""a""),b\nline"'),'formula neutralised, quotes doubled, comma and newline kept inside one field');
+   assert.ok(!/secret\d@/.test(r.text)&&!r.text.includes('customer.example.test'),'no recipient address or domain in a report');
+   assert.ok(!r.text.includes('cleo-customer'),'no contact data');
+   const row=r.text.split('\r\n').find(l=>l.includes(job.campaignId));assert.ok(row,'the delivery is listed');
+   assert.ok(row.includes('"COMPLETED","4","3","2","1","0","1","50.0","0","0"'),'recipients 4, accepted 3, delivered 2, bounced 1, complaints 0, unsubscribed 1, rate 50%: '+row);
+   assert.equal(await audits(),a0+1,'every export is recorded');
+   const ev=await db.auditEvent.findFirstOrThrow({where:{workspaceId:company.id,action:'company.report.exported',actorUserId:ids.owner},orderBy:{createdAt:'desc'}});assert.deepEqual(ev.metadata,{type:'campaigns',scope:'company',days:30});
+   // Scope: Owner, Administrator and Analyst company-wide; Campaign Manager own; Editor never.
+   for(const a of ['admin','analyst'])assert.ok((await ex(a,'type=campaigns')).text.includes(job.campaignId),a+' sees company deliveries');
+   assert.ok((await ex('cm','type=campaigns')).text.includes(job.campaignId),'the Campaign Manager sees their own');
+   const adminOnly=await ex('admin2','type=campaigns');assert.equal(adminOnly.status,200);
+   // The Editor was removed in C9, so the Analyst is an Editor for a moment.
+   await good('admin',cp+'/employees/'+ids.analyst+'/role','POST',{role:'EDITOR'});
+   try{status(await ex('analyst','type=campaigns'),403,'COMPANY_ROLE_NOT_ALLOWED','Editors cannot export');status(await ex('analyst','type=people'),403,'COMPANY_ROLE_NOT_ALLOWED');}
+   finally{await good('admin',cp+'/employees/'+ids.analyst+'/role','POST',{role:'ANALYST'});}
+   const people=await ex('analyst','type=people');assert.equal(people.status,200);assert.ok(people.text.includes('Cleo Manager'),'per-person totals by name');assert.ok(!people.text.includes('@'),'no email addresses at all');
+   const one=await ex('cm','type=campaign&campaignId='+job.campaignId);assert.equal(one.status,200);assert.match(one.headers.get('content-disposition'),/company-report-campaign-/);
+   // An Analyst's report never includes another company's deliveries; a campaign from another company is not found.
+   const otherJob=await db.campaignSendJob.findFirst({where:{workspaceId:other.id}});
+   if(otherJob){await db.campaignSendJob.update({where:{id:otherJob.id},data:{state:'COMPLETED'}});assert.ok(!(await ex('owner','type=campaigns')).text.includes(otherJob.campaignId),'no cross-company rows');
+    status(await ex('owner','type=campaign&campaignId='+otherJob.campaignId),404,undefined,'another company campaign');}
+   status(await ex('owner','type=campaigns',op),404,undefined,'not a member of the other company');
+   status(await ex('outsider','type=campaigns'),404,undefined,'outsider cannot export this company');
+   // A Campaign Manager cannot export someone else's campaign.
+   const adminCampaign=await good('admin',cp+'/campaigns','POST',{name:'Admin own'});
+   status(await ex('cm','type=campaign&campaignId='+adminCampaign.id),404,undefined,'outside the Campaign Manager scope');
+   status(await ex('owner','type=contacts'),400,'EXPORT_TYPE_INVALID');status(await ex('owner','type=campaign&campaignId=nope'),404);
+   const anon=await fetch(base+'/api'+cp+'/reports/export?type=campaigns',{headers:{Origin:'http://localhost:3000'}});assert.equal(anon.status,401);
+   // Security review L2: a download started by another site is refused and not recorded.
+   const a1=await audits();status(await ex('owner','type=campaigns',cp,{'Sec-Fetch-Site':'cross-site'}),403,'CROSS_SITE_REFUSED');status(await ex('owner','type=campaigns',cp,{'Sec-Fetch-Site':'same-site'}),403,'CROSS_SITE_REFUSED');assert.equal(await audits(),a1);
+   assert.equal((await ex('owner','type=campaigns',cp,{'Sec-Fetch-Site':'same-origin'})).status,200);
+   // A member without a display name appears without their email address; people are counted per account.
+   await db.user.update({where:{id:ids.cm},data:{displayName:null}});
+   try{const anonymous=await ex('owner','type=people');assert.ok(anonymous.text.includes('Member without a name'));assert.ok(!anonymous.text.includes('@'),'no account email either');}finally{await db.user.update({where:{id:ids.cm},data:{displayName:'Cleo Manager'}});}
+   // Days other than 7/30/90/365 fall back to 30.
+   assert.equal((await ex('owner','type=campaigns&days=99999')).status,200);
+   const ev2=await db.auditEvent.findFirstOrThrow({where:{workspaceId:company.id,action:'company.report.exported',actorUserId:ids.owner},orderBy:{createdAt:'desc'}});assert.equal(ev2.metadata.days,30);
+   // Refused exports are not recorded as downloads.
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.report.exported',metadata:{path:['type'],equals:'contacts'}}}),0,'refused exports are not recorded as downloads');
+  });
+
+  await t.test('C13 D-C3 migration: only the six column defaults change; stored settings and safety controls are untouched; idempotent',async()=>{
+   const sql=require('node:fs').readFileSync(path.join(__dirname,'..','prisma','migrations','20261213120000_company_independent_sending','migration.sql'),'utf8');
+   const TABLES=['CompanySendingPolicy','CompanyMemberSettings','CompanyInvitationTerms'];
+   const SIX=[['CompanySendingPolicy','defaultCanSend'],['CompanySendingPolicy','defaultRequiresApproval'],['CompanyMemberSettings','canSend'],['CompanyMemberSettings','requiresApproval'],['CompanyInvitationTerms','canSend'],['CompanyInvitationTerms','requiresApproval']];
+   const defaults=async()=>Object.fromEntries((await db.$queryRawUnsafe(`SELECT table_name, column_name, column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name = ANY($1::text[]) ORDER BY 1,2`,TABLES)).map(r=>[r.table_name+'.'+r.column_name,r.column_default]));
+   const rows=async()=>JSON.stringify(await Promise.all([db.companySendingPolicy.findMany({orderBy:{workspaceId:'asc'}}),db.companyMemberSettings.findMany({orderBy:[{workspaceId:'asc'},{userId:'asc'}]}),db.companyInvitationTerms.findMany({orderBy:{invitationId:'asc'}}).catch(()=>db.companyInvitationTerms.findMany()),db.platformSendingControl.findMany(),db.workspaceSendingSetting.findMany({orderBy:{workspaceId:'asc'}}),db.workspace.findMany({select:{id:true,campaignSeparationOfDuties:true},orderBy:{id:'asc'}})]));
+   const after=await defaults();
+   for(const [t2,c] of SIX)assert.match(String(after[t2+'.'+c]),/^(true|false)$/,'default present for '+t2+'.'+c);
+   assert.deepEqual(SIX.map(([t2,c])=>after[t2+'.'+c]),['true','false','true','false','true','false']);
+   // An existing company whose admin chose the old, stricter values, and a platform-wide suspension, as they would be before the migration.
+   await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{defaultCanSend:false,defaultRequiresApproval:true}});
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{canSend:false,requiresApproval:true}});
+   await db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended:true,reason:'C13'},update:{suspended:true}});
+   try{
+    // Put the database back to the pre-migration defaults, then run the migration again.
+    await db.$executeRawUnsafe(`ALTER TABLE "CompanySendingPolicy" ALTER COLUMN "defaultCanSend" SET DEFAULT false, ALTER COLUMN "defaultRequiresApproval" SET DEFAULT true`);
+    await db.$executeRawUnsafe(`ALTER TABLE "CompanyMemberSettings" ALTER COLUMN "canSend" SET DEFAULT false, ALTER COLUMN "requiresApproval" SET DEFAULT true`);
+    await db.$executeRawUnsafe(`ALTER TABLE "CompanyInvitationTerms" ALTER COLUMN "canSend" SET DEFAULT false, ALTER COLUMN "requiresApproval" SET DEFAULT true`);
+    const before=await defaults(),data=await rows();
+    await db.$executeRawUnsafe(sql);
+    const now=await defaults();
+    const changed=Object.keys(now).filter(k=>now[k]!==before[k]).sort();
+    assert.deepEqual(changed,SIX.map(([t2,c])=>t2+'.'+c).sort(),'exactly the six defaults change, nothing else in the three tables');
+    assert.deepEqual(now,after,'the result equals a fresh migration chain');
+    assert.equal(await rows(),data,'no stored row changes: policies, member settings, invitation terms, suspension switches, separation of duties');
+    assert.equal((await db.companySendingPolicy.findUniqueOrThrow({where:{workspaceId:company.id}})).defaultCanSend,false,'the existing company keeps its stricter choice');
+    assert.equal((await db.platformSendingControl.findUniqueOrThrow({where:{id:'global'}})).suspended,true,'global suspension untouched');
+    await db.$executeRawUnsafe(sql);assert.deepEqual(await defaults(),after,'running it again changes nothing');assert.equal(await rows(),data);
+    // A company created after the migration gets independent Campaign Managers.
+    await register(app,good,'fresh',{email:'pc-fresh@example.test',password:pw,name:'Fresh Owner'});
+    const fresh=(await good('fresh','/company','POST',{name:'Fresh Co',postalAddress:'3 New Street, Springfield'})).company;
+    const pol=await db.companySendingPolicy.findUniqueOrThrow({where:{workspaceId:fresh.id}});assert.deepEqual([pol.defaultCanSend,pol.defaultRequiresApproval],[true,false]);
+   }finally{
+    await db.platformSendingControl.deleteMany({where:{id:'global'}});
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{defaultCanSend:true,defaultRequiresApproval:false}});
+    await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{canSend:true,requiresApproval:false}});
+   }
+  });
+
+  await t.test('C14 security review M1: the Owner sends a member’s private-list campaign only as the member saved it',async()=>{
+   await resetLimits();
+   await db.companyMemberSettings.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{contactsShared:false,contactsSharedAt:null}});
+   const list=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
+   const filter={logic:'AND',conditions:[{field:'owner',operator:'equals',value:ids.cm}]};
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.owner,ids.cm),'OK','saved by the member: the Owner may send');
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.owner,ids.owner),'EDITED_BY_OTHER','saved by the Owner: refused');
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.admin,ids.cm),'NOT_SHARED','an Administrator never may');
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.cm,ids.owner),'OK','the member themselves may send what others edited');
+   // The engine wires it at every dispatch step, from the revision on the job.
+   const job=(author,actor=ids.owner)=>({workspaceId:company.id,snapshot:{audienceFilter:filter,segmentId:list.id},campaign:{ownerUserId:ids.cm,status:'APPROVED'},actorUserId:actor,revision:{actorUserId:author},preparedAt:new Date()});
+   assert.ok((await rules.companyDispatchRule(db,job(ids.owner),false)).errors.includes('COMPANY_PRIVATE_SEND_EDITED'));
+   assert.ok(!(await rules.companyDispatchRule(db,job(ids.cm),false)).errors.some(x=>x.startsWith('COMPANY_PRIVATE')),'member’s own version goes');
+   // End to end: the Owner changes the member's campaign; the readiness check now names the problem.
+   let c=await good('cm',cp+'/campaigns','POST',{name:'Cleo owner-sent'});
+   c=await good('cm',cp+'/campaigns/'+c.id,'PATCH',{subject:'S',heading:'H',message:'M',senderAddressId:address.id,segmentId:list.id,version:c.version});
+   c=await good('owner',cp+'/campaigns/'+c.id,'PATCH',{message:'Changed by the Owner',version:c.version});
+   const rev=await db.campaignRevision.findFirstOrThrow({where:{campaignId:c.id},orderBy:{version:'desc'}});assert.equal(rev.actorUserId,ids.owner);
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.owner,rev.actorUserId),'EDITED_BY_OTHER');
+   assert.match(require('../dist/company/copy').DISPATCH_TEXT.COMPANY_PRIVATE_SEND_EDITED,/last saved by someone else/,'plain message for the person sending');
+  });
+
+  await t.test('C15 security review L3: a missing settings row is created from the company policy, not permissive defaults',async()=>{
+   await resetLimits();
+   const key={workspaceId_userId:{workspaceId:company.id,userId:ids.admin2}};
+   const before=await db.companyMemberSettings.findUnique({where:key});
+   const policy=await db.companySendingPolicy.findUniqueOrThrow({where:{workspaceId:company.id}});
+   await db.companyMemberSettings.deleteMany({where:{workspaceId:company.id,userId:ids.admin2}});
+   await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{defaultCanSend:false,defaultRequiresApproval:true,defaultCanSchedule:false,defaultCanImport:false}});
+   try{
+    assert.deepEqual(await good('admin2',cp+'/contacts/sharing','POST',{shared:false}),{shared:false,since:null});
+    const row=await db.companyMemberSettings.findUniqueOrThrow({where:key});
+    assert.deepEqual([row.canSend,row.requiresApproval,row.canSchedule,row.canImportRecipients],[false,true,false,false],'follows the company policy');
+   }finally{
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{defaultCanSend:policy.defaultCanSend,defaultRequiresApproval:policy.defaultRequiresApproval,defaultCanSchedule:policy.defaultCanSchedule,defaultCanImport:policy.defaultCanImport}});
+    await db.companyMemberSettings.deleteMany({where:{workspaceId:company.id,userId:ids.admin2}});
+    if(before){const {createdAt:_c,updatedAt:_u,...rest}=before;await db.companyMemberSettings.create({data:rest});}
+   }
+  });
+
+  await t.test('C16 D-C6 Option A: removing a member who does not share locks their contacts; only the Owner releases them',async()=>{
+   await resetLimits();
+   // The successor (cm) owns a lee-dup@ contact of their own; the locked copies are lee-a@, lee-b@ and the leaver's lee-dup@.
+   const L='lee-';const leakFree=(x,where,own=false)=>{const t=JSON.stringify(x);assert.doesNotMatch(t,own?/lee-[ab]@/:/lee-[a-z]+@/,'no locked address in '+where);};
+   await register(app,good,'leaver',{email:'pc-leaver@example.test',password:pw,name:'Lee Leaver'});ids.leaver=await userId('pc-leaver@example.test');
+   await join('admin',cp,'leaver');
+   await good('admin',cp+'/addresses/'+address.id+'/assign','POST',{userId:ids.leaver});
+   // The successor already has one of the addresses: on release it stays locked (kept), never merged.
+   await resetLimits();await good('cm',cp+'/contacts','POST',{email:'lee-dup@example.test',...ok});
+   const mine=[];for(const e of ['lee-a@example.test','lee-b@example.test','lee-dup@example.test']){await resetLimits();mine.push(await good('leaver',cp+'/contacts','POST',{email:e,firstName:'Lee',...ok}));}
+   const leeList=await good('leaver',cp+'/lists','POST',{name:'Lee VIP',kind:'ALL'});
+   // Campaign 1: approved and scheduled. Campaign 2: being delivered (suspension lifted for this process only).
+   let c1=await good('leaver',cp+'/campaigns','POST',{name:'Lee scheduled'});
+   c1=await good('leaver',cp+'/campaigns/'+c1.id,'PATCH',{subject:'S',heading:'H',message:'M',senderAddressId:address.id,segmentId:leeList.id,version:c1.version});
+   c1=await good('leaver',cp+'/campaigns/'+c1.id+'/request-approval','POST',{version:c1.version});assert.equal(c1.status,'APPROVED');
+   c1=await good('leaver',cp+'/campaigns/'+c1.id+'/schedule','POST',{version:c1.version,localDateTime:new Date(Date.now()+3*86400000).toISOString().slice(0,16),timezone:'UTC'});assert.equal(c1.status,'SCHEDULED');
+   let c2=await good('leaver',cp+'/campaigns','POST',{name:'Lee sending'});
+   c2=await good('leaver',cp+'/campaigns/'+c2.id,'PATCH',{subject:'S',heading:'H',message:'M',senderAddressId:address.id,segmentId:leeList.id,version:c2.version});
+   c2=await good('leaver',cp+'/campaigns/'+c2.id+'/request-approval','POST',{version:c2.version});
+   process.env.CAMPAIGN_SENDING_SUSPENDED='false';try{await good('leaver',cp+'/campaigns/'+c2.id+'/send','POST',{version:c2.version});}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+   const job=await db.campaignSendJob.findFirstOrThrow({where:{campaignId:c2.id}});assert.ok(['PREPARING','QUEUED','RUNNING'].includes(job.state));
+   const totalBefore=(await good('owner',cp+'/overview')).counts.contacts;
+   // H1 scenario: an Administrator removes the member and (by default) takes over their work.
+   await resetLimits();
+   const removed=await good('admin',cp+'/employees/'+ids.leaver+'/remove','POST',{confirm:true});
+   assert.equal(removed.reassignedTo,ids.admin);assert.equal(removed.contactsShared,false);
+   assert.deepEqual([removed.contacts,removed.lists,removed.contactsLocked,removed.listsLocked,removed.campaigns],[0,0,3,1,2],JSON.stringify(removed));
+   leakFree(removed,'the removal response');
+   const lock=await db.companyContactLock.findFirstOrThrow({where:{workspaceId:company.id,formerUserId:ids.leaver}});
+   assert.deepEqual([lock.status,lock.removedBy,lock.formerName,lock.contacts,lock.lists],['LOCKED',ids.admin,'Lee Leaver',3,1]);
+   const items=await db.companyContactLockItem.findMany({where:{lockId:lock.id}});assert.deepEqual(items.map(i=>i.contactId).sort(),mine.map(m=>m.id).sort(),'every affected contact record is recorded');
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:ids.leaver}}),0);assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:lock.id}}),3,'nothing deleted');
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:ids.admin,normalizedEmail:{startsWith:L}}}),0,'the removing admin gained nothing');
+   const seg=await db.segment.findUniqueOrThrow({where:{id:leeList.id}});assert.deepEqual([seg.ownerUserId,seg.ownerKey,seg.visibility],[null,lock.id,'PRIVATE']);
+   // Sending stops: the scheduled campaign goes back to draft without the list; the delivery is cancelled.
+   const r1=await db.campaign.findUniqueOrThrow({where:{id:c1.id}});assert.deepEqual([r1.status,r1.segmentId,r1.ownerUserId],['DRAFT',null,ids.admin]);
+   assert.equal(await db.campaignSchedule.count({where:{campaignId:c1.id,status:'SCHEDULED'}}),0);assert.equal(await db.campaignApproval.count({where:{campaignId:{in:[c1.id,c2.id]},status:{in:['REQUESTED','APPROVED']}}}),0);
+   const j=await db.campaignSendJob.findUniqueOrThrow({where:{id:job.id}});assert.deepEqual([j.state,j.reason],['CANCELLED','CONTACTS_LOCKED']);
+   assert.equal(await db.campaignRecipient.count({where:{jobId:job.id,state:{in:['QUEUED','DEFERRED']}}}),0,'no queued recipient is left for a background worker');
+   assert.equal((await db.campaign.findUniqueOrThrow({where:{id:c2.id}})).status,'CANCELLED');
+   // The engine refuses the locked list whoever asks, at every dispatch step.
+   const filter={logic:'AND',conditions:[{field:'owner',operator:'equals',value:lock.id}]};
+   for(const actor of [ids.owner,ids.admin])assert.equal(await rules.companyListAccess(db,company.id,leeList.id,lock.id,ids.admin,actor,ids.admin),'NOT_ALLOWED');
+   assert.ok((await rules.companyDispatchRule(db,{workspaceId:company.id,snapshot:{audienceFilter:filter,segmentId:leeList.id},campaign:{ownerUserId:ids.admin,status:'APPROVED'},actorUserId:ids.owner,revision:{actorUserId:ids.admin},preparedAt:new Date()},false)).errors.includes('COMPANY_LIST_NOT_ALLOWED'));
+   // Records.
+   const audit=async(action,extra={})=>db.auditEvent.findMany({where:{workspaceId:company.id,action:'company.'+action,metadata:{path:['lockId'],equals:lock.id},...extra}});
+   assert.equal((await audit('contacts.locked')).length,1);assert.equal((await audit('contacts.locked'))[0].actorUserId,ids.admin);
+   assert.equal((await audit('employee.removed'))[0].metadata.contactsLocked,3);
+   assert.ok((await db.auditEvent.count({where:{workspaceId:company.id,action:'company.campaign.approval_cancelled',metadata:{path:['reason'],equals:'contacts_locked'}}}))>=2);
+   const activity=JSON.stringify(await good('owner',cp+'/activity'));assert.match(activity,/Their private contacts were locked\./);assert.match(activity,/3 contacts of theirs were locked/);leakFree(activity,'the activity log');
+   // Nobody sees, counts, exports or picks them: Owner, Administrators, the successor, Analysts, Editors.
+   for(const a of ['owner','admin','admin2','cm']){
+    for(const q of a==='cm'?['','?q=lee-']:['','?owner=all','?q=lee-'])leakFree(await good(a,cp+'/contacts'+q),a+' contacts'+q,a==='cm');
+    if(a==='cm')status(await request(a,cp+'/contacts?owner=all'),403,'COMPANY_ADMIN_REQUIRED','a Campaign Manager never looks at others');
+    for(const o of [ids.leaver,lock.id])assert.ok([403,404].includes((await request(a,cp+'/contacts?owner='+o)).status),a+' cannot open '+o);
+    for(const m of mine)status(await request(a,cp+'/contacts/'+m.id,'PATCH',{firstName:'X'}),404,undefined,a+' cannot edit a locked contact');
+    assert.ok(!(await good(a,cp+'/lists')).lists.some(l=>l.id===leeList.id),a+' lists');
+    assert.ok(!(await good(a,cp+'/campaign-options')).lists.some(l=>l.id===leeList.id),a+' campaign options');
+   }
+   status(await request('admin',cp+'/campaigns/'+c1.id,'PATCH',{segmentId:leeList.id,version:r1.version}),403,'LIST_NOT_VISIBLE','the locked list cannot be put back on a campaign');
+   assert.equal((await good('owner',cp+'/overview')).counts.contacts,totalBefore-3,'locked contacts are not counted');
+   for(const type of ['campaigns','people']){const r=await fetch(base+'/api'+cp+'/reports/export?type='+type,{headers:{Cookie:cookies.owner,Origin:'http://localhost:3000'}});assert.equal(r.status,200);leakFree(await r.text(),'the '+type+' export');}
+   // The lock list itself: counts only, for the Owner and Administrators.
+   for(const a of ['owner','admin']){const v=await good(a,cp+'/contact-locks');leakFree(v,a+' lock list');assert.deepEqual(v.locks.map(x=>[x.id,x.contacts,x.lists,x.status,x.removedBy]),[[lock.id,3,1,'LOCKED',names.admin]]);assert.equal(v.canRelease,a==='owner');}
+   for(const a of ['cm','editor','analyst'].filter(a=>ids[a]))if(a!=='editor')status(await request(a,cp+'/contact-locks'),403,undefined,a+' cannot list locks');
+   // The former member, invited back, does not get them back either.
+   await resetLimits();await join('admin',cp,'leaver');
+   const back=await good('leaver',cp+'/contacts');assert.equal(back.total,0);leakFree(back,'the returning member');assert.ok(!(await good('leaver',cp+'/lists')).lists.some(l=>l.id===leeList.id));
+   // Release: Owner only, explicit, to an active member who works with contacts; one company only.
+   const rel=(a,body,path=cp)=>request(a,path+'/contact-locks/'+lock.id+'/release','POST',body);
+   for(const a of ['admin','admin2','cm','analyst'])status(await rel(a,{toUserId:ids[a],confirm:true}),403,undefined,a+' cannot release');
+   status(await rel('owner',{toUserId:ids.cm}),400,undefined,'confirmation required');
+   status(await rel('owner',{toUserId:ids.analyst,confirm:true}),400,'LOCK_RECIPIENT_INVALID','an Analyst cannot receive contacts');
+   status(await rel('owner',{toUserId:ids.outsider,confirm:true}),400,'LOCK_RECIPIENT_INVALID','only a member of this company');
+   status(await rel('outsider',{toUserId:ids.outsider,confirm:true},op),404,'LOCK_NOT_FOUND','another company cannot reach this lock');
+   status(await request('outsider',cp+'/contact-locks'),404,undefined,'nor list it');
+   assert.equal((await db.companyContactLock.findUniqueOrThrow({where:{id:lock.id}})).status,'LOCKED','refusals changed nothing');
+   // Two releases at the same moment: exactly one wins.
+   const [x,y]=await Promise.all([rel('owner',{toUserId:ids.cm,confirm:true}),rel('owner',{toUserId:ids.cm,confirm:true})]);
+   const statuses=[x.status,y.status].sort();assert.equal(statuses[0]<300,true,JSON.stringify([x.data,y.data]));assert.equal(statuses[1],409);
+   const won=x.status<300?x.data:y.data;assert.deepEqual([won.contacts,won.kept,won.lists],[2,1,1]);
+   const done=await db.companyContactLock.findUniqueOrThrow({where:{id:lock.id}});
+   assert.deepEqual([done.status,done.releasedBy,done.releasedTo,done.releasedContacts,done.keptContacts],['RELEASED',ids.owner,ids.cm,2,1]);assert.ok(done.releasedAt);
+   status(await rel('owner',{toUserId:ids.cm,confirm:true}),409,'LOCK_ALREADY_RELEASED','repeating changes nothing');
+   const rec=await audit('contacts.lock_released');assert.equal(rec.length,1,'one release record');
+   assert.equal(rec[0].actorUserId,ids.owner);assert.deepEqual([rec[0].metadata.userId,rec[0].metadata.removedBy,rec[0].metadata.releasedTo,rec[0].metadata.contacts,rec[0].metadata.kept],[ids.leaver,ids.admin,ids.cm,2,1]);
+   assert.equal(await db.companyContactLockItem.count({where:{lockId:lock.id}}),3,'the record of affected contacts is kept');
+   // The successor now has them as their own private contacts; the duplicate stays locked; admins still see nothing.
+   const cmView=JSON.stringify(await good('cm',cp+'/contacts?q=lee-'));assert.match(cmView,/lee-a@example\.test/);assert.match(cmView,/lee-b@example\.test/);
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:lock.id}}),1);
+   const moved=await db.segment.findUniqueOrThrow({where:{id:leeList.id}});assert.deepEqual([moved.ownerUserId,moved.ownerKey,moved.visibility],[ids.cm,ids.cm,'PRIVATE']);
+   assert.deepEqual(moved.filterJson.conditions.find(x=>x.field==='owner').value,ids.cm);
+   for(const a of ['owner','admin'])leakFree(await good(a,cp+'/contacts?owner=all'),a+' after release (the successor does not share)');
+   assert.ok((await good('cm',cp+'/lists')).lists.some(l=>l.id===leeList.id),'the successor can use the list');
+   assert.match(JSON.stringify(await good('owner',cp+'/activity')),/released the locked contacts of Lee Leaver to Cleo Manager \(2 contacts moved\)/);
+  });
+
+  await t.test('C17 D-C6 review: an import in flight during removal is locked too; finished campaigns keep their status; a removed person writes nothing',async()=>{
+   await resetLimits();
+   await register(app,good,'leaver2',{email:'pc-leaver2@example.test',password:pw,name:'Lou Late'});ids.leaver2=await userId('pc-leaver2@example.test');
+   await join('admin',cp,'leaver2');
+   await resetLimits();await good('leaver2',cp+'/contacts','POST',{email:'lou-a@example.test',...ok});
+   const l2=await good('leaver2',cp+'/lists','POST',{name:'Lou list',kind:'ALL'});
+   // Review L3: a completed campaign and one marked as sending with no active delivery (it just finished) keep their status.
+   const completed=await db.campaign.create({data:{workspaceId:company.id,name:'Lou done',subject:'S',ownerUserId:ids.leaver2,segmentId:l2.id,status:'COMPLETED'}});
+   const finishing=await db.campaign.create({data:{workspaceId:company.id,name:'Lou finishing',subject:'S',ownerUserId:ids.leaver2,segmentId:l2.id,status:'SENDING'}});
+   // Review M1: an import of theirs holds their contact lock and has written a row it has not committed yet.
+   let finish;const gate=new Promise(r=>{finish=r;});
+   const inflight=db.$transaction(async tx=>{
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'company-contacts:'+company.id+':'+ids.leaver2}))`;
+    await tx.contact.create({data:{workspaceId:company.id,ownerKey:ids.leaver2,email:'lou-late@example.test',normalizedEmail:'lou-late@example.test'}});
+    await gate;
+   },{timeout:60000,maxWait:15000});
+   const waiting=async()=>Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted`)[0].n);
+   await new Promise(r=>setTimeout(r,300));assert.equal(await db.contact.count({where:{workspaceId:company.id,normalizedEmail:'lou-late@example.test'}}),0,'not committed yet');
+   const removing=request('admin',cp+'/employees/'+ids.leaver2+'/remove','POST',{confirm:true});
+   let blocked=false;for(let i=0;i<100&&!blocked;i++){await new Promise(r=>setTimeout(r,100));blocked=await waiting()>0;}
+   assert.ok(blocked,'the removal waits for the import of the person being removed');
+   finish();await inflight;
+   const removed=await removing;assert.ok(removed.status<300,JSON.stringify(removed.data));
+   assert.equal(removed.data.contactsLocked,2,'the late contact is locked as well');
+   const lock=await db.companyContactLock.findFirstOrThrow({where:{workspaceId:company.id,formerUserId:ids.leaver2}});
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:ids.leaver2}}),0,'nothing left unlocked under the former member');
+   const late=await db.contact.findFirstOrThrow({where:{workspaceId:company.id,normalizedEmail:'lou-late@example.test'}});
+   assert.equal(late.ownerKey,lock.id);assert.ok(await db.companyContactLockItem.findUnique({where:{lockId_contactId:{lockId:lock.id,contactId:late.id}}}),'and recorded');
+   const [c1,c2]=await Promise.all([completed,finishing].map(x=>db.campaign.findUniqueOrThrow({where:{id:x.id}})));
+   assert.deepEqual([c1.status,c1.segmentId],['COMPLETED',l2.id]);assert.deepEqual([c2.status,c2.segmentId],['SENDING',l2.id],'a campaign that just finished is not turned into a draft');
+   // After removal the former member can write nothing: the route refuses, and so does the check inside every contact or list write.
+   await resetLimits();status(await request('leaver2',cp+'/contacts','POST',{email:'lou-b@example.test',...ok}),404);
+   await assert.rejects(require('../dist/company/contact-lists').activeMemberOrGone(db,company.id,ids.leaver2),e=>e.getStatus()===404);
+   await require('../dist/company/contact-lists').activeMemberOrGone(db,company.id,ids.cm);
+  });
+
+  await t.test('C18 D-C6-A/B/C/D: eligible successors, contact limits on every move, duplicate resolution, shared-list campaigns, sender owner',async()=>{
+   await resetLimits();
+   const member=async(a,name,role)=>{await register(app,good,a,{email:'pc-'+a+'@example.test',password:pw,name});ids[a]=await userId('pc-'+a+'@example.test');await join(role==='ADMIN'?'owner':'admin',cp,a,role);};
+   await member('heir','Hal Heir');await member('ed2','Eve Editor','EDITOR');await member('x3','Xia Three');await member('x4','Xan Four');await member('adm3','Ari Admin','ADMIN');
+   const add=async(a,email,extra={})=>{await resetLimits();return good(a,cp+'/contacts','POST',{email,...ok,...extra});};
+   // ---- D-C6-D: Editors and Analysts never take over, on either path, whatever the request says.
+   for(const who of ['ed2','analyst']){
+    status(await request('admin',cp+'/employees/'+ids.x4+'/remove','POST',{confirm:true,reassignTo:ids[who]}),400,'REASSIGN_ROLE_INVALID',who+' (not sharing)');
+   }
+   await good('x4',cp+'/contacts/sharing','POST',{shared:true});
+   status(await request('admin',cp+'/employees/'+ids.x4+'/remove','POST',{confirm:true,reassignTo:ids.ed2}),400,'REASSIGN_ROLE_INVALID','editor on the sharing path');
+   await good('x4',cp+'/contacts/sharing','POST',{shared:false});
+   assert.equal(await roleOf(ids.x4),'CAMPAIGN_MANAGER','refusals changed nothing');
+   // Removal preview: counts only, for admins only.
+   const xs=[];for(const e of ['xr-a@example.test','xr-b@example.test','xr-dup@example.test','xr-stop@example.test'])xs.push(await add('x3',e,{firstName:'Secret'}));
+   const manual=await good('x3',cp+'/lists','POST',{name:'X manual',kind:'MANUAL'});
+   await good('x3',cp+'/lists/'+manual.id+'/contacts','POST',{contactIds:[xs[2].id]});
+   const impact=await good('admin',cp+'/employees/'+ids.x3+'/removal-impact');
+   assert.deepEqual([impact.contactsShared,impact.contacts,impact.lists,impact.sharedLists],[false,4,1,0]);assert.doesNotMatch(JSON.stringify(impact),/xr-[a-z]+@/);
+   for(const a of ['cm','ed2','analyst'])status(await request(a,cp+'/employees/'+ids.x3+'/removal-impact'),403,undefined,a+' cannot preview');
+   status(await request('outsider',cp+'/employees/'+ids.x3+'/removal-impact'),404,undefined,'other company');
+   // The heir already has xr-dup@ (their own name and consent); the leaver's copy had unsubscribed (stricter).
+   const heirDup=await add('heir','xr-dup@example.test',{firstName:'Mine'});
+   await db.contact.update({where:{id:xs[2].id},data:{status:'UNSUBSCRIBED'}});
+   // xr-stop@ is on the do-not-email list (it must stay so through every move).
+   await good('x3',cp+'/do-not-email','POST',{email:'xr-stop@example.test'});
+   const removed=await good('admin',cp+'/employees/'+ids.x3+'/remove','POST',{confirm:true});assert.equal(removed.contactsLocked,4);
+   const lock=await db.companyContactLock.findFirstOrThrow({where:{workspaceId:company.id,formerUserId:ids.x3}});
+   const rel=(id,body)=>request('owner',cp+'/contact-locks/'+id+'/release','POST',body);
+   const resolve=(a,id,body={confirm:true},path=cp)=>request(a,path+'/contact-locks/'+id+'/resolve-duplicates','POST',body);
+   status(await resolve('owner',lock.id),409,'LOCK_NOT_RELEASED','nothing to resolve before a release');
+   // ---- D-C6-B: the heir's contact limit holds for a release, as a whole (nothing partial).
+   const heirCount=()=>db.contact.count({where:{workspaceId:company.id,ownerKey:ids.heir}});
+   const before=await heirCount();
+   const policy=await db.companySendingPolicy.findUniqueOrThrow({where:{workspaceId:company.id}});
+   try{
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{personContactLimit:before+2}});
+    const over=await rel(lock.id,{toUserId:ids.heir,confirm:true});status(over,409,'LOCK_RECIPIENT_LIMIT','3 new contacts do not fit in 2');
+    assert.match(over.data.message,/only 2 more contacts/);assert.doesNotMatch(JSON.stringify(over.data),/xr-[a-z]+@/);
+    assert.equal(await heirCount(),before,'nothing moved');assert.equal((await db.companyContactLock.findUniqueOrThrow({where:{id:lock.id}})).status,'LOCKED');
+    assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:lock.id}}),4);
+    // Two locks released to the same person at once, each fitting alone but not together: exactly one goes.
+    await add('x4','xq-a@example.test');
+    await good('admin',cp+'/employees/'+ids.x4+'/remove','POST',{confirm:true});
+    const lock4=await db.companyContactLock.findFirstOrThrow({where:{workspaceId:company.id,formerUserId:ids.x4}});
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{personContactLimit:before+3}});
+    const pair=await Promise.all([rel(lock.id,{toUserId:ids.heir,confirm:true}),rel(lock4.id,{toUserId:ids.heir,confirm:true})]);
+    const codes=pair.map(r=>r.status<300?'ok':r.data.code).sort();
+    assert.ok(await heirCount()<=before+3,'never over the limit');
+    if(codes.join()!=='LOCK_RECIPIENT_LIMIT,ok'){
+     // Lock 4 (1 contact) went first and lock 3 (3 contacts) no longer fits, or the reverse: one refusal either way.
+     assert.fail('expected exactly one refusal: '+JSON.stringify(pair.map(r=>r.data)));
+    }
+    // The shared-contacts transfer path honours the heir's limit too.
+    await member('x5','Xo Five');await add('x5','xs-a@example.test');await add('x5','xs-b@example.test');await good('x5',cp+'/contacts/sharing','POST',{shared:true});
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{personContactLimit:(await heirCount())+1}});
+    status(await request('admin',cp+'/employees/'+ids.x5+'/remove','POST',{confirm:true,reassignTo:ids.heir}),409,'SUCCESSOR_CONTACT_LIMIT','2 shared contacts do not fit in 1');
+    assert.equal((await db.membership.findUnique({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.x5}}})).status,'ACTIVE','the removal did not happen');
+    await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{personContactLimit:null}});
+    for(const l of [lock,lock4])if((await db.companyContactLock.findUniqueOrThrow({where:{id:l.id}})).status==='LOCKED')await good('owner',cp+'/contact-locks/'+l.id+'/release','POST',{toUserId:ids.heir,confirm:true});
+   }finally{await db.companySendingPolicy.update({where:{workspaceId:company.id},data:{personContactLimit:policy.personContactLimit}});}
+   // Security audit F7: on the shared-contacts transfer path, a campaign still marked as sending whose delivery has
+   // finished (a crash left the campaign row behind its job) keeps its status; one with no delivery at all is reset.
+   {
+    const x5List=await good('x5',cp+'/lists','POST',{name:'Xo all',kind:'ALL'});
+    const mk=async(name,status)=>{const c=await good('x5',cp+'/campaigns','POST',{name});await db.campaign.update({where:{id:c.id},data:{segmentId:x5List.id,status}});return c;};
+    const finished=await mk('Xo finished','SENDING'),fresh=await mk('Xo never prepared','SENDING');
+    const src=await db.campaignSendJob.findFirstOrThrow({where:{workspaceId:company.id}});const rev=await db.campaignRevision.findFirstOrThrow({where:{campaignId:finished.id},orderBy:{version:'desc'}});
+    const {id:_i,createdAt:_c,updatedAt:_u,...rest}=src;
+    await db.campaignSendJob.create({data:{...rest,campaignId:finished.id,revisionId:rev.id,idempotencyKey:'f7-'+finished.id,state:'COMPLETED',completedAt:new Date(),preparedAt:new Date()}});
+    await good('admin',cp+'/employees/'+ids.x5+'/remove','POST',{confirm:true,reassignTo:ids.heir});
+    assert.equal((await db.campaign.findUniqueOrThrow({where:{id:finished.id}})).status,'SENDING','a finished delivery is never turned back into a draft');
+    assert.equal((await db.campaign.findUniqueOrThrow({where:{id:fresh.id}})).status,'DRAFT','no delivery yet: reset as before');
+    await join('admin',cp,'x5');
+   }
+   const released=await db.companyContactLock.findUniqueOrThrow({where:{id:lock.id}});
+   assert.deepEqual([released.status,released.releasedTo,released.releasedContacts,released.keptContacts],['RELEASED',ids.heir,3,1]);
+   const items=await db.companyContactLockItem.findMany({where:{lockId:lock.id}});
+   assert.deepEqual(items.filter(i=>i.outcome==='RELEASED').length,3);assert.equal(items.find(i=>i.contactId===xs[2].id).outcome,null,'the duplicate is still locked');
+   // The do-not-email entry survived the lock and the release; the moved contact still cannot receive.
+   assert.ok(await db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId:company.id,normalizedEmail:'xr-stop@example.test'}}}));
+   const heirView=await good('heir',cp+'/contacts?q=xr-stop');assert.deepEqual([heirView.contacts[0].status,heirView.contacts[0].canReceive],['DO_NOT_EMAIL',false]);
+   // ---- D-C6-A: explicit, Owner-only, confirmed, one company, one time.
+   const lv=(await good('owner',cp+'/contact-locks')).locks.find(l=>l.id===lock.id);assert.equal(lv.canResolve,true);
+   assert.equal((await good('admin',cp+'/contact-locks')).locks.find(l=>l.id===lock.id).canResolve,false);
+   for(const a of ['admin','adm3','heir','analyst'])status(await resolve(a,lock.id),403,undefined,a+' cannot resolve');
+   status(await resolve('owner',lock.id,{}),400,undefined,'confirmation required');
+   status(await resolve('outsider',lock.id,{confirm:true},op),404,'LOCK_NOT_FOUND','another company');
+   const suppBefore=await db.suppression.count({where:{workspaceId:company.id}});
+   const two=await Promise.all([resolve('owner',lock.id),resolve('owner',lock.id)]);
+   assert.deepEqual(two.map(r=>r.status<300?'ok':r.data.code).sort(),['LOCK_DUPLICATES_RESOLVED','ok'],'exactly one resolution');
+   const res=two.find(r=>r.status<300).data;assert.deepEqual([res.moved,res.merged],[0,1]);
+   status(await resolve('owner',lock.id),409,'LOCK_DUPLICATES_RESOLVED','repeating changes nothing');
+   const mine=await db.contact.findUniqueOrThrow({where:{id:heirDup.id},include:{tags:{include:{tag:true}}}});
+   assert.equal(mine.firstName,'Mine','the heir keeps their own details: nothing private of the original is copied');
+   assert.equal(mine.status,'UNSUBSCRIBED','the stricter consent state carries over');
+   assert.ok(mine.tags.some(x=>x.tag.normalizedName.startsWith('list:')),'and it joins the released manual list');
+   assert.equal(await db.consentEvent.count({where:{contactId:heirDup.id,source:'company-contact-merge',status:'UNSUBSCRIBED'}}),1);
+   const orig=await db.contact.findUniqueOrThrow({where:{id:xs[2].id}});assert.equal(orig.ownerKey,lock.id,'the original stays locked, never deleted');
+   const item=await db.companyContactLockItem.findUniqueOrThrow({where:{lockId_contactId:{lockId:lock.id,contactId:xs[2].id}}});
+   assert.deepEqual([item.outcome,item.mergedInto],['MERGED',heirDup.id]);assert.ok(item.resolvedAt);
+   const fin=await db.companyContactLock.findUniqueOrThrow({where:{id:lock.id}});
+   assert.deepEqual([fin.duplicatesResolvedBy,fin.resolvedContacts,fin.mergedContacts],[ids.owner,0,1]);assert.ok(fin.duplicatesResolvedAt);
+   assert.equal(await db.suppression.count({where:{workspaceId:company.id}}),suppBefore,'suppression entries untouched');
+   const rec=await db.auditEvent.findMany({where:{workspaceId:company.id,action:'company.contacts.lock_duplicates_resolved',metadata:{path:['lockId'],equals:lock.id}}});
+   assert.equal(rec.length,1);assert.deepEqual([rec[0].actorUserId,rec[0].metadata.releasedTo,rec[0].metadata.merged],[ids.owner,ids.heir,1]);
+   assert.doesNotMatch(JSON.stringify(await good('owner',cp+'/activity')),/xr-[a-z]+@/);
+   // The C16 lock: the successor has since deleted their own copy, so resolution moves the original to them.
+   const c16=await db.companyContactLock.findFirstOrThrow({where:{workspaceId:company.id,formerUserId:ids.leaver}});
+   const cmDup=await db.contact.findFirstOrThrow({where:{workspaceId:company.id,ownerKey:ids.cm,normalizedEmail:'lee-dup@example.test'}});
+   await good('cm',cp+'/contacts/'+cmDup.id+'/remove','POST');
+   const r16=await good('owner',cp+'/contact-locks/'+c16.id+'/resolve-duplicates','POST',{confirm:true});assert.deepEqual([r16.moved,r16.merged],[1,0]);
+   assert.equal(await db.contact.count({where:{workspaceId:company.id,ownerKey:c16.id}}),0);
+   // ---- D-C6-C: an Administrator shared a list with the company without sharing their contacts.
+   await add('adm3','ad-a@example.test');
+   const shared=await good('adm3',cp+'/lists','POST',{name:'Ari company list',kind:'ALL',visibility:'COMPANY'});assert.equal(shared.visibility,'COMPANY');
+   const cmOwnList=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
+   let onShared=await good('cm',cp+'/campaigns','POST',{name:'Cleo on Ari list'});
+   onShared=await good('cm',cp+'/campaigns/'+onShared.id,'PATCH',{subject:'S',heading:'H',message:'M',segmentId:shared.id,version:onShared.version});
+   let onOwn=await good('cm',cp+'/campaigns','POST',{name:'Cleo on own list'});
+   onOwn=await good('cm',cp+'/campaigns/'+onOwn.id,'PATCH',{subject:'S',heading:'H',message:'M',segmentId:cmOwnList.id,version:onOwn.version});
+   const imp=await good('owner',cp+'/employees/'+ids.adm3+'/removal-impact');assert.deepEqual([imp.sharedLists,imp.othersCampaignsOnSharedLists],[1,1]);
+   await good('owner',cp+'/employees/'+ids.adm3+'/remove','POST',{confirm:true});
+   const s1=await good('cm',cp+'/campaigns/'+onShared.id);assert.deepEqual([s1.status,s1.segmentId],['DRAFT',null]);assert.match(s1.notice,/belonged to someone who left/);
+   const s2=await good('cm',cp+'/campaigns/'+onOwn.id);assert.equal(s2.segmentId,cmOwnList.id,'a campaign on another list is untouched');assert.equal(s2.notice,null);
+   assert.ok(!(await good('cm',cp+'/campaign-options')).lists.some(l=>l.id===shared.id),'the locked list is no longer offered');
+   status(await request('cm',cp+'/campaigns/'+onShared.id,'PATCH',{segmentId:shared.id,version:s1.version}),403,'LIST_NOT_VISIBLE','nor accepted directly');
+   assert.doesNotMatch(JSON.stringify(await good('cm',cp+'/contacts?q=ad-')),/ad-a@/,'no contact exposed through the list');
+   // ---- Security audit F1/F2: only the campaign's owner changes its sender address, sender name or reply-to.
+   for(const a of ['owner','admin'])status(await request(a,cp+'/campaigns/'+onOwn.id,'PATCH',{replyTo:a+'@example.test',version:s2.version}),403,'COMPANY_SENDER_OWNER_ONLY',a);
+   status(await request('owner',cp+'/campaigns/'+onOwn.id,'PATCH',{senderName:'Someone else',version:s2.version}),403,'COMPANY_SENDER_OWNER_ONLY');
+   await good('owner',cp+'/campaigns/'+onOwn.id,'PATCH',{message:'Content edits stay possible',senderName:s2.senderName,replyTo:s2.replyTo,version:s2.version});
+   const s3=await good('cm',cp+'/campaigns/'+onOwn.id);assert.equal(s3.rights.canChangeSender,true);
+   assert.equal((await good('owner',cp+'/campaigns/'+onOwn.id)).rights.canChangeSender,false);
+   await good('cm',cp+'/campaigns/'+onOwn.id,'PATCH',{replyTo:'cleo-replies@example.test',version:s3.version});
+   // An Editor's campaign (Editors hold no contacts) can still be finished by an Administrator (Phase C workflow).
+   let ec=await good('ed2',cp+'/campaigns','POST',{name:'Eve draft'});
+   ec=await good('admin',cp+'/campaigns/'+ec.id,'PATCH',{senderAddressId:address.id,version:ec.version});assert.equal(ec.senderAddressId,address.id);assert.equal(ec.rights.canChangeSender,true);
+   // ---- Security audit F6: the Owner's path to a member's list needs the member active.
+   const cmList=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
+   assert.equal(await rules.companyListAccess(db,company.id,cmList.id,ids.cm,ids.cm,ids.owner,ids.cm),'OK');
+   await db.membership.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{status:'SUSPENDED'}});
+   try{assert.equal(await rules.companyListAccess(db,company.id,cmList.id,ids.cm,ids.cm,ids.owner,ids.cm),'NOT_SHARED','not while the member is suspended');}
+   finally{await db.membership.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{status:'ACTIVE'}});}
+  });
+
+  await t.test('C19 D-C7: do-not-email addresses are visible only within each person’s scope; suppression always applies',async()=>{
+   await resetLimits();
+   const dne=(a,q='',path=cp)=>good(a,path+'/do-not-email'+q);
+   const has=(v,email)=>v.entries.some(e=>e.email===email);
+   const S=app.get(SendingService);
+   // A private contact of the Campaign Manager unsubscribes from one of their campaigns (engine path, no author).
+   await good('cm',cp+'/contacts/sharing','POST',{shared:false});
+   const priv=await (async()=>{await resetLimits();return good('cm',cp+'/contacts','POST',{email:'dc7-private@example.test',...ok});})();
+   await db.$transaction(tx=>S.suppress(tx,company.id,'dc7-private@example.test','unsubscribed','public-unsubscribe',priv.id));
+   const row=await db.suppression.findUniqueOrThrow({where:{workspaceId_normalizedEmail:{workspaceId:company.id,normalizedEmail:'dc7-private@example.test'}}});assert.equal(row.addedBy,null);
+   // Owner and Administrators: counts (by reason) only; never the address, by listing or by search.
+   for(const a of ['owner','admin','admin2']){
+    const v=await dne(a);assert.ok(v.total>=1);assert.ok(v.byReason.unsubscribed>=1,a+' sees counts by reason');assert.ok(!has(v,'dc7-private@example.test'),a+' list');
+    const s=await dne(a,'?q=dc7-private');assert.equal(s.matching,0,a+' search');assert.ok(!has(s,'dc7-private@example.test'));
+   }
+   // Removing it (an unsubscribe must stay anyway) answers like an unknown address; probing reveals nothing.
+   const probe=await request('admin',cp+'/do-not-email/remove','POST',{email:'dc7-private@example.test'});
+   const unknown=await request('admin',cp+'/do-not-email/remove','POST',{email:'dc7-nobody@example.test'});
+   assert.deepEqual([probe.status,probe.data.message],[unknown.status,unknown.data.message]);
+   // The member who holds the contact sees the entry.
+   assert.ok(has(await dne('cm'),'dc7-private@example.test'));assert.ok(has(await dne('cm','?q=dc7-priv'),'dc7-private@example.test'));
+   // Editors and Analysts: the count only, and they cannot add entries (security audit F4).
+   for(const a of ['ed2','analyst']){const v=await dne(a);assert.deepEqual([v.canView,v.entries.length,v.byReason],[false,0,undefined],a);status(await request(a,cp+'/do-not-email','POST',{email:'dc7-x@example.test'}),403,undefined,a+' cannot add');}
+   assert.equal(await db.suppression.count({where:{workspaceId:company.id,normalizedEmail:'dc7-x@example.test'}}),0);
+   // A manual entry is visible to the person who typed it (and to holders of the address), not to everyone.
+   await resetLimits();await good('cm',cp+'/do-not-email','POST',{email:'dc7-manual@example.test'});
+   assert.ok(has(await dne('cm'),'dc7-manual@example.test'));assert.ok(!has(await dne('owner'),'dc7-manual@example.test'));
+   status(await request('admin',cp+'/do-not-email/remove','POST',{email:'dc7-manual@example.test'}),404,undefined,'outside the admin’s scope: answered as unknown');
+   assert.ok(await db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId:company.id,normalizedEmail:'dc7-manual@example.test'}}}),'and still there');
+   await resetLimits();await good('admin',cp+'/do-not-email','POST',{email:'dc7-admin@example.test'});
+   const av=await dne('admin');assert.ok(av.entries.find(e=>e.email==='dc7-admin@example.test').canRemove);
+   assert.equal((await good('admin',cp+'/do-not-email/remove','POST',{email:'dc7-admin@example.test'})).ok,true);
+   // Sharing widens the scope for Owners and Administrators, read only; stopping sharing narrows it again.
+   await good('cm',cp+'/contacts/sharing','POST',{shared:true});
+   assert.ok(has(await dne('admin'),'dc7-private@example.test'),'shared contacts: visible');
+   await good('cm',cp+'/contacts/sharing','POST',{shared:false});
+   assert.ok(!has(await dne('admin'),'dc7-private@example.test'),'unshared again: hidden');
+   // Other companies see neither entries nor counts of this one.
+   status(await request('outsider',cp+'/do-not-email'),404);
+   const ov=await dne('outsider','',op);assert.ok(!has(ov,'dc7-private@example.test'));assert.doesNotMatch(JSON.stringify(ov),/dc7-[a-z]+@/);
+   // Exports, activity and the overview never carry the address.
+   for(const type of ['campaigns','people']){const r=await fetch(base+'/api'+cp+'/reports/export?type='+type,{headers:{Cookie:cookies.owner,Origin:'http://localhost:3000'}});assert.doesNotMatch(await r.text(),/dc7-[a-z]+@/);}
+   assert.doesNotMatch(JSON.stringify(await good('owner',cp+'/activity')),/dc7-[a-z]+@/);
+   // Suppression at dispatch: the engine refuses the address whoever owns the contact, even with fresh consent.
+   const snap={audienceFilter:{logic:'AND',conditions:[{field:'owner',operator:'equals',value:ids.cm}]}};
+   const contact=await db.contact.findUniqueOrThrow({where:{id:priv.id}});
+   await db.contact.update({where:{id:priv.id},data:{status:'SUBSCRIBED'}});
+   try{assert.equal(await S['eligible'](db,company.id,snap,{contactId:priv.id,email:contact.email,normalizedEmail:contact.normalizedEmail}),null,'suppressed at send time');}
+   finally{await db.contact.update({where:{id:priv.id},data:{status:contact.status}});}
+   // Removal, re-invitation and re-adding never restore the address.
+   // x5 (from C18, still a member) plays the person who leaves and comes back.
+   await good('x5',cp+'/contacts/sharing','POST',{shared:false});
+   await resetLimits();const own=await good('x5',cp+'/contacts','POST',{email:'dc7-private@example.test',...ok});assert.equal(own.doNotEmail,true,'blocked on adding');
+   await good('admin',cp+'/employees/'+ids.x5+'/remove','POST',{confirm:true});
+   assert.ok(await db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId:company.id,normalizedEmail:'dc7-private@example.test'}}}),'still suppressed after the removal');
+   await join('admin',cp,'x5');
+   await resetLimits();const again=await good('x5',cp+'/contacts','POST',{email:'dc7-private@example.test',...ok});assert.equal(again.doNotEmail,true,'still blocked after re-invitation');
+   assert.ok(!has(await dne('x5','?q=dc7'),'dc7-manual@example.test'),'the returning member sees only their own scope');
+   // Monitoring: the readiness check proves the database answers, without signing in and without details.
+   const ready=await request('outsider','/health/ready');assert.deepEqual([ready.status,ready.data],[200,{ok:true,service:'email-saas-api',database:'ok'}]);
+  });
+
+  await t.test('C20 F3: sending to a member’s list needs the member’s explicit, revocable permission; sharing is view only',async()=>{
+   await resetLimits();
+   const use=cp+'/contacts/campaign-use';
+   const list=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
+   const filter={logic:'AND',conditions:[{field:'owner',operator:'equals',value:ids.cm}]};
+   const access=actor=>rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,actor,ids.cm);
+   const job=actor=>({workspaceId:company.id,snapshot:{audienceFilter:filter,segmentId:list.id},campaign:{ownerUserId:ids.cm,status:'APPROVED'},actorUserId:actor,revision:{actorUserId:ids.cm},preparedAt:new Date()});
+   const refused=async actor=>(await rules.companyDispatchRule(db,job(actor),false)).errors.includes('COMPANY_PRIVATE_CONTACTS_NOT_SHARED');
+   // Sharing alone is view only: an Administrator (and a fellow Campaign Manager) still may not send.
+   await good('cm',cp+'/contacts/sharing','POST',{shared:true});
+   try{
+    assert.equal(await access(ids.admin),'NOT_SHARED','sharing never lets an Administrator send');
+    assert.ok(await refused(ids.admin),'the engine refuses too');
+   }finally{await good('cm',cp+'/contacts/sharing','POST',{shared:false});}
+   // Refusals: confirmation, someone else's list, oneself, Editors and Analysts, other companies, unknown fields.
+   status(await request('cm',use,'POST',{listId:list.id,userId:ids.admin}),400,'CONFIRMATION_REQUIRED');
+   status(await request('admin',use,'POST',{listId:list.id,userId:ids.admin2,confirm:true}),404,'LIST_NOT_FOUND','only the list owner can give permission');
+   status(await request('cm',use,'POST',{listId:list.id,userId:ids.cm,confirm:true}),400,'CAMPAIGN_USE_PERSON_INVALID');
+   for(const who of ['ed2','analyst'])status(await request('cm',use,'POST',{listId:list.id,userId:ids[who],confirm:true}),400,'CAMPAIGN_USE_PERSON_INVALID',who+' cannot send, so cannot be authorized');
+   status(await request('cm',use,'POST',{listId:list.id,userId:ids.outsider,confirm:true}),400,'CAMPAIGN_USE_PERSON_INVALID','not a member of this company');
+   status(await request('cm',use,'POST',{listId:list.id,userId:ids.admin,confirm:true,scope:'all'}),400,undefined,'unknown fields are refused');
+   for(const who of ['ed2','analyst'])status(await request(who,use),403,undefined,who+' has no contacts');
+   // Grant: list-scoped and person-scoped, audited, listed for both sides.
+   const g=await good('cm',use,'POST',{listId:list.id,userId:ids.admin,confirm:true});assert.equal(g.active,true);
+   status(await request('cm',use,'POST',{listId:list.id,userId:ids.admin,confirm:true}),409,'CAMPAIGN_USE_EXISTS','one active permission per list and person');
+   assert.equal(await access(ids.admin),'OK','the named person may send the member’s own campaign to this list');
+   assert.ok(!await refused(ids.admin),'the engine agrees');
+   assert.equal(await access(ids.admin2),'NOT_SHARED','nobody else gains anything');
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.admin,ids.admin),'EDITED_BY_OTHER','only the version the member saved (M1 applies to permissions too)');
+   const otherList=await good('cm',cp+'/lists','POST',{name:'F3 other '+Date.now(),kind:'ALL'});
+   assert.equal(await rules.companyListAccess(db,company.id,otherList.id,ids.cm,ids.cm,ids.admin,ids.cm),'NOT_SHARED','another list of the member is not covered');
+   assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.admin,ids.admin,ids.cm),'NOT_ALLOWED','never in the grantee’s own campaigns');
+   const mine=await good('cm',use);assert.deepEqual(mine.given.filter(x=>x.active).map(x=>[x.list.id,x.person.userId]),[[list.id,ids.admin]]);
+   assert.ok((await good('admin',use)).received.some(x=>x.list.id===list.id&&x.from.userId===ids.cm),'the grantee sees what they may send to');
+   assert.ok(!JSON.stringify(await good('admin',use)).includes('cleo-customer'),'a permission shows no contact');
+   status(await request('admin',cp+'/contacts?owner='+ids.cm),403,'PRIVATE_CONTACTS_NOT_SHARED','permission to send is not permission to look');
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contacts.campaign_use_granted',actorUserId:ids.cm,metadata:{path:['grantId'],equals:g.id}}}),1);
+   // Revocation: only by the owner, once, effective at the next dispatch step (scheduled and running sends included).
+   status(await request('admin',use+'/'+g.id+'/revoke','POST'),404,'CAMPAIGN_USE_NOT_FOUND','the grantee cannot touch it');
+   status(await request('owner',use+'/'+g.id+'/revoke','POST'),404,'CAMPAIGN_USE_NOT_FOUND','nor can the Owner');
+   status(await request('outsider',op+'/contacts/campaign-use/'+g.id+'/revoke','POST'),404,undefined,'nor another company');
+   const [r1,r2]=await Promise.all([request('cm',use+'/'+g.id+'/revoke','POST'),request('cm',use+'/'+g.id+'/revoke','POST')]);
+   assert.deepEqual([r1.status,r2.status].sort(),[201,409],'a simultaneous second revoke changes nothing');
+   assert.equal(await access(ids.admin),'NOT_SHARED','revoked: refused at once');
+   assert.ok(await refused(ids.admin),'the engine refuses a scheduled or running send at its next step');
+   const after=await good('cm',use);assert.deepEqual(after.given.filter(x=>x.id===g.id).map(x=>[x.active,!!x.revokedAt,x.revokeReason]),[[false,true,'REVOKED']],'the revocation status is shown');
+   assert.ok(!(await good('admin',use)).received.some(x=>x.id===g.id));
+   assert.equal(await db.auditEvent.count({where:{workspaceId:company.id,action:'company.contacts.campaign_use_revoked',actorUserId:ids.cm,metadata:{path:['grantId'],equals:g.id}}}),1);
+   // A grantee who stops being able to send, or leaves, loses it; a removal also ends the person's permissions on record.
+   const g2=await good('cm',use,'POST',{listId:list.id,userId:ids.admin2,confirm:true});
+   await good('owner',cp+'/employees/'+ids.admin2+'/suspend','POST');
+   try{assert.equal(await access(ids.admin2),'NOT_SHARED','a suspended grantee loses it while suspended');}
+   finally{await good('owner',cp+'/employees/'+ids.admin2+'/reactivate','POST');}
+   assert.equal(await access(ids.admin2),'OK');
+   await good('x5',cp+'/contacts/sharing','POST',{shared:false});
+   const x5list=await good('x5',cp+'/lists','POST',{name:'F3 x5 '+Date.now(),kind:'ALL'});
+   const g3=await good('x5',use,'POST',{listId:x5list.id,userId:ids.cm,confirm:true});
+   await good('admin',cp+'/employees/'+ids.x5+'/remove','POST',{confirm:true});
+   assert.deepEqual((await db.companyContactUseGrant.findUniqueOrThrow({where:{id:g3.id}})).revokeReason,'MEMBER_REMOVED','the leaver’s permissions end with the membership');
+   assert.equal((await db.companyContactUseGrant.findUniqueOrThrow({where:{id:g2.id}})).revokedAt,null,'unrelated permissions stay');
+   await good('cm',use+'/'+g2.id+'/revoke','POST');
+   // Activity: plain sentences, no addresses.
+   const acts=JSON.stringify(await good('owner',cp+'/activity'));assert.ok(!acts.includes('cleo-customer'),'activity names people, never contact addresses');assert.match(acts,/withdrew .*permission to send to one of their recipient lists/);
   });
  }finally{await app.close();}
 });

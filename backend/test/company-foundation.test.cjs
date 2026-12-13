@@ -39,15 +39,17 @@ test('Phase C: company roles are the five workspace roles; unknown values get th
   throwsWith(()=>A.requireCapability(ctx('EDITOR'),'campaigns.send'),'COMPANY_ROLE_NOT_ALLOWED',403);A.requireCapability(ctx('CAMPAIGN_MANAGER'),'campaigns.send');
 });
 
-test('Phase C permission matrix: Owner everything; Admin operations; Campaign Manager the campaign lifecycle; Editor content; Analyst read only',()=>{
+test('Phase C permission matrix (final D-C2/D-C3/D-C5): Owner and Admin everything in the table; Campaign Manager the campaign lifecycle and own exports; Editor content; Analyst read and export',()=>{
   const can=(role,cap)=>A.roleCan(role,cap);
   const caps=Object.keys(A.CAPABILITIES);
   for(const cap of caps)assert.equal(can('OWNER',cap),true,'Owner must have '+cap);
-  for(const cap of caps)assert.equal(can('ADMIN',cap),cap!=='contacts.companyWide','Admin '+cap);
+  for(const cap of caps)assert.equal(can('ADMIN',cap),true,'Admin '+cap);
+  // D-C2: no capability gives anyone, the Owner included, automatic access to another member's private contacts.
+  assert.ok(!caps.some(cap=>/companyWide|allContacts|memberContacts/.test(cap)),'no company-wide contact capability exists');
   const expect={
-    CAMPAIGN_MANAGER:['reports.own','campaigns.create','campaigns.audience','campaigns.send','contacts.use'],
+    CAMPAIGN_MANAGER:['reports.own','reports.export','campaigns.create','campaigns.audience','campaigns.send','contacts.use'],
     EDITOR:['reports.own','campaigns.create'],
-    ANALYST:['reports.company','reports.own'],
+    ANALYST:['reports.company','reports.own','reports.export'],
   };
   for(const [role,allowed] of Object.entries(expect))for(const cap of caps)assert.equal(can(role,cap),allowed.includes(cap),`${role} ${cap}`);
   // Optional roles are never required: everything an Editor or Analyst can do, an Owner, Admin and (for campaign work) a Campaign Manager can do too.
@@ -57,14 +59,16 @@ test('Phase C permission matrix: Owner everything; Admin operations; Campaign Ma
   assert.deepEqual([...A.SETTINGS_ROLES],['CAMPAIGN_MANAGER']);
 });
 
-test('visibility helpers: Owner and Admin see the company; others their own or assigned rows; the Owner sees every member list',()=>{
+test('visibility helpers: Owner and Admin see every campaign; lists are own, company-shared, or (R-14) shared by their owner, for the Owner too',()=>{
   const ctx=(role,userId='u')=>({workspaceId:'w',userId,role,isAdmin:role==='OWNER'||role==='ADMIN',isOwner:role==='OWNER'});
   const emp=ctx('CAMPAIGN_MANAGER'),adm=ctx('ADMIN','a'),own=ctx('OWNER','o');
   assert.deepEqual(A.campaignVisibility(adm),{workspaceId:'w'});assert.deepEqual(A.campaignVisibility(own),{workspaceId:'w'});
   for(const r of ['CAMPAIGN_MANAGER','EDITOR','ANALYST'])assert.deepEqual(A.campaignVisibility(ctx(r)),{workspaceId:'w',OR:[{ownerUserId:'u'},{assignments:{some:{userId:'u',removedAt:null}}}]});
   assert.deepEqual(A.listVisibility(emp),{workspaceId:'w',OR:[{ownerUserId:'u'},{visibility:'COMPANY',ownerUserId:{not:null}}]});
   assert.deepEqual(A.listVisibility(adm,['x']),{workspaceId:'w',OR:[{ownerUserId:'a'},{visibility:'COMPANY',ownerUserId:{not:null}},{ownerUserId:{in:['x']}}]},'R-14 for admins');
-  assert.deepEqual(A.listVisibility(own),{workspaceId:'w',ownerUserId:{not:null}},'Phase C: Owner sees every member list');
+  assert.deepEqual(A.listVisibility(own),{workspaceId:'w',OR:[{ownerUserId:'o'},{visibility:'COMPANY',ownerUserId:{not:null}}]},'D-C2: the Owner does not see members’ private lists');
+  assert.deepEqual(A.listVisibility(own,['x']),{workspaceId:'w',OR:[{ownerUserId:'o'},{visibility:'COMPANY',ownerUserId:{not:null}},{ownerUserId:{in:['x']}}]},'R-14: only lists of members who share');
+  for(const r of ['CAMPAIGN_MANAGER','EDITOR','ANALYST'])assert.deepEqual(A.listVisibility(ctx(r),['x']),{workspaceId:'w',OR:[{ownerUserId:'u'},{visibility:'COMPANY',ownerUserId:{not:null}}]},'sharing never widens what '+r+' sees');
   assert.deepEqual(A.identityVisibility(emp),{workspaceId:'w',grants:{some:{userId:'u',revokedAt:null}}});
   for(const f of [A.campaignVisibility,A.listVisibility,A.identityVisibility])assert.equal(f(emp).workspaceId,'w');
 });
@@ -108,4 +112,16 @@ test('legacy-route guard identifies company workspaces and caches the immutable 
 test('company API copy is plain English without technical jargon',()=>{
   const texts=Object.entries(companyCopy).flatMap(([k,v])=>typeof v==='function'?[...Object.keys(A.CAPABILITIES),'unknown'].map(cap=>[k+':'+cap,v(cap)]):[[k,v]]);
   for(const [k,v] of texts){assert.match(v,/^[A-Z].*[.)]$/,k);assert.doesNotMatch(v,/(DNS|DKIM|SPF|DMARC|API|entitlement|workspace|null|undefined|HTTP|JSON|uuid|CAMPAIGN_MANAGER|EDITOR|ANALYST)/i,k);}
+});
+
+test('D-C5 CSV fields: quoted, quotes doubled, formulas neutralised, dates in UTC ISO, empty values empty',()=>{
+  const {csvField,csvLine}=require('../dist/company/report-export');
+  assert.equal(csvField('Plain'),'"Plain"');
+  assert.equal(csvField('Say "hi", then\nleave'),'"Say ""hi"", then\nleave"');
+  for(const bad of ['=HYPERLINK("x")','+1+1','-2+3','@SUM(A1)','\t=1','  =cmd'])assert.ok(csvField(bad).startsWith('"\''),'formula neutralised: '+bad);
+  assert.equal(csvField(null),'""');assert.equal(csvField(undefined),'""');assert.equal(csvField(''),'""');
+  assert.equal(csvField(0),'"0"');assert.equal(csvField(12.5),'"12.5"');
+  assert.equal(csvField(new Date('2026-12-09T10:11:12.000Z')),'"2026-12-09T10:11:12.000Z"');
+  assert.equal(csvField('Zoë – ü'),'"Zoë – ü"','UTF-8 text unchanged');
+  assert.equal(csvLine(['a','b']),'"a","b"\r\n');
 });

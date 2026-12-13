@@ -6,6 +6,8 @@ Date: 2026-12-09. Branch `company/phase-a` (worktree `.tmp/phase-5`). Local work
 - no settings, DNS or environment variables were changed;
 - no real email was sent.
 
+> **Finalization (2026-12-09, later the same day).** The owner decided D-C2 = NO (the Owner gets no automatic access to members' contacts), D-C3 = YES (Campaign Managers send independently by default) and D-C5 = YES (CSV report export). Those decisions are implemented and override the earlier text below where they differ. The matrix and decision rows below have been updated. Full details: `phase-c-finalization.md`.
+
 Statuses use the same scale as `final-completion-report.md` (COMPLETE — VERIFIED LOCALLY, BLOCKED — REQUIRES APPROVAL, DEFERRED BY DECISION, and so on).
 
 ---
@@ -51,11 +53,13 @@ Statuses use the same scale as `final-completion-report.md` (COMPLETE — VERIFI
 | See every campaign | ✅ | ✅ | own, assigned, company-visible | own, assigned, company-visible | company-visible only |
 | Create campaigns; edit content of own/assigned | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Choose recipients and sender address | ✅ | ✅ | ✅ (own lists, admin-shared lists, granted addresses) | ❌ | ❌ |
-| Ask for approval, send, schedule, pause, resume, cancel | ✅ | ✅ | ✅ within per-person settings | ❌ | ❌ |
-| Approve any campaign | ✅ | ✅ | own only, when settings allow sending without approval | ❌ | ❌ |
+| Ask for approval, send, schedule, pause, resume, cancel | ✅ | ✅ | ✅ by default (D-C3); an admin can still restrict a person | ❌ | ❌ |
+| Approve any campaign | ✅ | ✅ | own only; automatic on "Get ready to send" unless an admin requires approval (D-C3) | ❌ | ❌ |
 | Delete (archive) a never-sent campaign | ✅ any | ✅ any | own | own | ❌ |
 | Own contacts, imports, lists | ✅ | ✅ | ✅ | ❌ | ❌ |
-| Every member's contacts (view, correct, remove; dispatch a member's own campaign to that member's own list) | ✅ (audited) | ❌ (R-14: read-only, only when the member shares) | ❌ | ❌ | ❌ |
+| Another member's contacts and lists | read-only, only while that member shares (R-14), audited (D-C2) | same as Owner | ❌ | ❌ | ❌ |
+| Dispatch a member's own campaign to that member's own list without sharing (Section 5) | ✅ (contacts never shown) | ❌ | ❌ | ❌ | ❌ |
+| Download reports as CSV (D-C5) | company-wide | company-wide | own and assigned campaigns | ❌ | company-wide |
 | Reports | company-wide | company-wide | own and assigned campaigns | own and assigned campaigns | company-wide |
 | Sender address grants | ✅ | ✅ | ✅ | refused (`ROLE_CANNOT_SEND`) | refused |
 | Engine dispatch (`companyMayDispatch`) | ✅ | ✅ | only when settings allow | never | never |
@@ -87,7 +91,7 @@ The API still accepts `EMPLOYEE` as another name for `CAMPAIGN_MANAGER`, and old
 
 ### 2.5 Other changes
 
-- **Owner company-wide contacts.** Every view by the Owner is recorded ("looked at the contacts of X" / "looked at everyone's contacts"). Edits are recorded as `contact.member_contact_updated`. Asking for a non-member returns 404.
+- ~~Owner company-wide contacts~~ **Withdrawn by D-C2 = NO.** The Owner, like Administrators, sees a member's contacts only while that member shares them, read only, and every look is audited. The Owner cannot edit or delete them.
 - **Delete campaign.** The company screens can now delete (archive) a never-sent campaign, recorded as `campaign.deleted`. A sent campaign gives a plain 409.
 - **Editor content-only enforcement.** Changing the recipients or the sender address returns 403. The campaign options return no lists or addresses for an Editor.
 - **Screens.** The menu is split into two labelled areas: **Campaign sending** (Overview, Campaigns, Contacts, Recipient lists, Reports, My addresses) and **Company configuration** (Domains, Sender addresses, People, Sending rules, Activity, Audit log, Company settings).
@@ -96,21 +100,21 @@ The API still accepts `EMPLOYEE` as another name for `CAMPAIGN_MANAGER`, and old
   - Analysts see no "create campaign" form.
   - Reports state their scope.
   - The People screen has a role picker (four roles for the Owner, three for Admins) and the invite form offers the same roles. Sending settings appear only for Campaign Managers.
-  - Contacts copy now tells members that the Owner can see their contacts.
+  - Contacts copy tells members that nobody, not even the Owner, sees their contacts unless they share them (D-C2 final).
 
 ## 3. Decisions and conflicts
 
 | # | Decision | Why | Needs owner confirmation? |
 |---|---|---|---|
 | D-C1 | Employee becomes Campaign Manager via a data migration | No one's access changes on deploy; Editor gets its new narrow meaning | No (follows the Phase C prompt) |
-| D-C2 | Owner overrides R-14 (contacts, and dispatch of a member's own campaign to that member's own list). Administrators keep R-14 | The prompt says the Owner has full access including company-wide contacts and supersedes conflicting role rules; it says nothing about Admins and contacts | **Yes**: this changes what members were told (the sharing text). The contacts copy now says "Only your company owner can see them" |
-| D-C3 | Company policy defaults stay `defaultCanSend=false`, `defaultRequiresApproval=true` | Safe default. A Campaign Manager is independent once an admin turns on sending without approval (C5 proves the whole lifecycle with no admin involved) | **Yes**: if Campaign Managers should be independent by default, change the company default in Sending rules or the code default |
+| D-C2 | **Decided NO.** Nobody, the Owner included, sees another member's private contacts or lists automatically. R-14 sharing applies to Owner and Admins alike (read-only, audited, revocable at once). The Owner keeps dispatch of a member's own campaign to that member's own list (Section 5), without seeing it | Owner decision, Phase C finalization | Decided |
+| D-C3 | **Decided YES.** Defaults are now `canSend=true`, `requiresApproval=false` (code, schema, migration `20261213120000_company_independent_sending`). "Get ready to send" approves the person's own campaign at once. Every safety control still applies | Owner decision, Phase C finalization | Decided |
 | D-C4 | Ownership transfer not offered | The prompt forbids anyone else from transferring ownership; the generic member routes were already closed to company workspaces | No |
-| D-C5 | Report export deferred | Not in `02-requirements`, not in approved scope | Yes, if you want it (DEFERRED BY DECISION until then) |
+| D-C5 | **Decided YES.** CSV export of campaign, per-person and single-campaign reports; no contact data; no PDF | Owner decision, Phase C finalization | Decided |
 | D-C6 | Any member may still add an address to the do-not-email list | It only ever stops email (safety action) | No |
 | D-C7 | Sender grants are not revoked when someone becomes an Editor or Analyst | The engine refuses their dispatch anyway (`companyMayDispatch`, sender-grant roles); grants come back into use if the role is restored | No |
 | D-C8 | An Editor's campaign can be sent to the owner's own lists or admin-shared lists only (Phase B list rule unchanged); an Editor has no lists, so in practice an Admin or Owner, or a Campaign Manager using an admin-shared list, finishes it | Keeps the Phase B privacy rule intact | No |
-| D-C9 | The Owner can see every member's recipient lists (consistent with company-wide contacts) but still cannot share another member's list | Sharing stays the list owner's choice | No |
+| D-C9 | ~~The Owner can see every member's recipient lists~~ Withdrawn with D-C2: lists follow contacts (visible to Owner and Admins only while the member shares) | Consistency with D-C2 | Decided |
 
 ## 4. Files
 
@@ -179,6 +183,8 @@ Unit tests: the role matrix, visibility and context tests were rewritten for fiv
 
 ## 6. Results
 
+> **Superseded by the finalization run:** see `phase-c-finalization.md` §10 (unit 473/473, phase-c 13/13, Playwright 33/33, and others). The table below is the earlier Phase C run.
+
 All runs were on this computer on 2026-12-09, against disposable PostgreSQL instances and mocked APIs. No staging or production system was used.
 
 | Check | Result |
@@ -223,7 +229,7 @@ Phase C has a fixed base of 16 items. Each counts once.
 6. Editor content-only;
 7. Analyst read-only;
 8. optional roles never block;
-9. Owner company-wide contacts;
+9. ~~Owner company-wide contacts~~ contact privacy for every role (D-C2 final);
 10. IDOR, cross-company and escalation tests;
 11. O2 removal;
 12. O2 creation;
@@ -235,7 +241,7 @@ Phase C has a fixed base of 16 items. Each counts once.
 - **"Built"** is the share of items that exist in code.
 - **"Verified locally"** is the share with a passing automated test.
 - **"Verified in staging"** is 0 for every item: nothing was deployed.
-- Report export is outside the base (deferred by decision).
+- Report export was outside this base; it was added in the finalization (D-C5), which uses a 19-item base (`phase-c-finalization.md`).
 
 **Result: 16/16 built, 16/16 verified locally, 0/16 verified in staging.**
 
@@ -246,16 +252,11 @@ Phase C has a fixed base of 16 items. Each counts once.
 - push;
 - staging deploy;
 - running the migration in staging;
-- V1–V17 plus new role checks in staging (V18: Editor and Analyst; V19: Owner contacts);
+- S-j (both Phase C migrations in staging), then V1–V22 in staging;
 - usability sessions.
 
-**Needs your decision:**
-
-- D-C2 (the Owner overrides contact privacy);
-- D-C3 (whether Campaign Managers should be independent by default);
-- D-C5 (report export).
+**Decisions:** D-C2, D-C3 and D-C5 were decided and implemented in the finalization (`phase-c-finalization.md`).
 
 **Known limitations:**
 
-- The Owner can correct a member's contacts through the API, but the contacts screen still shows other people's contacts read-only. That is a small screen addition if wanted.
 - Pause from the company screens is tested at the engine level only (unchanged from Phase B).

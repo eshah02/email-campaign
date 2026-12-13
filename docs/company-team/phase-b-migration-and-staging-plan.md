@@ -1,5 +1,7 @@
 # Company Campaign Sending: Migration, Backup and Staging Plan (Phase B)
 
+> **Phase C (2026-12-09).** Two further migrations follow the four above: `20261212120000_company_roles` (company `EDITOR` → `CAMPAIGN_MANAGER`, company rows only, idempotent, test C11) and `20261213120000_company_independent_sending` (six column defaults, no rows, idempotent, test C13). Repository total 27. Their timestamps are sequence slots, intentionally later than the calendar, and must not be renamed (they must sort after `20261211120000`, already applied in staging). Order, execution, verification and rollback: [phase-c-staging-execution-package.md](phase-c-staging-execution-package.md) §4–§8.
+
 **Status:** plan only, prepared 2026-12-07, revised 2026-12-08. **Nothing in this document has been run against staging or production.** Every step marked *Approval* needs the owner's explicit approval at the time it is run. Staging is not deployed; no backup or restore test has been done.
 
 Migrations in scope (all on branch `company/phase-a`, never applied outside disposable test databases):

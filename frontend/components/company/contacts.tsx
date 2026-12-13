@@ -9,11 +9,11 @@ import { copy } from './copy';
 // contacts (read-only). The do-not-email list applies to the whole company.
 type Person = { userId: string; name: string };
 type Contact = { id: string; email: string; firstName: string; lastName: string; status: string; statusText: string; canReceive: boolean; lists: { id: string; name: string }[]; owner: Person; mine: boolean; addedAt: string };
-type Page = { contacts: Contact[]; total: number; page: number; pageSize: number; viewing: string; myContacts: number; contactLimit: number; canAdd: boolean; people: (Person & { contacts: number })[]; sharing?: { shared: boolean; since: string | null }; companyWide?: boolean };
+type Page = { contacts: Contact[]; total: number; page: number; pageSize: number; viewing: string; myContacts: number; contactLimit: number; canAdd: boolean; people: (Person & { contacts: number })[]; sharing?: { shared: boolean; since: string | null } };
 type List = { id: string; name: string; kind: 'MANUAL' | 'ALL'; mine: boolean };
 type Preview = { filename: string; headers: string[]; total: number; sample: string[][]; mapping: { email?: string; firstName?: string; lastName?: string } };
 type ImportResult = { added: number; alreadyThere: number; doNotEmail: number; invalid: number; repeated: number; total: number; problems: { row: number; email?: string; problem: string }[]; moreProblems: number };
-type Dne = { total: number; canView: boolean; entries: { email: string; reasonText: string; canRemove: boolean; addedAt: string }[]; matching?: number };
+type Dne = { total: number; byReason?: Record<string, number>; canView: boolean; entries: { email: string; reasonText: string; canRemove: boolean; addedAt: string }[]; matching?: number };
 
 const t = copy.contacts;
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -40,7 +40,7 @@ function Consent({ id, one, checked, source, onChecked, onSource }: { id: string
   </fieldset>;
 }
 
-export function ContactsView({ companyId, isAdmin, isOwner = false, canUsePlan, initialList = '' }: { companyId: string; isAdmin: boolean; isOwner?: boolean; canUsePlan: boolean; initialList?: string }) {
+export function ContactsView({ companyId, isAdmin, canUsePlan, initialList = '' }: { companyId: string; isAdmin: boolean; canUsePlan: boolean; initialList?: string }) {
   const base = `/company/${companyId}`;
   const [data, setData] = useState<Page | null>(null);
   const [lists, setLists] = useState<List[]>([]);
@@ -85,7 +85,7 @@ export function ContactsView({ companyId, isAdmin, isOwner = false, canUsePlan, 
     <Flash notice={notice} error={error} onClose={() => { setError(''); setNotice(''); }} />
     <section className="panel company-panel" aria-labelledby="company-contacts-title">
       <h3 id="company-contacts-title">{t.title}</h3>
-      <p className="muted">{isOwner ? t.ownerIntro : isAdmin ? t.adminIntro : t.intro}</p>
+      <p className="muted">{isAdmin ? t.adminIntro : t.intro}</p>
       <p><strong>{t.count(data.myContacts, data.contactLimit)}</strong></p>
       {data.sharing && <div className="company-inline company-sharing" role="group" aria-label={t.share}>
         <p className="muted" role="status">{data.sharing.shared ? t.sharingOn : t.sharingOff}</p>
@@ -104,7 +104,7 @@ export function ContactsView({ companyId, isAdmin, isOwner = false, canUsePlan, 
           <select id="cc-list" value={listFilter} onChange={e => { setListFilter(e.target.value); setPage(1); }}><option value="">{t.anyList}</option>{myLists.map(l => <option key={l.id} value={l.id}>{t.filterList}: {l.name}</option>)}</select></>}
         <button className="button button-secondary">{t.searchAction}</button>
       </form>
-      {owner && <p className="muted" role="note">{data.companyWide ? t.ownerView : t.readOnlyView}</p>}
+      {owner && <p className="muted" role="note">{t.readOnlyView}</p>}
       {!data.contacts.length ? <p>{search || listFilter ? t.noMatches : t.empty}</p> : <>
         <div className="company-table-wrap"><table className="company-table">
           <thead><tr>
@@ -141,6 +141,7 @@ export function ContactsView({ companyId, isAdmin, isOwner = false, canUsePlan, 
       <ImportFile base={base} lists={myLists} onDone={() => load()} />
     </> : <section className="panel company-panel"><p>{t.noPermission}</p></section>)}
 
+    <CampaignUse base={base} />
     <DoNotEmail base={base} isAdmin={isAdmin} />
   </div>;
 }
@@ -246,6 +247,51 @@ function ImportFile({ base, lists, onDone }: { base: string; lists: List[]; onDo
   </section>;
 }
 
+type UseGrant = { id: string; list: { id: string; name: string }; person: Person; createdAt: string; active: boolean; revokedAt: string | null; revokeReason: string | null };
+type UseData = { lists: { id: string; name: string }[]; people: Person[]; given: UseGrant[]; received: { id: string; list: { id: string; name: string }; from: Person; createdAt: string }[] };
+
+/** F3: campaign use is separate from sharing. A member lets one named colleague send the member's own campaigns to one
+ *  of the member's lists, and can withdraw it at any time. The colleague still never sees the list. */
+function CampaignUse({ base }: { base: string }) {
+  const [data, setData] = useState<UseData | null>(null);
+  const [listId, setListId] = useState('');
+  const [userId, setUserId] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok?: string; error?: string }>({});
+  const load = useCallback(async () => {
+    try { setData(await companyApi<UseData>(`${base}/contacts/campaign-use`)); } catch (err) { setMessage({ error: errorText(err) }); }
+  }, [base]);
+  useEffect(() => { load(); }, [load]);
+  async function act(path: string, body: unknown, ok: string) {
+    setBusy(true); setMessage({});
+    try { await companyApi(`${base}/${path}`, send('POST', body)); setMessage({ ok }); setListId(''); setUserId(''); setConfirmed(false); await load(); }
+    catch (err) { setMessage({ error: errorText(err) }); } finally { setBusy(false); }
+  }
+  if (!data) return message.error ? <p className="form-error" role="alert">{message.error}</p> : null;
+  const active = data.given.filter(g => g.active), past = data.given.filter(g => !g.active);
+  return <section className="panel company-panel" aria-labelledby="cc-use-title">
+    <h3 id="cc-use-title">{t.useTitle}</h3><p className="muted">{t.useIntro}</p>
+    {message.ok && <p role="status">{message.ok}</p>}
+    {message.error && <p className="form-error" role="alert">{message.error}</p>}
+    {data.lists.length && data.people.length ? <form className="company-inline" onSubmit={e => { e.preventDefault(); act('contacts/campaign-use', { listId, userId, confirm: true }, t.useGranted); }}>
+      <label htmlFor="cc-use-list">{t.useList}</label>
+      <select id="cc-use-list" value={listId} onChange={e => setListId(e.target.value)}><option value="">{t.useChooseList}</option>{data.lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
+      <label htmlFor="cc-use-person">{t.usePerson}</label>
+      <select id="cc-use-person" value={userId} onChange={e => setUserId(e.target.value)}><option value="">{t.useChoosePerson}</option>{data.people.map(p => <option key={p.userId} value={p.userId}>{p.name}</option>)}</select>
+      <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> {t.useConfirm}</label>
+      <button className="button button-secondary" disabled={busy || !listId || !userId || !confirmed}>{t.useGrant}</button>
+    </form> : <p className="muted"><small>{t.useNothing}</small></p>}
+    {active.length ? <div className="company-table-wrap"><table className="company-table" aria-label={t.useActive}>
+      <thead><tr><th scope="col">{t.useList}</th><th scope="col">{t.usePerson}</th><th scope="col">{t.useSince}</th><th scope="col">{t.useStatus}</th><th scope="col"><span className="sr-only">{t.actions}</span></th></tr></thead>
+      <tbody>{active.map(g => <tr key={g.id}><td>{g.list.name}</td><td>{g.person.name}</td><td><time dateTime={g.createdAt}>{formatDate(g.createdAt)}</time></td><td>{t.useStatusActive}</td>
+        <td><button className="button button-ghost" disabled={busy} onClick={() => { if (window.confirm(t.useRevokeConfirm(g.person.name, g.list.name))) act(`contacts/campaign-use/${g.id}/revoke`, undefined, t.useRevoked); }}>{t.useRevoke}</button></td></tr>)}</tbody>
+    </table></div> : <p className="muted"><small>{t.useNoneActive}</small></p>}
+    {past.length > 0 && <details><summary>{t.usePast(past.length)}</summary><ul>{past.map(g => <li key={g.id}>{t.usePastItem(g.person.name, g.list.name, g.revokedAt ? formatDate(g.revokedAt) : '', g.revokeReason)}</li>)}</ul></details>}
+    {data.received.length > 0 && <><h4>{t.useReceived}</h4><ul>{data.received.map(g => <li key={g.id}>{t.useReceivedItem(g.from.name, g.list.name)}</li>)}</ul></>}
+  </section>;
+}
+
 function DoNotEmail({ base, isAdmin }: { base: string; isAdmin: boolean }) {
   const [data, setData] = useState<Dne | null>(null);
   const [email, setEmail] = useState('');
@@ -265,6 +311,7 @@ function DoNotEmail({ base, isAdmin }: { base: string; isAdmin: boolean }) {
   return <section className="panel company-panel" aria-labelledby="cc-dne-title">
     <h3 id="cc-dne-title">{t.dneTitle}</h3><p className="muted">{t.dneIntro}</p>
     {data && <p>{t.dneCount(data.total)}</p>}
+    {data?.byReason && <p className="muted"><small>{t.dneByReason(data.byReason)}</small></p>}
     {message.ok && <p role="status">{message.ok}</p>}
     {message.error && <p className="form-error" role="alert">{message.error}</p>}
     <form className="company-inline" onSubmit={e => { e.preventDefault(); act('do-not-email', email.trim()); }}>
@@ -272,13 +319,14 @@ function DoNotEmail({ base, isAdmin }: { base: string; isAdmin: boolean }) {
       <input id="cc-dne-email" type="email" required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} />
       <button className="button button-secondary" disabled={busy || !email.trim()}>{t.dneAddAction}</button>
     </form>
-    {!isAdmin ? <p className="muted"><small>{t.dneEmployeeNote}</small></p> : data?.canView && <>
+    {data && <p className="muted"><small>{data.canView ? t.dneScopeNote : t.dneNoView}</small></p>}
+    {data?.canView && <>
       <form className="company-inline" role="search" onSubmit={e => { e.preventDefault(); setSearch(query.trim()); }}>
         <label htmlFor="cc-dne-search" className="sr-only">{t.dneSearch}</label>
         <input id="cc-dne-search" type="search" placeholder={t.dneSearch} value={query} onChange={e => setQuery(e.target.value)} />
         <button className="button button-ghost">{t.searchAction}</button>
       </form>
-      {!data.entries.length ? <p>{t.dneEmpty}</p> : <div className="company-table-wrap"><table className="company-table">
+      {!data.entries.length ? <p>{t.dneEmptyScope}</p> : <div className="company-table-wrap"><table className="company-table">
         <thead><tr><th scope="col">{t.email}</th><th scope="col">{t.dneReason}</th><th scope="col">{t.added}</th><th scope="col"><span className="sr-only">{t.actions}</span></th></tr></thead>
         <tbody>{data.entries.map(x => <tr key={x.email}><td>{x.email}</td><td>{x.reasonText}</td><td><time dateTime={x.addedAt}>{formatDate(x.addedAt)}</time></td>
           <td>{x.canRemove ? <button className="button button-ghost" disabled={busy} aria-label={t.dneRemove(x.email)} onClick={() => act('do-not-email/remove', x.email)}><Icon name="close" /></button> : <small className="muted">{t.dneKeep}</small>}</td></tr>)}</tbody>

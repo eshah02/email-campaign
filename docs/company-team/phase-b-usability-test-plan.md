@@ -130,6 +130,149 @@ This plan is organized by scenario. The session logistics are in the existing ki
 
 ---
 
+## Phase C personas (roles, independent sending, CSV export)
+
+Added for the Phase C finalization (D-C2 = NO, D-C3 = YES, D-C5 = YES). Same recording rules as §2. The sending hold stays on, so every "send" ends with the plain "sending is paused" message and that counts as success for the task. Test data: the `usability-testing/test-data/` files and controlled addresses only.
+
+## Scenario P1: Owner
+
+**Participant:** company owner (new account).
+
+| | |
+|---|---|
+| **Starting conditions** | Owner of "Bright Bakery" with early access; Admin Ada, Campaign Manager Sam (has contacts, not sharing), Editor Eli, Analyst Ann already joined. Sending suspended. |
+| **User actions** | Make Ann an Editor and back; try to look at Sam's contacts; find how many contacts the company has in total; download the campaign report and open it; find who downloaded reports in the activity feed. |
+| **Expected results** | Role change done from People without help. Finds that Sam's contacts cannot be seen and can say why (Sam has not shared; not even the owner sees them). Finds the total on the dashboard. The CSV opens in a spreadsheet with no customer email addresses. Finds the download in the activity feed. |
+| **Pass/fail criteria** | Pass if all tasks are finished without help and the participant does not believe they can see Sam's contacts. Fail if they think the owner sees everyone's contacts, or cannot find the download. |
+| **Observations to collect** | Time to find the role picker; what the participant says the Owner can see of members' contacts; whether they open the CSV and comment on its columns. |
+| **Critical issues to watch** | Believing the Owner sees everyone's contacts; downloading the wrong report; any customer email shown in a report. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P2: Administrator
+
+**Participant:** admin.
+
+| | |
+|---|---|
+| **Starting conditions** | Admin Ada in Bright Bakery. Sam is a Campaign Manager with default settings. |
+| **User actions** | Require approval for Sam; approve Sam's next campaign; switch Sam back to sending alone; download the per-person report. |
+| **Expected results** | Finds the setting on People; understands that Sam then sees "Ask for approval" instead of "Get ready to send"; approves; restores; downloads the file. |
+| **Pass/fail criteria** | Pass without help. Fail if the participant believes Sam always needs an admin, or approves the wrong campaign. |
+| **Observations to collect** | Whether the participant predicts the button change for Sam ("Get ready" vs "Ask for approval"); confidence when restoring independent sending. |
+| **Critical issues to watch** | Approving the wrong campaign; thinking approval also unlocks platform sending; not finding the per-person setting. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P3: Campaign Manager
+
+**Participant:** campaign manager (non-technical).
+
+| | |
+|---|---|
+| **Starting conditions** | Sam in a company with only an Owner and Sam. Sam has a confirmed sender address and default settings. Sending suspended. |
+| **User actions** | Import `customers-messy.csv`; make a list; write a campaign; preview; get it ready; schedule it for tomorrow; then send it now; download the report for one past campaign. |
+| **Expected results** | Completes every step alone, with no admin. Understands "Get ready to send" needs nobody's approval. Sees the plain "sending is paused" message on Send and can say that nothing was sent. The CSV shows only Sam's own campaigns. |
+| **Pass/fail criteria** | Pass if all steps are done unaided and the participant correctly says nothing was sent. Fail if they look for an admin to approve, or think the email went out. |
+| **Observations to collect** | Hesitation before "Get ready to send"; how they read the "sending is paused" message; whether they look for an admin. |
+| **Critical issues to watch** | Believing the email was sent; believing an admin must approve; import counts misunderstood. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P4: Editor
+
+**Participant:** editor.
+
+| | |
+|---|---|
+| **Starting conditions** | Eli (Editor). Sam has assigned Eli to a draft campaign. |
+| **User actions** | Improve the subject and message of Sam's draft; try to choose who receives it; find Reports. |
+| **Expected results** | Edits and saves content. Understands from the screen that recipients and the sender are chosen by a campaign manager or admin. Finds reports for own work and sees no download buttons. |
+| **Pass/fail criteria** | Pass if content is saved and the participant can explain why recipients are not available. Fail if they think the app is broken. |
+| **Observations to collect** | How they interpret the missing recipient fields; whether they find where content is saved. |
+| **Critical issues to watch** | Thinking the app is broken; trying to send; losing edits. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P5: Analyst
+
+**Participant:** analyst.
+
+| | |
+|---|---|
+| **Starting conditions** | Ann (Analyst). The company has two sent test campaigns (staging data). |
+| **User actions** | Find which campaign had the most bounces in the last 30 days; download the campaign report; try to create a campaign. |
+| **Expected results** | Finds the answer in Reports; downloads and opens the CSV; understands from the screen that analysts only read. |
+| **Pass/fail criteria** | Pass without help. Fail if the participant cannot find the numbers or believes they changed something. |
+| **Observations to collect** | Path to the bounce figure; whether they understand they cannot change anything. |
+| **Critical issues to watch** | Not finding the download; believing they changed data; a report showing contact data. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P6: Employee without a Company Plan
+
+**Participant:** user of a company with no plan or early access.
+
+| | |
+|---|---|
+| **Starting conditions** | Signed in; member of a company whose early access has expired. |
+| **User actions** | Open the Company tab; try Reports and Contacts; find out what to do next. |
+| **Expected results** | Sees the plain locked message and who can unlock it; no technical error; no data from the company is shown. |
+| **Pass/fail criteria** | Pass if the participant can say why it is locked and whom to ask. Fail if they see an error page or think their data is lost. |
+| **Observations to collect** | Words used to describe the locked state; who they think to ask. |
+| **Critical issues to watch** | An error page; believing data is lost; any company data visible without a plan. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P7: Owner removes a member and handles locked contacts (D-C6)
+
+**Participant:** company owner.
+
+| | |
+|---|---|
+| **Starting conditions** | Owner of "Bright Bakery". Campaign Manager Sam has 40 contacts and does not share them. Sam also has a Draft campaign. Sam's address book overlaps with Ada's (Admin) by 5 addresses. Sending suspended. |
+| **User actions** | Remove Sam from People and give Sam's work to Ada. Before confirming, say what will happen to Sam's contacts. Then find the locked contacts, release them to Ada, and resolve the addresses Ada already had. |
+| **Expected results** | The remove dialog shows counts only (contacts, lists, campaigns) and says the contacts will be locked because Sam was not sharing. Only Owner, Admin and Campaign Manager can be chosen to receive the work. The Locked contacts panel shows counts only. The release asks for confirmation. Afterwards the panel offers "resolve" for the 5 duplicates; the participant understands that Ada's own copy is kept, and that unsubscribes and the do-not-email list carry over. |
+| **Pass/fail criteria** | Pass if all steps are done without help and the participant can explain that nobody saw Sam's addresses before the release. Fail if they believe the contacts were deleted, or that the Owner can see them before release. |
+| **Observations to collect** | Wording the participant uses for "locked"; whether the counts are understood; hesitation at the confirmation checkboxes. |
+| **Critical issues to watch** | Believing data was deleted; picking an Editor or Analyst as receiver (should not be possible); any address of Sam's shown before release. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+## Scenario P8: Do-not-email list scope (D-C7)
+
+**Participants:** the Owner, then Campaign Manager Sam.
+
+| | |
+|---|---|
+| **Starting conditions** | An address in Sam's private list unsubscribed from Sam's campaign. Sam does not share contacts. |
+| **User actions** | Owner: open Contacts → Do-not-email; find how many addresses are blocked and why; look for Sam's unsubscribed address. Sam: find the same address and say whether it can still be emailed. |
+| **Expected results** | The Owner sees the total and the counts by reason, and a note that addresses are shown only for their own contacts and shared ones. The Owner does not find Sam's address. Sam sees it, marked as not emailable. |
+| **Pass/fail criteria** | Pass if the Owner can say why the address is not listed and that it is still blocked for the whole company. Fail if the Owner believes the unsubscribe was lost or is not enforced. |
+| **Observations to collect** | Whether the scope note is read; trust in the counts. |
+| **Critical issues to watch** | Believing a hidden address can be emailed; any of Sam's addresses visible to the Owner. |
+| **Actual results** | |
+| **Errors or confusion** | |
+| **Pass/fail** | PENDING (not run) |
+
+| Phase C persona | Participants | Pass | Pass with assist | Fail | Notes |
+|---|---|---|---|---|---|
+| P1 Owner | | | | | |
+| P2 Administrator | | | | | |
+| P3 Campaign Manager | | | | | |
+| P4 Editor | | | | | |
+| P5 Analyst | | | | | |
+| P6 No plan | | | | | |
+| P7 Owner removes a member (D-C6) | | | | | |
+| P8 Do-not-email scope (D-C7) | | | | | |
+
 ## 3. Summary (fill in after the sessions)
 
 | Scenario | Participants | Pass | Pass with assist | Fail | Average ease |

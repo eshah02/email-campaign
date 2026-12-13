@@ -3,6 +3,8 @@
 - **Revision 2.**
 - **Rule:** all authorization is enforced server-side in `CompanyAccessService` and `EntitlementService`.
 
+> **Phase C final (2026-12-09).** Five roles (Owner, Admin, Campaign Manager, Editor, Analyst) and a server-side capability table (`company-access.ts`) supersede the Owner/Admin/Employee matrix below where they differ. Final decisions: **D-C2** nobody, the Owner included, sees another member's contacts or lists unless that member shares them (read-only, audited, revocable at once); **D-C3** Campaign Managers send on their own by default, every technical safety control unchanged; **D-C5** CSV report export, no contact data. The authoritative matrix, privacy proof, export controls and security review are in [phase-c-finalization.md](phase-c-finalization.md) §1–§4 and §9.
+
 ## 1. Access-control matrix
 **Legend:**
 - ✅ allowed
@@ -22,6 +24,7 @@
 | Use an identity to send | if granted | if granted and confirmed (O) | ❌ | existing `senderAuthorizationIssues` |
 | Invite employees | ✅ E (≤ `maxEmployees`) | ❌ | ❌ | admin + `company.employees` |
 | Activate, suspend or remove employees | ✅ | ❌ | ❌ | admin |
+| Release locked contacts of a removed member (D-C6); resolve duplicates (D-C6-A) | Owner only | ❌ | ❌ | owner, re-checked in the transaction; receiver's contact limit checked (D-C6-B); admins see counts only |
 | Set employee flags and quotas | ✅ (≤ policy and entitlement) | ❌ (cannot raise own) | ❌ | admin; validation |
 | Company policies and limits | ✅ | ❌ | ❌ | admin |
 | View all campaigns, any employee | ✅ | ❌ | ❌ | admin |
@@ -34,7 +37,10 @@
 | Own contacts: add, import, edit, delete | ✅ (own contacts) | F `canImportRecipients` to add/import; own contacts only | ❌ | `ownerKey = caller` |
 | View other members' contacts | ✅ read-only | ❌ | ❌ | admin |
 | Recipient lists | ✅ own; share own lists | own lists only; admin-shared lists usable, never readable | ❌ | `listVisibility`, owner rule |
-| Do-not-email (suppression) list | ✅ view, add, remove company-added entries | add only (always applies to everyone) | ❌ | admin for view/remove |
+| Do-not-email (suppression) list (D-C7) | total and counts by reason; addresses only in own scope (own contacts, contacts shared with them, entries they added); add; remove company-added entries in scope | Campaign Manager: addresses in own scope, add. Editor and Analyst: counts only, cannot add | ❌ | `contacts.use` to add; scope in SQL; out-of-scope remove = 404. Enforcement is always company-wide |
+| Change sender or reply-to of another person's campaign whose owner holds the contacts (F1/F2) | ❌ (only the campaign's owner) | ❌ | ❌ | `COMPANY_SENDER_OWNER_ONLY`; Editors' campaigns exempt |
+| Send a member's own campaign to the member's list (F3) | only with the member's explicit permission for that list and person | Campaign Manager: same | ❌ | `CompanyContactUseGrant`, re-checked by the engine at every step; sharing (R-14) is view only |
+| Receive a removed member's work (D-C6-D) | Owner, Admin | Campaign Manager only | ❌ | `eligibleSuccessor`, re-checked in the transaction |
 | Own reports and analytics | ✅ | O | ❌ | visibility |
 | Company reports, activity and audit log | ✅ | ❌ | ❌ | admin |
 | Connect personal Gmail | policy | policy (connector-only; never shared) | ❌ | `employeeGmailAllowed` + Phase 8 |
@@ -50,11 +56,11 @@
 | Sending policy and company limits | Company | Effective values shown read-only | ❌ |
 | Quotas | Company (per employee) | Own quota shown | ❌ |
 | Suppression and unsubscribes | Company | Applied automatically to every send | ❌ |
-| Contacts | The member who added them (`Contact.ownerKey`) | Never. Admins can view, not change. | Own contacts only |
-| Recipient lists | Owner member; always limited to the owner's contacts | PRIVATE: owner and admins; COMPANY (admin's own lists only): employees can send to it, never see its contacts | Owner and admins |
+| Contacts | The member who added them (`Contact.ownerKey`) | Never automatically. Owner and admins can view read-only only while the member shares (R-14 / D-C2), audited | Own contacts only |
+| Recipient lists | Owner member; always limited to the owner's contacts | PRIVATE: the list's owner only (Owner and admins too while the member shares, audited); COMPANY (admin's own lists only): members can send to it, never see its contacts | List owner (and admins for their shared lists) |
 | Campaigns | Owner employee, within the company | PRIVATE: owner, assignees and admins; COMPANY: read for all | Owner, assignees and admins |
 | Templates | Company | All employees (read); own templates editable | Own only |
-| Reports | Company | Own campaigns only | n/a |
+| Reports and CSV export | Company | Owner, Admin, Analyst: company-wide; Campaign Manager and Editor: own and assigned campaigns; CSV download for all but Editors; never contact data | n/a |
 
 **Configured once:** domain, DNS, identities, policy, reply-to and postal footer, limits. Employees inherit them. There are no per-employee setup steps.
 
@@ -78,7 +84,7 @@
 | Identity squatting | Admin creates identities; personal confirmation by the assigned employee |
 | Domain hijack | Ownership TXT; reservation; admin-only |
 | Grant misuse | Only platform administrators; reason and expiry required; platform audit; never a subscription row |
-| Ex-employee access | Existing removal effects plus reassignment |
+| Ex-employee access | Existing removal effects plus reassignment of campaigns. Contacts and lists move only if the member shared them. Otherwise they are locked (D-C6): no one sees, sends to or exports them until the Owner releases them, explicitly and with an audit record. Addresses the receiver already had can then be resolved by the Owner (D-C6-A). The receiver must be an Owner, Admin or Campaign Manager (D-C6-D), within their contact limit (D-C6-B). Do-not-email entries keep applying after removal, re-invitation, transfer and merge (D-C7) |
 | Admin impersonation | Not needed and not built; monitoring is through admin APIs |
 
 ## 4. Audit events (existing `AuditEvent` table; new action names)

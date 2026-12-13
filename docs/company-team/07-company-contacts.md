@@ -37,17 +37,27 @@ Migration: `20261209120000_company_contacts`. It adds a column with a constant d
 | A campaign uses only allowed lists (Phase B) | The campaign editor accepts the campaign owner's own lists or lists an active admin shares. An admin cannot attach an employee's private list. `campaign-options` lists only those. | `companyListAllowed()` at every dispatch step: the frozen list must still exist, still belong to the frozen owner, and be the campaign owner's own list or shared by an active admin. Otherwise the result is `COMPANY_LIST_NOT_ALLOWED`. Unsharing, demoting, or moving a list stops campaigns approved earlier. |
 | Only your own lists and contacts in list membership | `listMembers` requires a manual list owned by the caller and contacts owned by the caller. | — |
 | Picking a list for a campaign | Only lists you own or admin-shared lists (`listVisibility`). Others can send to a shared admin list but never see its contacts. | Owner rule frozen into the approved revision. |
-| Company-wide do-not-email list | Any member can add an address. Only admins can see the list. Admins can remove only entries the company added (`manual`), never unsubscribes, bounces or spam reports. | `SendingService.suppress()` updates every contact with that address (all owners) and cancels queued messages. `eligible()` checks `Suppression` before every message. New contacts on the list are created already unsubscribed. |
+| Company-wide do-not-email list (D-C7, 2026-12-13) | Owner, Admin and Campaign Manager can add an address; Editors and Analysts cannot. Owner and Admin see the total and counts by reason. Everyone who can use contacts sees full addresses only within their own scope: their own contacts, contacts shared with them, and entries they added. Admins can remove only company-added (`manual`) entries in their scope, never unsubscribes, bounces or spam reports; an out-of-scope remove answers 404, the same as an unknown address. | `SendingService.suppress()` updates every contact with that address (all owners) and cancels queued messages. `eligible()` checks `Suppression` before every message. New contacts on the list are created already unsubscribed. |
 | Activity feed | Contact sentences never include email addresses. | — |
 | Schedules (Phase B) | Arming a schedule needs "can schedule". | A scheduled campaign stops at preparation (`COMPANY_SCHEDULE_NOT_ALLOWED`) if the employee who armed it lost "can schedule". |
 | Authenticator policy (Phase B) | The workspace "require an authenticator" policy now applies to every `/api/company/:id/...` route (auth guard). | — |
+
+### Campaign use (F3, 2026-12-14)
+
+Sharing contacts (R-14) is **view only**. Letting a colleague send to a list is a separate, explicit permission:
+- the list owner chooses one of their lists and one active Owner, Admin or Campaign Manager, and confirms (`POST /company/:c/contacts/campaign-use`);
+- the colleague may then send the owner's own campaigns, exactly as the owner saved them, to that list, and still never sees its contacts or uses it in their own campaigns;
+- the owner can withdraw it at any time (`POST …/campaign-use/:id/revoke`); the engine checks permissions at prepare, claim, gate and send, so scheduled and running sends stop at their next step;
+- permissions end when either person leaves (`MEMBER_REMOVED`); a suspended or no-longer-sending colleague cannot use them;
+- every grant, withdrawal and send that relies on one is audited; the Contacts screen shows active, withdrawn and received permissions separately from sharing.
 
 ## 4. Permissions and limits
 
 | Who | Add / import contacts | Contact limit | Lists | Share lists | Do-not-email |
 |---|---|---|---|---|---|
-| Owner / Admin | Always | 50,000 | Own (all / chosen people) | Own lists only | Add, view, remove company-added entries |
-| Employee | Needs "Can add and import contacts" (`canImportRecipients`, default on) | Company setting, at most 50,000 | Own only | Never | Add only; sees the count |
+| Owner / Admin | Always | 50,000 | Own (all / chosen people) | Own lists only | Add; counts by reason; addresses in own scope; remove company-added entries in scope |
+| Campaign Manager | Needs "Can add and import contacts" (`canImportRecipients`, default on) | Company setting, at most 50,000 | Own only | Never | Add; addresses in own scope |
+| Editor / Analyst | Never | — | — | Never | Counts only |
 
 Rate limits per member: 300 manual adds/hour, 60 file previews/hour, 20 imports/hour, 120 do-not-email additions/hour.
 
@@ -62,7 +72,31 @@ Rate limits per member: 300 manual adds/hour, 60 file previews/hour, 20 imports/
 
 ## 6. Removing a member
 
-When an admin removes someone, their campaigns and lists move to the person taking over (Phase A), and now their contacts do too. Moved lists always become **private** (Phase B), so the new owner's contacts are never shared without their choice. If the new owner already has a list with the same name, the moved list is renamed "Name (from <former member>)".
+> **D-C6 (owner decision 2026-12-13, Option A) supersedes part of this section.** Contacts and lists move to the person taking over **only if the removed member was sharing their contacts** (R-14) at that moment. Sharing counts only for an active member with sharing switched on, and it is read under the members lock; sharing changes take the same lock. Otherwise the contacts and lists are **locked**:
+> - **How locking works:** every contact and list gets `ownerKey` = the lock id, a UUID that is never a person. Lists also lose their owner (`ownerUserId = null`) and become private.
+> - **Who is shut out:** the Owner, Admins, the person taking over, other members, and the former member if invited back. None of them can see, count, search, export or send to the locked contacts.
+> - **What is recorded:** `CompanyContactLock` (removing actor, former member, time, counts) and `CompanyContactLockItem` (every affected contact id). Nothing is deleted.
+> - **Campaigns:** the member's campaigns still move. Every campaign on a locked list is stopped:
+>   - active deliveries, and their queued recipients, are cancelled (`CONTACTS_LOCKED`);
+>   - approvals are invalidated and schedules cancelled;
+>   - unsent campaigns go back to Draft without a list.
+> - **Release:** only the Owner can release a lock, to one active Owner, Admin or Campaign Manager, with explicit confirmation (`POST /company/:c/contact-locks/:id/release`).
+>   - The release runs in one transaction, under the members lock and a row lock.
+>   - A second release gets `409 LOCK_ALREADY_RELEASED`.
+>   - Addresses the receiver already has stay locked (`keptContacts`) until the Owner resolves them (below).
+>   - **Limit (D-C6-B):** the receiver's contact limit is checked inside the transaction before any write; if the release would exceed it, nothing moves (409 `LOCK_RECIPIENT_LIMIT`). The shared-path transfer has the same check (`SUCCESSOR_CONTACT_LIMIT`).
+> - **Resolve duplicates (D-C6-A):** after a release, the Owner can resolve the kept addresses once (`POST /company/:c/contact-locks/:id/resolve-duplicates`, `confirm: true`), in one transaction under the members lock and a row lock:
+>   - an original the receiver no longer has is moved (within the limit);
+>   - otherwise the receiver's own contact is kept (its names are not overwritten) and takes the stricter of unsubscribed, bounced or complained (recorded as a consent event), the do-not-email flag, and the original's memberships of the receiver's manual lists. The original stays locked and is marked MERGED;
+>   - a second or simultaneous request gets 409; audited as `company.contacts.lock_duplicates_resolved` with counts only.
+> - **Successors (D-C6-D):** on both paths the person taking over must be an active Owner, Admin or Campaign Manager. The remove dialog shows counts only (contacts, lists, campaigns, whether the person shares) from `GET /company/:c/employees/:userId/removal-impact`.
+> - **Admin shared lists (D-C6-C):** an admin's company-shared list is locked with their contacts when they did not share them. Other people's campaigns that used it go back to Draft and explain why; campaigns on other lists are untouched.
+>   - It is audited as `company.contacts.lock_released`, recording who authorized it, who received it, the removing actor, counts and time.
+> - **Tests:** C16 in `company-phase-c-postgres.cjs`; the shared path in company-module and company-phase-b.
+>
+> The rest of this section describes the **shared** path.
+
+When an admin removes someone who shares their contacts, their campaigns and lists move to the person taking over (Phase A), and their contacts do too. Moved lists always become **private** (Phase B), so the new owner's contacts are never shared without their choice. If the new owner already has a list with the same name, the moved list is renamed "Name (from <former member>)".
 
 **Approvals after reassignment (owner decision O1).** Removal and reassignment happen in one transaction (`reassignMember()`). Every list of the new owner is marked `audienceChangedAt = now`. Every campaign using one of those lists that was waiting for approval, approved, scheduled, or sending without a prepared recipient list:
 - has its approvals marked `INVALIDATED` and its schedules `CANCELLED` (the records are kept);
@@ -81,7 +115,8 @@ The campaign shows "The approval of this campaign was cancelled because contacts
 | `POST /company/:c/contacts/:id/remove` | Owner of the contact | Delete (delivery history kept, link cleared) |
 | `POST /company/:c/contacts/import/preview`, `POST …/contacts/import` | Admin, or employee with permission | File import (section 5) |
 | `POST /company/:c/lists/:id/contacts`, `…/contacts/remove` | Owner of the manual list | Add or remove own contacts (max 500 per call) |
-| `GET/POST /company/:c/do-not-email`, `POST …/do-not-email/remove` | View and remove: admin. Add: any member. | Company-wide do-not-email list |
+| `GET/POST /company/:c/do-not-email`, `POST …/do-not-email/remove` | View: everyone (counts; addresses in own scope). Add: `contacts.use` roles. Remove: admin, company-added entries in scope | Company-wide do-not-email list (D-C7) |
+| `GET /company/:c/contact-locks`, `POST …/contact-locks/:id/release`, `POST …/contact-locks/:id/resolve-duplicates` | List: admin (counts only). Release, resolve: Owner | D-C6 |
 | `GET/POST /company/:c/lists`, `POST …/lists/:id/visibility` | Member / admin | Lists with `kind`, `canReceive`, `canShare`, `canAddContacts` |
 
 ## 7a. Recipient list names (owner decision O4)
@@ -95,7 +130,8 @@ The campaign shows "The approval of this campaign was cancelled because contacts
 
 - **Approved dynamic lists include contacts the owner adds later.** An approved campaign freezes the list *rule*, not a set of people. Contacts *moved* to the owner when a member is removed do **not** slip in (owner decision O1, section 6).
 - **Employees learn when an address they add is on the do-not-email list.** They are told the contact cannot receive emails. They are not told who added it or why.
-- Contacts that a new owner already holds stay with the removed member, visible only in the admin view.
+- Contacts that a new owner already holds stay locked until the Owner resolves them (D-C6-A). Until then nobody can see them, and the dashboard does not count them.
+- Owners and Admins do not see do-not-email addresses that came from members' private contacts (D-C7). Those addresses are still blocked for everyone.
 - Admin oversight is view-only. Admins cannot edit or delete an employee's contacts.
 - Taking an address off the do-not-email list does not resubscribe anyone. The person must agree again.
 - Imports run inside the request (up to 10,000 rows). They are not a background job. Phase B measured a 10,000-row import at about 19 seconds locally. During that time, other adds by the same member wait (up to 15 seconds) and may be told to try again.

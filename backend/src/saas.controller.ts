@@ -72,6 +72,9 @@ export class SaaSController {
   }
 
   @Get('health') health() {return {ok:true,service:'email-saas-api'};}
+  // Readiness for monitoring (uptime checks may use it): also proves the database answers. /api/health stays the
+  // platform health check and does not touch the database. No details of the failure are returned.
+  @Get('health/ready') async ready() {try{await this.db.$queryRaw`SELECT 1`;return {ok:true,service:'email-saas-api',database:'ok'};}catch{throw new HttpException({ok:false,service:'email-saas-api',database:'unavailable'},HttpStatus.SERVICE_UNAVAILABLE);}}
 
   @Get('workspaces')
   async workspaces(@Req() req: Request) {

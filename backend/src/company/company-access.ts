@@ -32,7 +32,10 @@ export const CAPABILITIES = {
   'campaigns.send': ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'],     // ask for approval, send, schedule, pause, resume, cancel
   'campaigns.approveAny': ['OWNER', 'ADMIN'],
   'contacts.use': ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'],       // own contacts, imports and lists
-  'contacts.companyWide': ['OWNER'],                            // every member's contacts and lists
+  // D-C2 (final): nobody, not even the Owner, sees another member's private contacts or lists automatically.
+  // Owners and Administrators get a read-only view only while that member shares (R-14), and every look is audited.
+  'contacts.viewShared': ['OWNER', 'ADMIN'],
+  'reports.export': ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER', 'ANALYST'], // D-C5: CSV export, within the person's report scope
 } as const satisfies Record<string, readonly CompanyRole[]>;
 export type CompanyCapability = keyof typeof CAPABILITIES;
 
@@ -85,9 +88,7 @@ export function campaignVisibility(c: CompanyContext) {
  *  private lists of members who explicitly share their contacts (`sharedOwners`), never anyone else's. */
 export function listVisibility(c: CompanyContext, sharedOwners: string[] = []) {
   const base = [{ ownerUserId: c.userId }, { visibility: 'COMPANY', ownerUserId: { not: null } }];
-  // Phase C: the Owner sees every member's lists (company-wide contact management).
-  if (can(c, 'contacts.companyWide')) return { workspaceId: c.workspaceId, ownerUserId: { not: null } };
-  if (c.isAdmin && sharedOwners.length) base.push({ ownerUserId: { in: sharedOwners } } as any);
+  if (can(c, 'contacts.viewShared') && sharedOwners.length) base.push({ ownerUserId: { in: sharedOwners } } as any);
   return { workspaceId: c.workspaceId, OR: base };
 }
 /** Sender addresses: admins see all; employees see only addresses granted to them. */

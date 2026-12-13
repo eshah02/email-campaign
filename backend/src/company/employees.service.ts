@@ -11,7 +11,7 @@ import { ADMIN_MANAGED_ROLES, SETTINGS_ROLES, companyRole, requireAdmin, require
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { PREVIEW_LIMITS } from './entitlement';
-import { PERSON_CONTACT_CAP, reassignMember } from './contact-lists';
+import { PERSON_CONTACT_CAP, eligibleSuccessor, lockMemberContacts, moveCampaigns, reassignMember, releaseLockedContacts, resolveLockDuplicates } from './contact-lists';
 import { bad, body, flag, uuid, version, whole } from './validate';
 
 const FLAG_KEYS = ['canSend', 'requiresApproval', 'canSchedule', 'canImportRecipients'] as const;
@@ -124,8 +124,8 @@ export class CompanyEmployeesService {
     const limits = await this.limits(c);
     // Editors and Analysts never send, schedule or add contacts, so their invitation records no sending rights.
     const terms = !usesSettings(role) ? { canSend: false, requiresApproval: true, canSchedule: false, canImportRecipients: false, dailyQuota: null, monthlyQuota: null } : {
-      canSend: flag(b.canSend, policy?.defaultCanSend ?? false),
-      requiresApproval: flag(b.requiresApproval, policy?.defaultRequiresApproval ?? true),
+      canSend: flag(b.canSend, policy?.defaultCanSend ?? true),
+      requiresApproval: flag(b.requiresApproval, policy?.defaultRequiresApproval ?? false),
       canSchedule: flag(b.canSchedule, policy?.defaultCanSchedule ?? true),
       canImportRecipients: flag(b.canImportRecipients, policy?.defaultCanImport ?? true),
       dailyQuota: quota(b.dailyQuota, policy?.defaultDailyQuota ?? null, minLimit(limits.companyDaily, limits.accessDaily)),
@@ -186,8 +186,8 @@ export class CompanyEmployeesService {
     const limits = await this.limits(c);
     const current = target.companySettings;
     const data = {
-      canSend: flag(b.canSend, current?.canSend ?? false),
-      requiresApproval: flag(b.requiresApproval, current?.requiresApproval ?? true),
+      canSend: flag(b.canSend, current?.canSend ?? true),
+      requiresApproval: flag(b.requiresApproval, current?.requiresApproval ?? false),
       canSchedule: flag(b.canSchedule, current?.canSchedule ?? true),
       canImportRecipients: flag(b.canImportRecipients, current?.canImportRecipients ?? true),
       dailyQuota: quota(b.dailyQuota, current?.dailyQuota ?? null, minLimit(limits.companyDaily, limits.accessDaily)),
@@ -219,7 +219,7 @@ export class CompanyEmployeesService {
     await this.translate(() => this.members.changeRole(c.workspaceId, c.userId, target.id, { role }));
     if (usesSettings(role) && !target.companySettings) {
       const policy = await this.db.companySendingPolicy.findUnique({ where: { workspaceId: c.workspaceId } });
-      await this.db.companyMemberSettings.create({ data: { workspaceId: c.workspaceId, userId: target.userId, canSend: policy?.defaultCanSend ?? false, requiresApproval: policy?.defaultRequiresApproval ?? true, canSchedule: policy?.defaultCanSchedule ?? true, canImportRecipients: policy?.defaultCanImport ?? true, dailyQuota: policy?.defaultDailyQuota ?? null, monthlyQuota: policy?.defaultMonthlyQuota ?? null, updatedBy: c.userId } });
+      await this.db.companyMemberSettings.create({ data: { workspaceId: c.workspaceId, userId: target.userId, canSend: policy?.defaultCanSend ?? true, requiresApproval: policy?.defaultRequiresApproval ?? false, canSchedule: policy?.defaultCanSchedule ?? true, canImportRecipients: policy?.defaultCanImport ?? true, dailyQuota: policy?.defaultDailyQuota ?? null, monthlyQuota: policy?.defaultMonthlyQuota ?? null, updatedBy: c.userId } });
     }
     // Phase B: only admins may share lists, so a demoted admin's shared lists become private.
     const unshared = role !== 'ADMIN' ? (await this.db.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId, visibility: 'COMPANY' }, data: { visibility: 'PRIVATE' } })).count : 0;
@@ -236,7 +236,9 @@ export class CompanyEmployeesService {
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
 
-  /** Removes a person after moving their campaigns and recipient lists to another active member. */
+  /** Removes a person. Their campaigns move to another active member. D-C6 (Option A): their contacts and
+   *  recipient lists move too only if they were sharing their contacts at that moment (R-14); otherwise the
+   *  contacts and lists are locked, visible to nobody, until the Owner releases them (`releaseContactLock`). */
   async remove(c: CompanyContext, userId: unknown, input: unknown) {
     requireAdmin(c);
     const target = await this.target(c, userId);
@@ -246,21 +248,135 @@ export class CompanyEmployeesService {
     const reassignTo = b.reassignTo === undefined ? c.userId : uuid(b.reassignTo, companyCopy.reassignInvalid, 400);
     const heir = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: reassignTo } } });
     if (!heir || heir.status !== 'ACTIVE' || reassignTo === target.userId) bad(companyCopy.reassignInvalid);
+    // D-C6-D: only the Owner, an Admin or a Campaign Manager takes over (Editors and Analysts hold no contacts).
+    if (!eligibleSuccessor(heir)) bad(companyCopy.reassignRoleInvalid, 400, 'REASSIGN_ROLE_INVALID');
     // Phase C (O2): removing the membership, moving the person's work and writing the records happen in ONE
     // transaction. If any step fails, nothing changes and the admin can simply try again.
     const fromName = target.user?.displayName || target.user?.email?.split('@')[0] || 'former member';
-    const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }, async (tx: any) => {
+    const result: any = await this.translate(() => this.members.remove(c.workspaceId, c.userId, target.id, { confirm: true }, async (tx: any, removed: any) => {
       // Checked again under the members lock: the person taking over may have been removed or suspended meanwhile.
       const heirNow = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: reassignTo } } });
       if (!heirNow || heirNow.status !== 'ACTIVE') bad(companyCopy.reassignInvalid, 409);
-      const moved = await reassignMember(tx, c.workspaceId, target.userId, reassignTo, fromName);
-      await this.company.audit(tx, c.workspaceId, c.userId, 'employee.removed', { userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed.length, approvalsCancelled: moved.cancelled.length });
+      // D-C6-D, again under the members lock: role changes take the same lock, so a demotion cannot slip in.
+      if (!eligibleSuccessor(heirNow)) bad(companyCopy.reassignRoleInvalid, 409, 'REASSIGN_ROLE_INVALID');
+      const shared = removed?.prepared === true;
+      let moved: any, lock: any = null;
+      if (shared) moved = await reassignMember(tx, c.workspaceId, target.userId, reassignTo, fromName);
+      else {
+        // D-C6: lock first (the lists stop being the member's), then hand over the campaigns only.
+        const l = await lockMemberContacts(tx, c.workspaceId, target.userId, c.userId, fromName);
+        lock = l.lockId ? l : null;
+        moved = { contacts: 0, lists: 0, renamed: [], cancelled: l.stopped, campaigns: await moveCampaigns(tx, c.workspaceId, target.userId, reassignTo) };
+      }
+      // F3: campaign-use permissions the person gave or received end with the membership (they would no longer
+      // work anyway: the lists change owner or are locked, and the person is no longer a member). Kept as records.
+      const useRevoked = (await tx.companyContactUseGrant.updateMany({ where: { workspaceId: c.workspaceId, revokedAt: null, OR: [{ ownerUserId: target.userId }, { granteeUserId: target.userId }] }, data: { revokedAt: new Date(), revokedBy: c.userId, revokeReason: 'MEMBER_REMOVED' } })).count;
+      await this.company.audit(tx, c.workspaceId, c.userId, 'employee.removed', { campaignUseRevoked: useRevoked, userId: target.userId, role: companyRole(target.role), reassignedTo: reassignTo, contactsShared: shared, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed.length, approvalsCancelled: moved.cancelled.length, ...(lock ? { lockId: lock.lockId, contactsLocked: lock.contacts, listsLocked: lock.lists } : {}) });
+      if (lock) await this.company.audit(tx, c.workspaceId, c.userId, 'contacts.locked', { lockId: lock.lockId, userId: target.userId, contacts: lock.contacts, lists: lock.lists, campaignsStopped: lock.stopped.length });
       // Phase B (O1): one audit record per campaign whose approval was cancelled, so the history explains it.
-      for (const x of moved.cancelled) await this.company.audit(tx, c.workspaceId, c.userId, 'campaign.approval_cancelled', { campaignId: x.campaignId, campaignName: x.name, reason: 'contacts_reassigned', fromUserId: target.userId, toUserId: reassignTo, previousStatus: x.status });
-      return moved;
-    }, { maxWait: 15000, timeout: 60000 }));
+      for (const x of moved.cancelled) await this.company.audit(tx, c.workspaceId, c.userId, 'campaign.approval_cancelled', { campaignId: x.campaignId ?? x.id, campaignName: x.name, reason: shared ? 'contacts_reassigned' : 'contacts_locked', fromUserId: target.userId, toUserId: reassignTo, previousStatus: x.status });
+      return { ...moved, lock, shared };
+    }, { maxWait: 15000, timeout: 60000 }, async (tx: any, t: any) => {
+      // D-C6: sharing as it stands under the members lock (sharing changes take the same lock). Only sharing
+      // that is in effect counts: an active member with sharing switched on.
+      const rows: any[] = await tx.$queryRaw`SELECT s."contactsShared" AS shared, m."status" AS status FROM "CompanyMemberSettings" s
+        JOIN "Membership" m ON m."workspaceId" = s."workspaceId" AND m."userId" = s."userId"
+        WHERE s."workspaceId" = ${c.workspaceId} AND s."userId" = ${t.userId} FOR UPDATE OF s`;
+      return !!rows[0]?.shared && rows[0]?.status === 'ACTIVE';
+    }));
     const moved = result.extra;
-    return { ok: true, reassignedTo: reassignTo, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed, approvalsCancelled: moved.cancelled.length, removed: true };
+    return { ok: true, reassignedTo: reassignTo, contactsShared: moved.shared, contacts: moved.contacts, campaigns: moved.campaigns, lists: moved.lists, renamedLists: moved.renamed, approvalsCancelled: moved.cancelled.length, contactsLocked: moved.lock?.contacts ?? 0, listsLocked: moved.lock?.lists ?? 0, removed: true };
+  }
+
+  /** D-C6-C/I4: what removing this person would do, as counts only, so the dialog can say it before anything
+   *  happens. Never addresses or names of contacts. */
+  async removalImpact(c: CompanyContext, userId: unknown) {
+    requireAdmin(c);
+    const target = await this.target(c, userId);
+    this.manageable(c, target);
+    const w = c.workspaceId, u = target.userId;
+    const shared = !!target.companySettings?.contactsShared && target.status === 'ACTIVE';
+    const lists = await this.db.segment.findMany({ where: { workspaceId: w, ownerUserId: u }, select: { id: true, visibility: true } });
+    const sharedListIds = lists.filter((l: any) => l.visibility === 'COMPANY').map((l: any) => l.id);
+    const UNSENT: any[] = ['DRAFT', 'IN_REVIEW', 'CHANGES_REQUESTED', 'PENDING_APPROVAL', 'APPROVED', 'SCHEDULED', 'READY_TO_SEND', 'SENDING', 'PAUSED'];
+    const [contacts, campaigns, othersOnShared] = await Promise.all([
+      this.db.contact.count({ where: { workspaceId: w, ownerKey: u } }),
+      this.db.campaign.count({ where: { workspaceId: w, ownerUserId: u } }),
+      sharedListIds.length ? this.db.campaign.count({ where: { workspaceId: w, segmentId: { in: sharedListIds }, status: { in: UNSENT }, NOT: { ownerUserId: u } } }) : 0,
+    ]);
+    return { contactsShared: shared, contacts, lists: lists.length, sharedLists: sharedListIds.length, campaigns, othersCampaignsOnSharedLists: shared ? 0 : othersOnShared };
+  }
+
+  /** D-C6: locked contacts of removed members, as counts only (never addresses or names of contacts). */
+  async contactLocks(c: CompanyContext) {
+    requireAdmin(c);
+    const rows = await this.db.companyContactLock.findMany({ where: { workspaceId: c.workspaceId }, orderBy: { lockedAt: 'desc' }, take: 100 });
+    const ids = [...new Set(rows.flatMap((r: any) => [r.removedBy, r.releasedBy, r.releasedTo].filter(Boolean)))] as string[];
+    const users = ids.length ? await this.db.user.findMany({ where: { id: { in: ids } }, select: { id: true, displayName: true, email: true } }) : [];
+    const name = (id: string | null) => { if (!id) return null; const u: any = users.find((x: any) => x.id === id); return u ? (u.displayName || u.email) : 'A former member'; };
+    return {
+      canRelease: c.isOwner,
+      locks: rows.map((r: any) => ({ id: r.id, formerName: r.formerName, removedBy: name(r.removedBy), lockedAt: r.lockedAt, contacts: r.contacts, lists: r.lists, status: r.status, releasedBy: name(r.releasedBy), releasedTo: name(r.releasedTo), releasedAt: r.releasedAt, releasedContacts: r.releasedContacts, keptContacts: r.keptContacts,
+        duplicatesResolvedBy: name(r.duplicatesResolvedBy), duplicatesResolvedAt: r.duplicatesResolvedAt, resolvedContacts: r.resolvedContacts, mergedContacts: r.mergedContacts,
+        canResolve: c.isOwner && r.status === 'RELEASED' && (r.keptContacts ?? 0) > 0 && !r.duplicatesResolvedAt })),
+    };
+  }
+
+  /** D-C6: the Owner explicitly releases one lock to one active member who works with contacts. One
+   *  transaction under the members lock and a row lock on the lock record: a second or simultaneous release
+   *  finds it already released and changes nothing. */
+  async releaseContactLock(c: CompanyContext, id: unknown, input: unknown) {
+    if (!c.isOwner) bad(companyCopy.lockOwnerOnly, 403, 'OWNER_ONLY');
+    const lockId = uuid(id, companyCopy.lockNotFound, 404);
+    const b = body(input, ['toUserId', 'confirm']);
+    if (b.confirm !== true) bad(companyCopy.lockConfirmRequired);
+    const to = uuid(b.toUserId, companyCopy.lockRecipientInvalid, 400);
+    return this.db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'workspace-members:' + c.workspaceId}))`;
+      const me = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } } });
+      if (!me || me.status !== 'ACTIVE' || companyRole(me.role) !== 'OWNER') bad(companyCopy.lockOwnerOnly, 403, 'OWNER_ONLY');
+      const rows: any[] = await tx.$queryRaw`SELECT "id", "status", "formerName", "formerUserId", "removedBy" FROM "CompanyContactLock" WHERE "id" = ${lockId} AND "workspaceId" = ${c.workspaceId} FOR UPDATE`;
+      if (!rows.length) bad(companyCopy.lockNotFound, 404, 'LOCK_NOT_FOUND');
+      const lock = rows[0];
+      if (lock.status !== 'LOCKED') bad(companyCopy.lockAlreadyReleased, 409, 'LOCK_ALREADY_RELEASED');
+      const heir = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: to } } });
+      if (!eligibleSuccessor(heir)) bad(companyCopy.lockRecipientInvalid, 400, 'LOCK_RECIPIENT_INVALID');
+      const r = await releaseLockedContacts(tx, c.workspaceId, lock, to);
+      const now = new Date();
+      const done = await tx.companyContactLock.updateMany({ where: { id: lockId, workspaceId: c.workspaceId, status: 'LOCKED' }, data: { status: 'RELEASED', releasedBy: c.userId, releasedTo: to, releasedAt: now, releasedContacts: r.moved, keptContacts: r.kept } });
+      if (done.count !== 1) bad(companyCopy.lockAlreadyReleased, 409, 'LOCK_ALREADY_RELEASED');
+      await this.company.audit(tx, c.workspaceId, c.userId, 'contacts.lock_released', { lockId, userId: lock.formerUserId, removedBy: lock.removedBy, releasedTo: to, contacts: r.moved, kept: r.kept, lists: r.lists, renamedLists: r.renamed.length });
+      return { ok: true, lockId, releasedTo: to, contacts: r.moved, kept: r.kept, lists: r.lists, renamedLists: r.renamed, releasedAt: now };
+    }, { maxWait: 15000, timeout: 60000 });
+  }
+
+  /** D-C6-A: the Owner explicitly deals with the addresses a release kept locked because the successor already had
+   *  them (see resolveLockDuplicates for what happens to each record). Same successor as the release; one
+   *  transaction; a second or simultaneous request finds it done and changes nothing. */
+  async resolveContactLockDuplicates(c: CompanyContext, id: unknown, input: unknown) {
+    if (!c.isOwner) bad(companyCopy.lockOwnerOnly, 403, 'OWNER_ONLY');
+    const lockId = uuid(id, companyCopy.lockNotFound, 404);
+    const b = body(input, ['confirm']);
+    if (b.confirm !== true) bad(companyCopy.lockDuplicatesConfirmRequired);
+    return this.db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'workspace-members:' + c.workspaceId}))`;
+      const me = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.userId } } });
+      if (!me || me.status !== 'ACTIVE' || companyRole(me.role) !== 'OWNER') bad(companyCopy.lockOwnerOnly, 403, 'OWNER_ONLY');
+      const rows: any[] = await tx.$queryRaw`SELECT "id", "status", "formerUserId", "releasedTo", "keptContacts", "duplicatesResolvedAt" FROM "CompanyContactLock" WHERE "id" = ${lockId} AND "workspaceId" = ${c.workspaceId} FOR UPDATE`;
+      if (!rows.length) bad(companyCopy.lockNotFound, 404, 'LOCK_NOT_FOUND');
+      const lock = rows[0];
+      if (lock.status !== 'RELEASED' || !lock.releasedTo) bad(companyCopy.lockNotReleased, 409, 'LOCK_NOT_RELEASED');
+      if (lock.duplicatesResolvedAt) bad(companyCopy.lockDuplicatesResolved, 409, 'LOCK_DUPLICATES_RESOLVED');
+      if (!(lock.keptContacts > 0)) bad(companyCopy.lockDuplicatesNone, 409, 'LOCK_NO_DUPLICATES');
+      const heir = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: lock.releasedTo } } });
+      if (!eligibleSuccessor(heir)) bad(companyCopy.lockResolveRecipientGone, 409, 'LOCK_RECIPIENT_INVALID');
+      const r = await resolveLockDuplicates(tx, c.workspaceId, lock, lock.releasedTo);
+      const now = new Date();
+      const done = await tx.companyContactLock.updateMany({ where: { id: lockId, workspaceId: c.workspaceId, status: 'RELEASED', duplicatesResolvedAt: null }, data: { duplicatesResolvedBy: c.userId, duplicatesResolvedAt: now, resolvedContacts: r.moved, mergedContacts: r.merged } });
+      if (done.count !== 1) bad(companyCopy.lockDuplicatesResolved, 409, 'LOCK_DUPLICATES_RESOLVED');
+      await this.company.audit(tx, c.workspaceId, c.userId, 'contacts.lock_duplicates_resolved', { lockId, userId: lock.formerUserId, releasedTo: lock.releasedTo, moved: r.moved, merged: r.merged });
+      return { ok: true, lockId, releasedTo: lock.releasedTo, moved: r.moved, merged: r.merged, resolvedAt: now };
+    }, { maxWait: 15000, timeout: 60000 });
   }
 
   async getPolicy(c: CompanyContext) {
@@ -309,8 +425,8 @@ export async function applyCompanyTerms(tx: any, invite: { id: string; workspace
   if (usesSettings(invite.role)) {
     await tx.companyMemberSettings.create({ data: {
       workspaceId: invite.workspaceId, userId,
-      canSend: terms?.canSend ?? policy?.defaultCanSend ?? false,
-      requiresApproval: terms?.requiresApproval ?? policy?.defaultRequiresApproval ?? true,
+      canSend: terms?.canSend ?? policy?.defaultCanSend ?? true,
+      requiresApproval: terms?.requiresApproval ?? policy?.defaultRequiresApproval ?? false,
       canSchedule: terms?.canSchedule ?? policy?.defaultCanSchedule ?? true,
       canImportRecipients: terms?.canImportRecipients ?? policy?.defaultCanImport ?? true,
       dailyQuota: terms ? terms.dailyQuota : policy?.defaultDailyQuota ?? null,

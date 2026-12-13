@@ -49,7 +49,8 @@ export class CompanyService {
           name, slug: 'co-' + randomBytes(9).toString('hex'), kind: 'COMPANY',
           members: { create: { userId, role: 'OWNER' } },
           companyProfile: { create: { legalName, website: site, postalAddress, defaultReplyTo } },
-          companyPolicy: { create: { updatedBy: userId } },
+          // D-C3 (final): Campaign Managers send on their own by default; admins can still require approval.
+          companyPolicy: { create: { updatedBy: userId, defaultCanSend: true, defaultRequiresApproval: false } },
         },
         select: { id: true, name: true },
       });

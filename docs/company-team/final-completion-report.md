@@ -5,29 +5,33 @@ Starting point of this work: `6b31d2e` (Phase B rev 6). All commits listed in §
 
 ## Phase C update (2026-12-09, local only, not pushed)
 
-Phase C is complete and verified locally. It delivers:
+Phase C, with its finalization, is **development complete and verified locally**. It delivers:
 
-- five company roles (Owner, Admin, Campaign Manager, Editor, Analyst);
-- one backend permission matrix;
+- five company roles and one backend permission matrix;
 - Owner protection;
-- the Owner's company-wide contacts (audited);
 - O2 (member removal and campaign creation each run in one transaction);
-- a forward-only role migration;
-- a two-area menu ("Campaign sending" and "Company configuration");
-- role-aware screens;
-- campaign delete.
+- two migrations: the role rename, and the D-C3 column defaults;
+- a two-area menu, role-aware screens and campaign delete;
+- the owner's final decisions:
+  - **D-C2 = NO.** Nobody, not even the Owner, sees members' contacts unless they share. Shared access is read-only and audited.
+  - **D-C3 = YES.** Campaign Managers send on their own by default, and every safety control stays on.
+  - **D-C5 = YES.** CSV report export, with no contact data.
 
-Full details, decisions D-C1 to D-C9, and exact test results are in **`phase-c-report.md`**.
+Details are in **`phase-c-finalization.md`** (permissions, privacy, sending policy, export, migrations, security review, tests) and **`phase-c-report.md`**.
 
 **Updates to the sections below:**
 
-- §3: invitations, permissions, suspend and remove (including O2) are COMPLETE — VERIFIED LOCALLY. Report export is DEFERRED BY DECISION (D-C5).
-- §4 backend: 15/15 = **100%**.
-- §4 database: 5/5 = **100%**. One new data migration, `20261212120000_company_roles`.
-- §4 overall: (100+100+100+94+92+100+23+0+71)/9 = **75.6%**, up from 72.6%. Staging (23%) and usability (0%) are unchanged, because both need approvals.
-- §10: unit tests are 472/472. PostgreSQL company suites: phase-c 12/12, module 14/14, phase-b 16/16. Also member-admin 9/9, sender-authorization 22/22, sending-controls 18/18, sending-integration 17/17.
-- §12: company Playwright is 31/31.
-- §20 adds three approvals: run the new migration in staging, two new staging checks (V18 Editor/Analyst, V19 Owner contacts), and owner decisions D-C2, D-C3 and D-C5.
+- §3: report export is now COMPLETE — VERIFIED LOCALLY (no longer deferred).
+- §4 backend and database: 100% built and verified locally. Staging is unchanged at 23%; usability is 0%.
+- §10: unit tests 473/473; phase-c 13/13; module 14/14; phase-b 16/16; member-admin 9/9; sender-authorization 22/22; sending-controls 18/18; dispatch-activation 11/11; scheduled-dispatch 11/11; resend-campaign 15/15; phase7c-review 7/7; migration-check passes (27 migrations, 93 tables).
+- §12: company Playwright 33/33.
+- §14: the independent security review found no critical or high issues. M1, L1, L2, I1 and I2 are fixed, with tests.
+- §20 approvals: push; staging deploy; S-j (both Phase C migrations in staging); V1–V22 in staging; usability sessions (six personas). For existing companies to get the new sending defaults, each needs an admin change (the migration does not rewrite stored rows).
+
+**Final local audit, 2026-12-10.** See `phase-c-finalization.md` §11 and `phase-c-staging-execution-package.md`.
+- All 18 runner suites have a passing run on the final code: company-phase-c 14/14 with the new C13 migration test, unit 473/473 and Playwright 33/33.
+- failed-domain-reconciliation timed out once and sending-integration failed 4/17 once, both under machine load. Both passed alone (14/14 and 17/17). Neither touches the code Phase C changed.
+- Staging is unchanged (not started) and usability is 0%.
 
 **Production verdict is unchanged: NOT READY.** No staging verification and no usability session has happened. Nothing has been pushed.
 

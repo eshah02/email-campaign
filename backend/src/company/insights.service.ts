@@ -43,7 +43,8 @@ export class CompanyInsightsService {
       this.db.companySendingPolicy.findUnique({ where: { workspaceId: w } }),
       this.setup.settings(w),
     ]);
-    const [contactTotal, doNotEmail] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: { not: '' } } }), this.db.suppression.count({ where: { workspaceId: w } })]);
+    // D-C6: only contacts that belong to current members count; locked contacts of removed members never do.
+    const [contactTotal, doNotEmail] = await Promise.all([this.db.contact.count({ where: { workspaceId: w, ownerKey: { in: members.map((m: any) => m.userId) } } }), this.db.suppression.count({ where: { workspaceId: w } })]);
     const connected = domains.filter((d: any) => usableStatus(simpleStatus({ disabled: !!d.disabledAt, stage: d.setup?.stage || 'NEEDS_ACTION', domainAuthenticated: !!d.setup?.domainAuthenticated, lastCheckedAt: d.lastCheckedAt }))).length;
     const ready = senders.filter((s: any) => addressStatus(s) === 'READY').length;
     // People with per-person sending settings (Campaign Managers); everyone else is counted in `people`.

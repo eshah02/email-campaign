@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseInterceptors } from '@nestjs/common';
-import type { Request } from 'express';
+import { Body, Controller, Get, HttpException, Param, Patch, Post, Query, Req, Res, UseInterceptors } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { planExport, writeExport } from './report-export';
 import { protectOrigin, session } from '../auth/request-security';
 import { SendingSetupService } from '../sending/sending-setup.service';
 import { isPlatformAdmin } from '../sending/sending-policy';
@@ -75,7 +76,12 @@ export class CompanyController {
   @Post('company/:c/employees/:userId/role') async role(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string, @Body() b: unknown) { return this.employees.changeRole(await this.ctx(req, c, true), u, b); }
   @Post('company/:c/employees/:userId/suspend') async suspend(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string) { return this.employees.setStatus(await this.ctx(req, c, true), u, 'SUSPENDED'); }
   @Post('company/:c/employees/:userId/reactivate') async reactivate(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string) { return this.employees.setStatus(await this.ctx(req, c, true), u, 'ACTIVE'); }
+  @Get('company/:c/employees/:userId/removal-impact') async removalImpact(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string) { return this.employees.removalImpact(await this.ctx(req, c, false), u); }
   @Post('company/:c/employees/:userId/remove') async remove(@Req() req: Request, @Param('c') c: string, @Param('userId') u: string, @Body() b: unknown) { return this.employees.remove(await this.ctx(req, c, true), u, b); }
+  // D-C6: locked contacts of removed members (counts only); release is Owner-only, explicit and audited.
+  @Get('company/:c/contact-locks') async contactLocks(@Req() req: Request, @Param('c') c: string) { return this.employees.contactLocks(await this.ctx(req, c, false)); }
+  @Post('company/:c/contact-locks/:id/release') async releaseContactLock(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.employees.releaseContactLock(await this.ctx(req, c, true), id, b); }
+  @Post('company/:c/contact-locks/:id/resolve-duplicates') async resolveContactLockDuplicates(@Req() req: Request, @Param('c') c: string, @Param('id') id: string, @Body() b: unknown) { return this.employees.resolveContactLockDuplicates(await this.ctx(req, c, true), id, b); }
   @Get('company/:c/policy') async policy(@Req() req: Request, @Param('c') c: string) { return this.employees.getPolicy(await this.ctx(req, c, false)); }
   @Patch('company/:c/policy') async updatePolicy(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.employees.updatePolicy(await this.ctx(req, c, true), b); }
   @Get('company/:c/activity') async activity(@Req() req: Request, @Param('c') c: string) { const ctx = await this.ctx(req, c, false); requireAdmin(ctx); return { items: await activityFeed(this.company.db, ctx.workspaceId) }; }
@@ -99,6 +105,11 @@ export class CompanyController {
   // Contacts (private to each member), manual list membership and the company-wide do-not-email list.
   // R-14: a member shares or stops sharing their own private contacts (nobody else can change it).
   @Post('company/:c/contacts/sharing') async contactSharing(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.contacts.setSharing(await this.ctx(req, c, true), b); }
+  // F3: sharing (view only) and campaign use are separate. A member explicitly lets a named colleague send the member's
+  // own campaigns to one of the member's lists, and can withdraw it at any time.
+  @Get('company/:c/contacts/campaign-use') async campaignUse(@Req() req: Request, @Param('c') c: string) { return this.contacts.campaignUse(await this.ctx(req, c, false)); }
+  @Post('company/:c/contacts/campaign-use') async campaignUseGrant(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { return this.contacts.grantCampaignUse(await this.ctx(req, c, true), b); }
+  @Post('company/:c/contacts/campaign-use/:id/revoke') async campaignUseRevoke(@Req() req: Request, @Param('c') c: string, @Param('id') id: string) { return this.contacts.revokeCampaignUse(await this.ctx(req, c, true), id); }
   @Get('company/:c/contacts') async contactList(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.contacts.list(await this.ctx(req, c, false), q); }
   @Post('company/:c/contacts') async contactAdd(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-contact-add:' + ctx.userId, 300, 60 * 60 * 1000); return this.contacts.add(ctx, b); }
   @Post('company/:c/contacts/import/preview') async contactImportPreview(@Req() req: Request, @Param('c') c: string, @Body() b: unknown) { const ctx = await this.ctx(req, c, true); await this.setup.limit('company-import-preview:' + ctx.userId, 60, 60 * 60 * 1000); return this.contacts.importPreview(ctx, b); }
@@ -115,6 +126,18 @@ export class CompanyController {
   @Get('company/:c/overview') async overview(@Req() req: Request, @Param('c') c: string) { return this.insights.overview(await this.ctx(req, c, false)); }
   @Get('company/:c/me') async me(@Req() req: Request, @Param('c') c: string) { return this.insights.me(await this.ctx(req, c, false)); }
   @Get('company/:c/reports') async reports(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.reports(await this.ctx(req, c, false), q); }
+  // D-C5: CSV export of the reports this person may see. Checked and audited before the first byte is sent.
+  @Get('company/:c/reports/export') async reportExport(@Req() req: Request, @Res() res: Response, @Param('c') c: string, @Query() q: Record<string, string>) {
+    // Security review L2: a download is a GET with the session cookie; refuse requests started by another site.
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') throw new HttpException({ message: companyCopy.invalidRequest, code: 'CROSS_SITE_REFUSED' }, 403);
+    const ctx = await this.ctx(req, c, false);
+    const plan = await planExport(this.company.db, ctx, q);
+    await this.setup.limit('company-report-export:' + ctx.userId, 30, 60 * 60 * 1000);
+    await this.company.audit(this.company.db, ctx.workspaceId, ctx.userId, 'report.exported', { type: plan.type, scope: plan.company ? 'company' : 'mine', ...(plan.campaignId ? { campaignId: plan.campaignId } : { days: plan.days }) });
+    try { await writeExport(this.company.db, plan, res); }
+    catch (e) { if (!res.headersSent) throw e; res.destroy(); }
+  }
   @Get('company/:c/audit') async auditLog(@Req() req: Request, @Param('c') c: string, @Query() q: Record<string, string>) { return this.insights.audit(await this.ctx(req, c, false), q); }
 
   // Platform staff only (PLATFORM_ADMIN_USER_IDS): early-access grants.

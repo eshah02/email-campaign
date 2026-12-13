@@ -6,11 +6,11 @@ import { CampaignService } from '../campaigns/campaign.service';
 import { makeBlock, starterDocument } from '../campaigns/email-document';
 import { SendingService } from '../sending/sending.service';
 import { addressStatus } from './addresses.service';
-import { companyListAccess, companyListAllowed, sharedContactOwners } from '../sending/company-rules';
+import { companyListAccess, companyListAllowed, contactUseGranted, sharedContactOwners } from '../sending/company-rules';
 import { compileRules } from '../audience/rules';
 import { consentWhere } from '../audience/audience.service';
 import { campaignVisibility, can, listVisibility, requireAdmin, requireCapability, requireCompanyFeature, type CompanyContext } from './company-access';
-import { LIST_TAG_PREFIX, lockListNames, manualListTag, ownerListNameTaken, sharedListNameTaken } from './contact-lists';
+import { LIST_TAG_PREFIX, SUCCESSOR_ROLES, activeMemberOrGone, lockListNames, manualListTag, ownerListNameTaken, sharedListNameTaken } from './contact-lists';
 import { CompanyService } from './company.service';
 import { companyCopy, dispatchText } from './copy';
 import { bad, body, uuid, version } from './validate';
@@ -88,7 +88,14 @@ export class CompanyCampaignsService {
    * Editors: the content of their own and assigned campaigns, never recipients, sender or sending.
    * Analysts: read only.
    */
-  private rights(c: CompanyContext, row: any, settings: any) {
+  /** Whether the campaign's owner keeps private contacts (Owner, Admin, Campaign Manager), or is no longer here. */
+  private async ownerHoldsContacts(c: CompanyContext, row: any) {
+    if (!row.ownerUserId) return true;
+    const m = await this.db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: row.ownerUserId } }, select: { role: true } });
+    return !m || SUCCESSOR_ROLES.includes(m.role);
+  }
+
+  private rights(c: CompanyContext, row: any, settings: any, ownerHoldsContacts = true) {
     const mine = row.ownerUserId === c.userId;
     const collaborator = row.assignments?.some((a: any) => a.userId === c.userId);
     const works = c.isAdmin || ((mine || !!collaborator) && can(c, 'campaigns.create'));
@@ -97,6 +104,7 @@ export class CompanyCampaignsService {
     return {
       canEdit: works, canManage, canDelete: canManage,
       canChooseAudience: works && can(c, 'campaigns.audience'),
+      canChangeSender: works && can(c, 'campaigns.audience') && (mine || !ownerHoldsContacts),
       canRequestApproval: works && can(c, 'campaigns.send'),
       canApprove: c.isAdmin || (mine && managerSend && !settings?.requiresApproval),
       canSend: works && (c.isAdmin || managerSend),
@@ -166,8 +174,12 @@ export class CompanyCampaignsService {
     const scheduleOverdue = full.status === 'SCHEDULED' && !scheduleArmed && !!full.scheduledAt && new Date(full.scheduledAt) <= new Date();
     const people = await this.names(approvals.flatMap((a: any) => [a.requestedBy, a.reviewedBy]));
     // Phase B (O1): explain an approval cancelled because contacts were moved to the list owner.
-    const cancelledEvent = full.status === 'DRAFT' ? await this.db.auditEvent.findFirst({ where: { workspaceId: c.workspaceId, action: 'company.campaign.approval_cancelled', metadata: { path: ['campaignId'], equals: row.id } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }) : null;
-    const notice = cancelledEvent && !approvals.some((a: any) => a.createdAt > cancelledEvent.createdAt) ? companyCopy.approvalCancelledReassigned : null;
+    // D-C6-C: a campaign stopped because its list was locked says why, until someone chooses another list.
+    const cancelledEvent = ['DRAFT', 'CANCELLED'].includes(full.status) ? await this.db.auditEvent.findFirst({ where: { workspaceId: c.workspaceId, action: 'company.campaign.approval_cancelled', metadata: { path: ['campaignId'], equals: row.id } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, metadata: true } }) : null;
+    const lockedList = (cancelledEvent?.metadata as any)?.reason === 'contacts_locked';
+    const notice = !cancelledEvent ? null
+      : lockedList ? (full.segmentId ? null : companyCopy.listLockedNotice)
+      : full.status === 'DRAFT' && !approvals.some((a: any) => a.createdAt > cancelledEvent.createdAt) ? companyCopy.approvalCancelledReassigned : null;
     return {
       notice,
       id: row.id, name: full.name, subject: full.subject, preheader: full.preheader, senderName: full.senderName, replyTo: full.replyTo,
@@ -178,7 +190,7 @@ export class CompanyCampaignsService {
       approvals: approvals.map((a: any) => ({ status: a.status, requestedBy: people(a.requestedBy), reviewedBy: people(a.reviewedBy), comments: a.comments, createdAt: a.createdAt, reviewedAt: a.reviewedAt })),
       delivery: job ? { state: job.state, total: job.total } : null,
       sendingPaused, listBlocked, schedule: full.status === 'SCHEDULED' ? { armed: scheduleArmed, overdue: scheduleOverdue } : null,
-      rights: this.rights(c, row, settings),
+      rights: this.rights(c, row, settings, await this.ownerHoldsContacts(c, row)),
     };
   }
 
@@ -214,7 +226,16 @@ export class CompanyCampaignsService {
     const b = body(input, ['name', 'subject', 'preheader', 'senderName', 'replyTo', 'senderAddressId', 'segmentId', 'heading', 'message', 'version']);
     // Phase C: Editors prepare the message only. Sending an unchanged value back is fine; changing it is not.
     const changes = (value: unknown, current: unknown) => value !== undefined && ((value || null) !== (current || null));
-    if (!this.rights(c, row, settings).canChooseAudience && (changes(b.segmentId, row.segmentId) || changes(b.senderAddressId, row.senderAddressId))) bad(companyCopy.editorContentOnly, 403, 'COMPANY_ROLE_NOT_ALLOWED');
+    // Security review M3: the sender name and reply-to address decide who the email appears to come from and where
+    // replies go, so they count as sender settings too.
+    if (!this.rights(c, row, settings).canChooseAudience && (changes(b.segmentId, row.segmentId) || changes(b.senderAddressId, row.senderAddressId) || changes(b.senderName, row.senderName) || changes(b.replyTo, row.replyTo))) bad(companyCopy.editorContentOnly, 403, 'COMPANY_ROLE_NOT_ALLOWED');
+    // Security audit F1/F2 (2026-12-13): only the campaign's owner decides who it appears to come from and where
+    // replies go. Otherwise the Owner, an Admin or a collaborator could set their own reply-to (or a sender
+    // mailbox they read) on a member's campaign and receive the replies of the member's private contacts,
+    // whoever presses Send later. Sending an unchanged value back is fine. An Editor's campaign is the exception:
+    // Editors hold no contacts, so it can only go to lists an Administrator shared with the company, and the
+    // Phase C workflow (an Administrator or Campaign Manager finishes it) stays.
+    if (row.ownerUserId !== c.userId && await this.ownerHoldsContacts(c, row) && (changes(b.senderAddressId, row.senderAddressId) || changes(b.senderName, row.senderName) || changes(b.replyTo, row.replyTo))) bad(companyCopy.senderOwnerOnly, 403, 'COMPANY_SENDER_OWNER_ONLY');
     const patch: Record<string, unknown> = { version: version(b.version) };
     for (const k of ['name', 'subject', 'preheader', 'senderName', 'replyTo'] as const) if (b[k] !== undefined) patch[k] = b[k];
     if (b.senderAddressId !== undefined && b.senderAddressId !== null && b.senderAddressId !== '') {
@@ -313,7 +334,27 @@ export class CompanyCampaignsService {
       for (const k of ['comments', 'localDateTime', 'timezone'] as const) if (b[k] !== undefined) pass[k] = b[k];
       result = await engine(() => this.campaigns.transition(c.workspaceId, row.id, c.userId, a, pass));
     }
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.' + a.replace('-', '_'), { campaignId: row.id, campaignName: row.name, ownerUserId: row.ownerUserId });
+    // F3: a send by someone other than the owner that relies on the owner's campaign-use permission is recorded with it.
+    let campaignUseGrantId: string | null = null;
+    if (['send', 'resume', 'schedule'].includes(a) && row.ownerUserId && row.ownerUserId !== c.userId && row.segmentId) {
+      const seg = await this.db.segment.findFirst({ where: { id: row.segmentId, workspaceId: c.workspaceId }, select: { ownerUserId: true } });
+      if (seg?.ownerUserId === row.ownerUserId) campaignUseGrantId = await contactUseGranted(this.db, c.workspaceId, row.ownerUserId, c.userId, row.segmentId);
+    }
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.' + a.replace('-', '_'), { campaignId: row.id, campaignName: row.name, ownerUserId: row.ownerUserId, ...(campaignUseGrantId ? { campaignUseGrantId } : {}) });
+    // D-C3: someone allowed to approve their own campaign (the Owner, an Administrator, or a Campaign Manager whose
+    // settings need no approval) does not wait for anyone. Asking approves it at once, recorded as their own
+    // approval. The engine still requires a valid approval of the current version before anything is sent.
+    // Security review L1: with separation of duties on, nobody approves their own request; it waits for a second person.
+    const separated = a === 'request-approval' && (await this.db.workspace.findUnique({ where: { id: c.workspaceId }, select: { campaignSeparationOfDuties: true } }))?.campaignSeparationOfDuties;
+    if (a === 'request-approval' && !separated && row.ownerUserId === c.userId && r.canApprove && !r.needsAdminApproval) {
+      const fresh: any = await this.campaigns.get(c.workspaceId, row.id);
+      if (['IN_REVIEW', 'PENDING_APPROVAL'].includes(fresh.status)) {
+        // A concurrent edit can win the race; the request is already saved, so the campaign simply stays waiting
+        // and the person can approve it with the Approve button. Any other error is reported as usual.
+        const approved = await engine(() => this.campaigns.transition(c.workspaceId, row.id, c.userId, 'approve', { version: fresh.version })).then(() => true, (e: any) => { if (e?.getStatus?.() === 409) return false; throw e; });
+        if (approved) await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.approve', { campaignId: row.id, campaignName: row.name, ownerUserId: row.ownerUserId, selfApproved: true });
+      }
+    }
     void result;
     return this.detail(c, row.id);
   }
@@ -344,6 +385,9 @@ export class CompanyCampaignsService {
     const rows = await this.db.segment.findMany({ where: await this.visibleLists(c) as any, orderBy: { name: 'asc' }, take: 200 });
     const name = await this.names(rows.map((r: any) => r.ownerUserId));
     const counts = await this.listCounts(rows);
+    // D-C2 / security review M1: seeing another member's private lists (only possible while they share) is recorded.
+    const sharedOwners = [...new Set(rows.filter((l: any) => l.ownerUserId && l.ownerUserId !== c.userId && l.visibility === 'PRIVATE').map((l: any) => l.ownerUserId as string))];
+    for (const userId of sharedOwners) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.private_viewed', { userId, lists: true });
     return { lists: rows.map((l: any) => {
       const mine = l.ownerUserId === c.userId;
       return { id: l.id, name: l.name, description: l.description, visibility: l.visibility, kind: manualListTag(l.filterJson) ? 'MANUAL' : 'ALL',
@@ -368,6 +412,8 @@ export class CompanyCampaignsService {
     // Phase B (O4): created in one step with its owner, so names are unique per owner, not per company.
     const segment: any = await this.db.$transaction(async (tx: any) => {
       await lockListNames(tx, c.workspaceId);
+      // D-C6 review M1: no list for someone removed while this waited for the lock.
+      await activeMemberOrGone(tx, c.workspaceId, c.userId);
       if (await ownerListNameTaken(tx, c.workspaceId, c.userId, name)) bad(companyCopy.listNameTaken, 409, 'LIST_NAME_TAKEN');
       if (visibility === 'COMPANY' && await sharedListNameTaken(tx, c.workspaceId, name)) bad(companyCopy.sharedListNameTaken, 409, 'SHARED_LIST_NAME_TAKEN');
       const row = await tx.segment.create({ data: { workspaceId: c.workspaceId, name, description: b.description ?? '', filterJson: { logic: 'AND', conditions }, ownerUserId: c.userId, ownerKey: c.userId, visibility } });

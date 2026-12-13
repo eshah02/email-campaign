@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { companyApi, errorText } from './company-api';
+import { companyApi, companyDownload, errorText } from './company-api';
 import { copy } from './copy';
 
 type Overview = {
@@ -53,9 +53,16 @@ export function AdminOverview({ companyId }: { companyId: string }) {
   </div>;
 }
 
-export function ReportsView({ companyId }: { companyId: string }) {
+export function ReportsView({ companyId, canExport = false }: { companyId: string; canExport?: boolean }) {
   const r = copy.reports;
   const [days, setDays] = useState(30);
+  const [busy, setBusy] = useState('');
+  const [exportNote, setExportNote] = useState<{ ok?: string; error?: string }>({});
+  async function download(key: string, query: string) {
+    setBusy(key); setExportNote({});
+    try { const name = await companyDownload(`/company/${companyId}/reports/export?${query}`, 'company-report.csv'); setExportNote({ ok: r.downloaded(name) }); }
+    catch (e) { setExportNote({ error: errorText(e) }); } finally { setBusy(''); }
+  }
   const { data, error, load } = useLoad<Report>(`/company/${companyId}/reports?days=${days}`);
   if (error?.code === 'COMPANY_PLAN_REQUIRED') return <section className="panel company-panel"><h3>{r.title}</h3><p className="muted">{r.locked}</p></section>;
   if (!data) return error ? <Failed text={error.text} retry={load} /> : <Loading />;
@@ -72,10 +79,19 @@ export function ReportsView({ companyId }: { companyId: string }) {
         <div className="company-fact"><dt>{r.unsubscribed}</dt><dd>{tot.unsubscribed.toLocaleString()}</dd></div>
       </dl>
       {!data.campaigns.length && <p>{r.empty}</p>}
+      {canExport && <div className="company-export" role="group" aria-label={r.exportTitle}>
+        <h4>{r.exportTitle}</h4><p className="muted"><small>{r.exportHelp}</small></p>
+        <div className="company-actions">
+          <button className="button button-secondary" disabled={!!busy} onClick={() => download('campaigns', `type=campaigns&days=${days}`)}>{busy === 'campaigns' ? r.preparing : r.exportCampaigns}</button>
+          <button className="button button-secondary" disabled={!!busy} onClick={() => download('people', `type=people&days=${days}`)}>{busy === 'people' ? r.preparing : r.exportPeople}</button>
+        </div>
+        {exportNote.ok && <p className="form-success" role="status">{exportNote.ok}</p>}
+        {exportNote.error && <p className="form-error" role="alert">{exportNote.error}</p>}
+      </div>}
     </section>
     {data.campaigns.length > 0 && <section className="panel company-panel" aria-labelledby="rp-campaigns"><h3 id="rp-campaigns">{r.byCampaign}</h3>
-      <div className="company-table-wrap"><table className="company-table"><thead><tr><th scope="col">{r.campaign}</th><th scope="col">{r.sentBy}</th><th scope="col">{r.recipients}</th><th scope="col">{r.delivered}</th><th scope="col">{r.bounced}</th><th scope="col">{r.unsubscribed}</th></tr></thead>
-        <tbody>{data.campaigns.map(c => <tr key={c.campaignId + c.startedAt}><th scope="row">{c.name}</th><td>{c.sentBy}</td><td>{c.recipients}</td><td>{c.delivered}</td><td>{c.bounced}</td><td>{c.unsubscribed}</td></tr>)}</tbody></table></div>
+      <div className="company-table-wrap"><table className="company-table"><thead><tr><th scope="col">{r.campaign}</th><th scope="col">{r.sentBy}</th><th scope="col">{r.recipients}</th><th scope="col">{r.delivered}</th><th scope="col">{r.bounced}</th><th scope="col">{r.unsubscribed}</th>{canExport && <th scope="col"><span className="sr-only">{r.exportTitle}</span></th>}</tr></thead>
+        <tbody>{data.campaigns.map(c => <tr key={c.campaignId + c.startedAt}><th scope="row">{c.name}</th><td>{c.sentBy}</td><td>{c.recipients}</td><td>{c.delivered}</td><td>{c.bounced}</td><td>{c.unsubscribed}</td>{canExport && <td><button className="button button-ghost" disabled={!!busy} aria-label={r.exportOne(c.name)} onClick={() => download('c-' + c.campaignId, `type=campaign&campaignId=${encodeURIComponent(c.campaignId)}`)}>{busy === 'c-' + c.campaignId ? r.preparing : r.csv}</button></td>}</tr>)}</tbody></table></div>
     </section>}
     {data.people.length > 0 && <section className="panel company-panel" aria-labelledby="rp-people"><h3 id="rp-people">{r.byPerson}</h3>
       <div className="company-table-wrap"><table className="company-table"><thead><tr><th scope="col">{r.person}</th><th scope="col">{r.campaigns}</th><th scope="col">{r.recipients}</th><th scope="col">{r.delivered}</th><th scope="col">{r.bounced}</th><th scope="col">{r.unsubscribed}</th></tr></thead>

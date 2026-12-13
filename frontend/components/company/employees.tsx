@@ -63,6 +63,7 @@ export function PeopleView({ companyId, isOwner, canUsePlan }: { companyId: stri
   const [busy, setBusy] = useState('');
   const [editing, setEditing] = useState<Person | null>(null);
   const [removing, setRemoving] = useState<Person | null>(null);
+  const [locksVersion, setLocksVersion] = useState(0);
   const base = `/company/${companyId}`;
   const load = useCallback(async () => { try { setList(await companyApi<PeopleList>(base + '/employees')); } catch (e) { setError(errorText(e)); } }, [base]);
   useEffect(() => { load(); }, [load]);
@@ -108,7 +109,8 @@ export function PeopleView({ companyId, isOwner, canUsePlan }: { companyId: stri
     </section>
     <InviteForm base={base} isOwner={isOwner} list={list} canUsePlan={canUsePlan} onSent={async email => { setNotice(copy.invite.sent(email)); await load(); }} />
     {editing && <EditPermissions person={editing} base={base} onClose={() => setEditing(null)} onSaved={async () => { setNotice(p.saved_notice(editing.name)); setEditing(null); await load(); }} />}
-    {removing && <RemovePerson person={removing} people={list.people} base={base} onClose={() => setRemoving(null)} onRemoved={async () => { setNotice(p.removed_notice(removing.name)); setRemoving(null); await load(); }} />}
+    <LockedContacts key={locksVersion} base={base} people={list.people} onReleased={name => { setNotice(copy.locks.done(name)); setLocksVersion(v => v + 1); }} onError={setError} />
+    {removing && <RemovePerson person={removing} people={list.people} base={base} onClose={() => setRemoving(null)} onRemoved={async (locked: number) => { setNotice(locked ? p.removed_locked_notice(removing.name, locked) : p.removed_notice(removing.name)); setRemoving(null); setLocksVersion(v => v + 1); await load(); }} />}
   </div>;
 }
 
@@ -176,21 +178,79 @@ function EditPermissions({ person, base, onClose, onSaved }: { person: Person; b
   </Dialog>;
 }
 
-function RemovePerson({ person, people, base, onClose, onRemoved }: { person: Person; people: Person[]; base: string; onClose: () => void; onRemoved: () => void }) {
+type RemovalImpact = { contactsShared: boolean; contacts: number; lists: number; sharedLists: number; campaigns: number; othersCampaignsOnSharedLists: number };
+type ContactLock = { id: string; formerName: string; removedBy: string | null; lockedAt: string; contacts: number; lists: number; status: 'LOCKED' | 'RELEASED'; releasedTo: string | null; releasedAt: string | null; keptContacts: number | null; duplicatesResolvedAt?: string | null; resolvedContacts?: number | null; mergedContacts?: number | null; canResolve?: boolean };
+
+/** D-C6: locked contacts of people who left (counts only). The Owner can release a lock to one person. */
+function LockedContacts({ base, people, onReleased, onError }: { base: string; people: Person[]; onReleased: (name: string) => void; onError: (m: string) => void }) {
+  const t = copy.locks;
+  const [data, setData] = useState<{ canRelease: boolean; locks: ContactLock[] } | null>(null);
+  const [choice, setChoice] = useState<Record<string, string>>({});
+  const [sure, setSure] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const load = useCallback(async () => { try { setData(await companyApi(base + '/contact-locks')); setLoadError(''); } catch (e) { setLoadError(errorText(e)); } }, [base]);
+  useEffect(() => { load(); }, [load]);
+  const receivers = people.filter(x => x.status === 'ACTIVE' && ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'].includes(x.role));
+  if (!data) return loadError ? <section className="panel company-panel" aria-labelledby="company-locks-title"><h3 id="company-locks-title">{t.title}</h3><p className="muted">{loadError}</p></section> : null;
+  async function release(lock: ContactLock, ev: FormEvent) {
+    ev.preventDefault();
+    const to = choice[lock.id] || receivers[0]?.userId; const who = receivers.find(x => x.userId === to);
+    if (!to || !who) return;
+    setBusy(lock.id);
+    try { await companyApi(`${base}/contact-locks/${lock.id}/release`, send('POST', { toUserId: to, confirm: true })); onReleased(who.name); await load(); }
+    catch (e) { onError(errorText(e)); } finally { setBusy(''); }
+  }
+  async function resolve(lock: ContactLock, ev: FormEvent) {
+    ev.preventDefault(); setBusy(lock.id);
+    try { await companyApi(`${base}/contact-locks/${lock.id}/resolve-duplicates`, send('POST', { confirm: true })); await load(); }
+    catch (e) { onError(errorText(e)); } finally { setBusy(''); }
+  }
+  return <section className="panel company-panel" aria-labelledby="company-locks-title">
+    <h3 id="company-locks-title">{t.title}</h3><p className="muted">{t.intro}</p>
+    {!data.locks.length && <p className="muted">{t.none}</p>}
+    {!!data.locks.length && !data.canRelease && <p className="muted"><small>{t.ownerOnly}</small></p>}
+    <ul className="company-address-list">{data.locks.map(l => <li key={l.id}>
+      <div>
+        <strong>{l.formerName}</strong> · {t.summary(l.contacts, l.lists)}<br />
+        <small>{l.status === 'RELEASED' ? t.released(l.releasedTo, formatDate(l.releasedAt!)) : t.lockedBy(formatDate(l.lockedAt), l.removedBy)}</small>
+        {l.status === 'RELEASED' && !!l.keptContacts && !l.duplicatesResolvedAt && <><br /><small className="muted">{t.kept(l.keptContacts)}</small></>}
+        {!!l.duplicatesResolvedAt && <><br /><small className="muted">{t.resolved(l.resolvedContacts ?? 0, l.mergedContacts ?? 0, formatDate(l.duplicatesResolvedAt))}</small></>}
+      </div>
+      {l.canResolve && <form className="form-stack" onSubmit={e => resolve(l, e)}>
+        <p className="muted"><small>{t.resolveHelp(l.releasedTo)}</small></p>
+        <Check id={'lock-resolve-' + l.id} label={t.resolveConfirm} checked={!!sure['r' + l.id]} onChange={v => setSure({ ...sure, ['r' + l.id]: v })} />
+        <div className="company-actions"><button className="button button-secondary" disabled={!!busy || !sure['r' + l.id]}>{t.resolve}</button></div>
+      </form>}
+      {l.status === 'LOCKED' && data.canRelease && (receivers.length ? <form className="form-stack" onSubmit={e => release(l, e)}>
+        <div className="company-field"><label htmlFor={'lock-to-' + l.id}>{t.releaseTo(l.formerName)}</label><select id={'lock-to-' + l.id} value={choice[l.id] || receivers[0].userId} onChange={e => setChoice({ ...choice, [l.id]: e.target.value })}>{receivers.map(x => <option key={x.userId} value={x.userId}>{x.name} ({x.email})</option>)}</select></div>
+        <Check id={'lock-sure-' + l.id} label={t.confirm} checked={!!sure[l.id]} onChange={v => setSure({ ...sure, [l.id]: v })} />
+        <div className="company-actions"><button className="button button-primary" disabled={!!busy || !sure[l.id]}>{t.release}</button></div>
+      </form> : <p className="muted"><small>{t.nobody}</small></p>)}
+    </li>)}</ul>
+  </section>;
+}
+
+function RemovePerson({ person, people, base, onClose, onRemoved }: { person: Person; people: Person[]; base: string; onClose: () => void; onRemoved: (lockedContacts: number) => void }) {
   const t = copy.remove;
-  const heirs = people.filter(x => x.userId !== person.userId && x.status === 'ACTIVE');
+  // D-C6-D: only the owner, admins and campaign managers can take over (the server checks this too).
+  const heirs = people.filter(x => x.userId !== person.userId && x.status === 'ACTIVE' && ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'].includes(x.role));
+  const [impact, setImpact] = useState<RemovalImpact | null>(null);
+  useEffect(() => { companyApi<RemovalImpact>(`${base}/employees/${person.userId}/removal-impact`).then(setImpact, () => setImpact(null)); }, [base, person.userId]);
   const [reassignTo, setReassignTo] = useState(heirs.find(x => x.isMe)?.userId || heirs[0]?.userId || '');
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError('');
-    try { await companyApi(`${base}/employees/${person.userId}/remove`, send('POST', { confirm: true, reassignTo })); onRemoved(); }
+    try { const r = await companyApi<{ contactsLocked?: number }>(`${base}/employees/${person.userId}/remove`, send('POST', { confirm: true, reassignTo })); onRemoved(r.contactsLocked ?? 0); }
     catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
   return <Dialog onClose={onClose} label="company-remove-title">
     <h2 id="company-remove-title">{t.title(person.name)}</h2>
     <p>{t.body}</p>
+    <p>{t.contactsRule}</p>
+    {impact && <p className="company-impact" role="status">{impact.contactsShared ? t.impactShared(impact.contacts, impact.lists) : t.impactLocked(impact.contacts, impact.lists)}{!!impact.othersCampaignsOnSharedLists && ' ' + t.impactOthers(impact.othersCampaignsOnSharedLists)}</p>}
     <form className="form-stack" onSubmit={submit}>
       <div className="company-field"><label htmlFor="remove-heir">{t.moveTo}</label><select id="remove-heir" value={reassignTo} onChange={e => setReassignTo(e.target.value)}>{heirs.map(x => <option key={x.userId} value={x.userId}>{x.name} ({x.email})</option>)}</select></div>
       <Check id="remove-sure" label={t.confirm} checked={sure} onChange={setSure} />

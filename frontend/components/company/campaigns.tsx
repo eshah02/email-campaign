@@ -6,7 +6,7 @@ import { companyApi, errorText, send } from './company-api';
 import { copy } from './copy';
 
 type Person = { userId: string; name: string };
-type Rights = { canEdit: boolean; canManage: boolean; canDelete?: boolean; canChooseAudience?: boolean; canRequestApproval?: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
+type Rights = { canEdit: boolean; canManage: boolean; canDelete?: boolean; canChooseAudience?: boolean; canChangeSender?: boolean; canRequestApproval?: boolean; canApprove: boolean; canSend: boolean; canSchedule: boolean; needsAdminApproval: boolean };
 type Row = { id: string; name: string; subject: string; status: string; statusText: string; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; updatedAt: string; canEdit: boolean };
 type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person | null; comments: string; createdAt: string };
 type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; listBlocked?: boolean; sendingPaused?: boolean; schedule?: { armed: boolean; overdue: boolean } | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
@@ -101,7 +101,9 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
     try { fill(await fn()); setNotice(done); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
   }
   const save = (ev: FormEvent) => { ev.preventDefault(); run('save', () => companyApi<Detail>(url, send('PATCH', { ...form, senderAddressId: form.senderAddressId || null, segmentId: form.segmentId || null, version: d.version })), e.saved); };
-  const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), e.done[extra.scheduled === true ? 'send_scheduled' : action]); };
+  const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string, doneText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), doneText ?? e.done[extra.scheduled === true ? 'send_scheduled' : action]); };
+  // D-C3: the Owner, admins and Campaign Managers who need no approval get their own campaign ready in one step.
+  const selfApproves = d.mine && r.canApprove && !r.needsAdminApproval;
   async function remove() {
     if (!d || !window.confirm(e.deleteConfirm(d.name))) return;
     setBusy('delete'); setError(''); setNotice('');
@@ -144,7 +146,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
           <div className="company-field"><label htmlFor="ce-heading">{e.heading}</label><input id="ce-heading" maxLength={200} value={form.heading} onChange={set('heading')} /></div>
           <div className="company-field"><label htmlFor="ce-message">{e.message}</label><textarea id="ce-message" rows={8} maxLength={20000} value={form.message} onChange={set('message')} aria-describedby="ce-message-help" /><small id="ce-message-help">{e.messageHelp}</small></div>
           {r.canChooseAudience !== false ? <div className="company-two">
-            <div className="company-field"><label htmlFor="ce-sender">{e.sender}</label>{opts.addresses.length ? <select id="ce-sender" value={form.senderAddressId} onChange={set('senderAddressId')} aria-describedby="ce-sender-help"><option value="">{e.chooseSender}</option>{opts.addresses.map(a => <option key={a.id} value={a.id}>{a.displayName} &lt;{a.email}&gt;</option>)}</select> : <p className="muted" id="ce-sender">{e.noSenders}</p>}<small id="ce-sender-help">{e.senderHelp}</small></div>
+            <div className="company-field"><label htmlFor="ce-sender">{e.sender}</label>{opts.addresses.length ? <select id="ce-sender" value={form.senderAddressId} onChange={set('senderAddressId')} disabled={r.canChangeSender === false} aria-describedby="ce-sender-help"><option value="">{e.chooseSender}</option>{opts.addresses.map(a => <option key={a.id} value={a.id}>{a.displayName} &lt;{a.email}&gt;</option>)}</select> : <p className="muted" id="ce-sender">{e.noSenders}</p>}<small id="ce-sender-help">{r.canChangeSender === false ? e.senderOwnerOnly : e.senderHelp}</small></div>
             <div className="company-field"><label htmlFor="ce-list">{e.list}</label>{opts.lists.length || form.segmentId ? <select id="ce-list" value={form.segmentId} onChange={set('segmentId')}><option value="">{e.chooseList}</option>{form.segmentId && !opts.lists.some(l => l.id === form.segmentId) ? <option value={form.segmentId}>{e.currentList}</option> : null}{opts.lists.map(l => <option key={l.id} value={l.id}>{l.mine === false && l.ownerName ? e.sharedBy(l.name, l.ownerName) : l.name}</option>)}</select> : <p className="muted" id="ce-list">{e.noLists}</p>}</div>
           </div> : <p className="company-hint" role="note">{e.editorAudience}</p>}
         </fieldset>
@@ -172,7 +174,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
       {dirty && <p className="company-hint" role="note">{e.unsavedFirst}</p>}
       {d.listBlocked && <p className="company-hint" role="note">{e.privateListBlocked}</p>}
       <div className="company-actions">
-        {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={locked} onClick={() => act('request-approval')}>{e.askApproval}</button>}
+        {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <button className="button button-primary" disabled={locked} onClick={() => act('request-approval', {}, undefined, selfApproves ? e.done.ready : undefined)}>{selfApproves ? e.getReady : e.askApproval}</button>}
         {waiting && r.canApprove && <button className="button button-primary" disabled={locked} onClick={() => act('approve')}>{e.approve}</button>}
         {waiting && r.canManage && !d.mine && <button className="button button-secondary" disabled={locked} onClick={sendBack}>{e.sendBack}</button>}
         {d.status === 'APPROVED' && r.canSend && <button className="button button-primary" disabled={blocked} onClick={() => act('send', {}, e.sendConfirm)}>{e.sendNow}</button>}
@@ -183,7 +185,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
         {r.canEdit && r.canRequestApproval !== false && !['CANCELLED', 'COMPLETED'].includes(d.status) && <button className="button button-ghost" disabled={!!busy} onClick={() => act('cancel', {}, e.cancelConfirm)}>{e.cancel}</button>}
         {r.canDelete && ['DRAFT', 'CHANGES_REQUESTED', 'CANCELLED'].includes(d.status) && <button className="button button-danger" disabled={!!busy} onClick={remove}>{busy === 'delete' ? copy.saving : e.delete}</button>}
       </div>
-      {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{e.askApprovalHelp}</small></p>}
+      {r.canEdit && r.canRequestApproval !== false && ['DRAFT', 'CHANGES_REQUESTED'].includes(d.status) && <p className="muted"><small>{selfApproves ? e.getReadyHelp : e.askApprovalHelp}</small></p>}
       {d.status === 'SCHEDULED' && d.schedule && !d.schedule.armed && <p className="company-schedule-note" role="status">{d.schedule.overdue ? e.scheduleOverdue : d.sendingPaused ? e.scheduleWaitingPaused : e.scheduleNeedsConfirm}</p>}
       {d.status === 'APPROVED' && r.canSchedule && <div className="company-inline">
         <label htmlFor="ce-when">{e.scheduleAt}</label>
