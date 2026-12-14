@@ -7,9 +7,11 @@
 --   \password emailgenz_backup
 -- Until a password is set neither role can log in (password authentication only).
 --
--- Re-run this file after EVERY schema migration: new tables and columns are invisible to
--- emailgenz_readonly until it runs again (deliberately no ALTER DEFAULT PRIVILEGES, so a new
--- column holding a secret is never exposed automatically).
+-- Deliberately no ALTER DEFAULT PRIVILEGES: they are table-wide, so a new column holding a
+-- secret would be exposed automatically. Instead, readonly-autogrant.sql installs an event
+-- trigger that applies the same column rule to every table a migration creates or alters.
+-- Run that file once after this one. Re-running this file is still the full reset (it also
+-- removes grants on dropped or renamed columns); do it after any manual schema change.
 --
 -- emailgenz_readonly  people inspecting production. SELECT on every public table, EXCEPT
 --                     columns holding password hashes, tokens, secrets or encrypted

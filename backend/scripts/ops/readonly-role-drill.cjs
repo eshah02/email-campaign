@@ -93,9 +93,40 @@ async function main() {
     expect(RO, 'new table after re-run', `SELECT note FROM "DrillNewTable";`, 'ok', o => o === 'visible');
     expect(RO, 'new secret column after re-run', `SELECT "apiTokenHash" FROM "DrillNewTable";`, '42501');
 
+    // Auto-grant event trigger (readonly-autogrant.sql): future migrations keep the role in step
+    // without table-wide default privileges, and a failure inside it never blocks a migration.
+    const AUTO = path.join(__dirname, 'sql/readonly-autogrant.sql');
+    cluster.psqlFile(db, AUTO);
+    cluster.psqlFile(db, AUTO); // idempotent re-run
+    record('auto-grant: script is idempotent', Number(cluster.sql(db, `SELECT count(*) FROM pg_event_trigger WHERE evtname='emailgenz_readonly_autogrant';`).stdout) === 1);
+    cluster.sql(db, `CREATE TABLE "DrillAutoTable"(id text PRIMARY KEY, label text, "refreshTokenHash" text); INSERT INTO "DrillAutoTable" VALUES ('a1','auto','hidden');`);
+    expect(RO, 'auto-grant: new table readable without a re-run', `SELECT label FROM "DrillAutoTable";`, 'ok', o => o === 'auto');
+    expect(RO, 'auto-grant: new secret column stays hidden', `SELECT "refreshTokenHash" FROM "DrillAutoTable";`, '42501');
+    cluster.sql(db, `ALTER TABLE "Workspace" ADD COLUMN "drillNote" text, ADD COLUMN "drillApiSecret" text;`);
+    expect(RO, 'auto-grant: new column on an existing table readable', `SELECT "drillNote" FROM "Workspace";`, 'ok');
+    expect(RO, 'auto-grant: new secret column on an existing table hidden', `SELECT "drillApiSecret" FROM "Workspace";`, '42501');
+    cluster.sql(db, `ALTER TABLE "Workspace" RENAME COLUMN "drillNote" TO "drillNoteToken";`);
+    expect(RO, 'auto-grant: column renamed to a sensitive name loses access', `SELECT "drillNoteToken" FROM "Workspace";`, '42501');
+    expect(RO, 'auto-grant: grants nothing outside schema public', `SELECT has_schema_privilege('emailgenz_ops', 'USAGE');`, 'ok', o => o === 'f');
+    const owner2 = cluster.sql(db, `CREATE ROLE drill_ddl LOGIN PASSWORD 'drill-ddl-not-real'; GRANT CREATE ON SCHEMA public TO drill_ddl;`);
+    cluster.addSecret('drill-ddl-not-real');
+    const foreignDdl = cluster.sql(db, `CREATE TABLE public."DrillForeignOwner"(id int, note text);`, { user: 'drill_ddl', password: 'drill-ddl-not-real', allowError: true });
+    record('auto-grant: DDL by a role that may not grant still succeeds (warning only)', owner2.status === 0 && foreignDdl.status === 0, foreignDdl.status ? cluster.redact(foreignDdl.stderr).slice(-200) : '');
+    // Full migration chain on a second database with only the trigger installed: every migration
+    // must apply, and the role must end up with exactly the column rule of readonly-roles.sql.
+    const chain = cluster.createDatabase('readonly_drill_chain');
+    cluster.psqlFile(chain, AUTO);
+    const migrate = cluster.prisma(['migrate', 'deploy'], chain, { allowError: true });
+    record('auto-grant: full prisma migrate deploy succeeds with the trigger installed', migrate.status === 0, migrate.status ? (migrate.stderr || migrate.stdout).slice(-300) : '');
+    const SENS = `'(hash|secret|token|password|ciphertext|encrypted|credential|verifier)'`;
+    const cover = cluster.sql(chain, `SELECT count(*) FILTER (WHERE a.attname !~* ${SENS} AND NOT has_column_privilege('emailgenz_readonly', c.oid, a.attnum, 'SELECT')) || ',' || count(*) FILTER (WHERE a.attname ~* ${SENS} AND has_column_privilege('emailgenz_readonly', c.oid, a.attnum, 'SELECT')) || ',' || count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m') AND a.attnum > 0 AND NOT a.attisdropped;`).stdout.split(',');
+    record('auto-grant: after the full chain every non-sensitive column is readable', cover[0] === '0' && Number(cover[2]) > 900, `missing ${cover[0]} of ${cover[2]}`);
+    record('auto-grant: after the full chain no sensitive column is readable', cover[1] === '0', `exposed ${cover[1]}`);
+    cluster.sql(db, `DROP TABLE "DrillAutoTable"; DROP TABLE public."DrillForeignOwner"; ALTER TABLE "Workspace" DROP COLUMN "drillNoteToken", DROP COLUMN "drillApiSecret";`);
+
     // The live-database verifier (used on staging/production) must pass here too.
     const verifier = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'readonly-verify.cjs')], { env: { ...require('./pg-local.cjs').cleanEnv(), PG_BIN: process.env.PG_BIN || '', READONLY_DATABASE_URL: cluster.url(db, RO, roPass).replace(/\?.*$/, '') }, encoding: 'utf8', windowsHide: true, timeout: 120000 });
-    record('readonly-verify.cjs (live-database verifier) passes', verifier.status === 0 && /VERIFIED: 21\/21/.test(verifier.stdout), verifier.status === 0 ? '' : cluster.redact(verifier.stdout + verifier.stderr).split('\n').filter(l => /FAIL|ERROR/.test(l)).join('; '));
+    record('readonly-verify.cjs (live-database verifier) passes', verifier.status === 0 && /VERIFIED: 31\/31/.test(verifier.stdout), verifier.status === 0 ? '' : cluster.redact(verifier.stdout + verifier.stderr).split('\n').filter(l => /FAIL|ERROR/.test(l)).join('; '));
     const wrongUser = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'readonly-verify.cjs')], { env: { ...require('./pg-local.cjs').cleanEnv(), READONLY_DATABASE_URL: cluster.url(db, 'emailgenz_backup', bkPass).replace(/\?.*$/, '') }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     record('readonly-verify.cjs refuses non-readonly credentials', wrongUser.status === 2);
 
