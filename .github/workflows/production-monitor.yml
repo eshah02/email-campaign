@@ -1,0 +1,101 @@
+# Production availability monitor (no external account needed).
+#
+# Read-only: it only sends GET requests to public endpoints. It never signs in, never calls an
+# endpoint that sends email or changes data, and never touches the sending suspension.
+#
+# Alerting: when a check still fails after retries, it opens an issue labelled
+# `production-alert` (or comments on the open one). GitHub emails repository watchers about new
+# issues. When every check passes again, it comments and closes that issue.
+#
+# Cost: hourly on a GitHub-hosted runner is about 720 Actions minutes a month, inside the free
+# allowance for private repositories. Tighten the schedule only after checking CI usage.
+# Faster (5-minute) alerting needs an external uptime service; see
+# docs/operations/production-monitoring.md.
+name: Production monitor
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: 'Send a test alert (checks a URL that cannot exist). Production is not touched.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: production-monitor
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FRONTEND: https://email-campaign-os.vercel.app
+      API_DIRECT: https://email-campaign-production-0b690c2e.up.railway.app
+      SIMULATE: ${{ inputs.simulate_failure && 'true' || 'false' }}
+    steps:
+      - name: Probe production
+        id: probe
+        shell: bash
+        run: |
+          set -u
+          failures=()
+          # check NAME URL EXPECTED_STATUS [BODY_SUBSTRING]; three attempts, 20 s apart.
+          check() {
+            local name="$1" url="$2" want="$3" needle="${4:-}" code body
+            for attempt in 1 2 3; do
+              body="$(curl -sS -m 20 -o - -w '\n%{http_code}' -H 'User-Agent: emailgenz-production-monitor' "$url" 2>/dev/null || printf '\n000')"
+              code="${body##*$'\n'}"; body="${body%$'\n'*}"
+              if [ "$code" = "$want" ] && { [ -z "$needle" ] || grep -qF -- "$needle" <<<"$body"; }; then
+                echo "PASS $name ($code)"; return 0
+              fi
+              [ "$attempt" -lt 3 ] && sleep 20
+            done
+            echo "FAIL $name (got HTTP $code, expected $want${needle:+ and \"$needle\"})"
+            failures+=("$name: HTTP $code, expected $want")
+          }
+          check 'Frontend loads'                     "$FRONTEND/"                   200 '/_next/static/'
+          check 'API health (through Vercel)'        "$FRONTEND/api/health"         200 '"ok":true'
+          check 'API readiness incl. database (through Vercel)' "$FRONTEND/api/health/ready" 200 '"database":"ok"'
+          check 'API readiness incl. database (Railway direct)'  "$API_DIRECT/api/health/ready" 200 '"database":"ok"'
+          check 'Protected route still requires sign-in' "$FRONTEND/api/auth/me"   401
+          if [ "$SIMULATE" = "true" ]; then
+            check 'Simulated failure (alert test)' "$FRONTEND/api/health/monitor-alert-test-does-not-exist" 200
+          fi
+          {
+            echo 'summary<<EOF'
+            if [ ${#failures[@]} -eq 0 ]; then echo 'All checks passed.'; else printf -- '- %s\n' "${failures[@]}"; fi
+            echo 'EOF'
+            echo "failed=$([ ${#failures[@]} -gt 0 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Raise or clear the alert
+        uses: actions/github-script@v7
+        env:
+          FAILED: ${{ steps.probe.outputs.failed }}
+          SUMMARY: ${{ steps.probe.outputs.summary }}
+          SIMULATE: ${{ env.SIMULATE }}
+        with:
+          script: |
+            const label = 'production-alert';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const failed = process.env.FAILED === 'true';
+            const test = process.env.SIMULATE === 'true';
+            try { await github.rest.issues.getLabel({ ...context.repo, name: label }); }
+            catch { await github.rest.issues.createLabel({ ...context.repo, name: label, color: 'b60205', description: 'Raised by the production monitor workflow' }); }
+            const open = (await github.rest.issues.listForRepo({ ...context.repo, labels: label, state: 'open', per_page: 1 })).data[0];
+            if (failed) {
+              const body = `${test ? '**Test alert** (simulate_failure was set; production was not touched).\n\n' : ''}Production checks failed at ${new Date().toISOString()}:\n\n${process.env.SUMMARY}\n\nRun: ${run}`;
+              if (open) await github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body });
+              else await github.rest.issues.create({ ...context.repo, title: test ? 'Production monitor: test alert' : 'Production monitor: checks failing', labels: [label], body });
+              core.setFailed('Production checks failed');
+            } else if (open) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body: `Recovered: all checks passed at ${new Date().toISOString()}.\n\nRun: ${run}` });
+              await github.rest.issues.update({ ...context.repo, issue_number: open.number, state: 'closed' });
+            }
