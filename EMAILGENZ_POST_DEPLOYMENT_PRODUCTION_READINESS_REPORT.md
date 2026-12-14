@@ -1,6 +1,6 @@
 # EmailGenZ — Post-Deployment Production Readiness Report
 
-Date: 2026-12-14 · Production: `main` = `756c6f9` · Remediation branch: `remediation/post-deployment` (local, not pushed)
+Date: 2026-12-14 (corrections 2026-12-15) · Production: `origin/main` = `756c6f9` · Remediation branch: `remediation/post-deployment`, pushed, open as PR #12 (not merged, not deployed)
 
 ## 1. Executive summary
 
@@ -23,7 +23,7 @@ What still separates "deployed" from "ready to activate":
 
 | Item | Finding |
 |---|---|
-| Git | `main` = `origin/main` = `756c6f9`, merging `a374d44` + `904aca9`. The merged content is identical to the CI-tested `904aca9`. |
+| Git | `origin/main` (GitHub) = `756c6f9`, merging `a374d44` + `904aca9`. The merged content is identical to the CI-tested `904aca9`. The local `main` branch in the operator checkout is stale at `8c72c12` and is not used for deployments; work happens in worktrees based on `origin/main`. |
 | PR #11 | Closed as merged. GitHub has removed `refs/pull/11/merge`, and the head `904aca9` is in `main`. |
 | Railway production | `email-campaign` deployment `f9f00728` on `756c6f9`: SUCCESS. |
 | Vercel production | Serves the `756c6f9` frontend. All 188 strings in the merged company copy file are in the live bundle. The Vercel dashboard itself couldn't be read (no CLI or token). |
@@ -75,15 +75,15 @@ The procedure is in `docs/operations/postgres-password-rotation.md`. The new 40-
 - Re-ran `readonly-roles.sql`.
 - Added `readonly-autogrant.sql`: an event trigger in its own `emailgenz_ops` schema that applies the same column rule to every table a migration creates or alters, and removes access from columns renamed to sensitive names.
 - Table-wide default privileges were rejected because they would expose future secret columns.
-- The trigger turns its own errors into warnings, so it can never block a migration.
+- The trigger turns its own errors into warnings, so a failed grant does not block a migration. A query cancellation (`statement_timeout`, `pg_cancel_backend`) is deliberately not caught and still aborts the statement, as it would without the trigger; this is not expected in practice because the trigger only reads the catalogue and grants on a table the DDL already holds locked.
 
-**Disposable-cluster drill:** 59/59, including a full 30-migration chain with the trigger installed (every non-sensitive column readable, no sensitive column readable) and DDL by a role without grant rights still succeeding.
+**Disposable-cluster drill:** 59/59 at `44b85cc`; 72/72 after the PR #12 review corrections (genuine warning-only path, sensitive-name rule, rule consistency). Both include a full 30-migration chain with the trigger installed (every non-sensitive column readable, no sensitive column readable) and DDL by a role without grant rights still succeeding.
 
-**Production, tested as the real `emailgenz_readonly` over the password-checked path:** 31/31, every probe in a rolled-back transaction.
+**Production, tested as the real `emailgenz_readonly` over the password-checked path:** 31/31 with the verifier as of `44b85cc`, every probe in a rolled-back transaction. The verifier now has 33 checks (two real function-privilege checks were added in review); the new version has passed only on the disposable cluster and has **not** been run on production.
 - **Readable:** existing tables, company tables, new columns, company joins, and 966/966 non-sensitive columns.
 - **Not readable:** any of the 38 sensitive columns.
 - **Refused:** INSERT, UPDATE, DELETE, TRUNCATE, CREATE, ALTER, DROP, CREATE SCHEMA, granting itself privileges, and SET ROLE to the owner.
-- **Privileges held:** no table-level, sequence or function privileges.
+- **Privileges held:** no table-level or sequence privileges (checked on production). Function privileges were not checked on production by the 31-check verifier; the 33-check version (no function grant to the role; no callable non-trigger function in `public` or `emailgenz_ops`) has passed only on the disposable cluster. Migrations create only trigger functions, which keep PostgreSQL's default PUBLIC EXECUTE but cannot be called directly.
 
 **Not changed:** staging has no read-only role.
 
@@ -141,8 +141,8 @@ No further safe, non-major fix exists for any of them.
   - `/api/health`;
   - `/api/health/ready` through Vercel and directly on Railway;
   - signed-out 401.
-- It retries three times. On failure it opens a `production-alert` issue, which GitHub emails to you; it closes the issue on recovery. It has a safe `simulate_failure` test.
-- The probe step was tested locally against production: 5/5 pass, and simulate mode gives exactly one failure.
+- It retries three times. On failure it opens a `production-alert` issue, which GitHub emails to you; it closes the issue on recovery. A crashed, timed-out or silent probe counts as a failure, and GitHub API errors are retried. Its safe `simulate_failure` test uses a separate `production-alert-test` label and closes itself.
+- Tested: the original probe against production (5/5 pass); after the review corrections, the probe against local mocks (7 scenarios, including a hanging server) and the alert logic against a mocked GitHub API (17 scenarios, including rate limits and API failures).
 - It only runs once on `main`.
 - External accounts for 5-minute alerts, exceptions and deployment-failure email are described in `docs/operations/production-monitoring.md`.
 
@@ -171,8 +171,8 @@ All results below were run on 2026-12-14 against `remediation/post-deployment`. 
 | Playwright: Company Campaign Sending | 37/37 |
 | Keyboard test and new regression test, 5 repeats each | 10/10 |
 | Regression test before the fix | **Failed as expected:** `aria-disabled="true"` on "Check my records" |
-| Read-only role drill (disposable cluster) | 59/59 |
-| Read-only verifier on production, as `emailgenz_readonly` | 31/31 |
+| Read-only role drill (disposable cluster) | 59/59 at `44b85cc`; 72/72 after review corrections |
+| Read-only verifier on production, as `emailgenz_readonly` | 31/31 (verifier as of `44b85cc`; the 33-check version has not been run on production) |
 | Restore verification | 2 of 2 backups passed |
 | `npm audit` | Backend: 0 critical, 0 high, 14 moderate, 1 low. Frontend: 0. |
 
@@ -189,7 +189,7 @@ Not re-run: the other backend PostgreSQL suites (auth, sending, webhooks, analyt
   - Railway `868bd8ac` SUCCESS. This was a redeploy of the same commit for the credential change; no new code.
   - Vercel serves the matching bundle.
 - **CI:** CI run #45 tested `904aca9`, and the merge result is identical to it.
-- **Remediation branch:** not merged, not pushed, not deployed.
+- **Remediation branch:** pushed and open as PR #12; not merged, not deployed.
 
 ## 8. Remaining blockers and owner actions
 
@@ -197,7 +197,7 @@ Not re-run: the other backend PostgreSQL suites (auth, sending, webhooks, analyt
 |---|---|---|
 | 1 | Signed-in production verification | Approve one dedicated production test account, or give me an existing one through a DPAPI secret, never in chat. Then I run login, logout, session, protected routes and invalid credentials. Company checks additionally need the module enabled for that account only, which is a separate decision. |
 | 2 | Monitoring accounts | Create an UptimeRobot or Better Stack account (5-minute checks), enable Railway deploy-failure email, and optionally create a Sentry project. See `production-monitoring.md`. |
-| 3 | Remediation branch | Approve a push to `remediation/post-deployment` and a pull request. Merging it deploys production; only the frontend changes behaviour. |
+| 3 | Remediation branch | Review and approve PR #12. Merging it deploys production; only the frontend changes behaviour. The updated sensitive-name rule and trigger definition reach the production database only if the SQL scripts are re-applied, which needs separate approval. |
 | 4 | Backup schedule | Choose Railway Pro backups (cost), or approve a Windows scheduled task on this PC (unreliable while the PC sleeps). |
 | 5 | App role switch | Approve moving the app from `postgres` to `emailgenz_app` (prepared in `docs/operations/application-role.md`). |
 | 6 | Staging as a gate | Decide whether staging should deploy before production (manual promotion) instead of with every merge. |
