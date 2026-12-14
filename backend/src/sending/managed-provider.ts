@@ -1,9 +1,12 @@
 import { decryptCredentials, equal, fail } from './security';
+import { providerSimulator, SIMULATOR_MANAGEMENT_KEY } from './provider-simulator-switch';
 
 export const managedOnboardingEnabled=()=>process.env.ENABLE_MANAGED_SENDING_ONBOARDING==='true';
 export const databaseUnavailable=(e:any)=>['P1000','P1001','P1002','P1003','P1010','P1011','P1017','P2024','P2028'].includes(e?.code||e?.errorCode);
 export const providerUuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
 export function managementKey(){
+  // D1: while the staging-only simulator is active, provider calls never leave the process; no real key is used.
+  if(providerSimulator()==='ALLOWED'){if(!managedOnboardingEnabled())fail('Managed domain setup is not available. Contact your administrator.',503);return SIMULATOR_MANAGEMENT_KEY;}
   const key=process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY||'';
   if(!managedOnboardingEnabled()||!/^re_[A-Za-z0-9_-]{10,200}$/.test(key))fail('Managed domain setup is not available. Contact your administrator.',503);
   return key;

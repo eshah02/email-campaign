@@ -9,6 +9,8 @@ export function compileRules(raw:unknown,w:string):Prisma.ContactWhereInput {
   if(x.conditions!==undefined){if(Object.keys(x).some(k=>!['logic','conditions'].includes(k))||!['AND','OR'].includes(x.logic??'AND')||!Array.isArray(x.conditions)||!x.conditions.length)bad('Use a nonempty AND/OR group');return {[x.logic??'AND']:x.conditions.map((c:any)=>visit(c,depth+1))};}
   if(Object.keys(x).some(k=>!['field','operator','value'].includes(k))||typeof x.field!=='string'||typeof x.operator!=='string')bad('Invalid rule');
   const {field:f,operator:o,value:v}=x;
+  // Company Campaign Sending: private company contacts belong to one member (Contact.ownerKey = user id).
+  if(f==='owner'&&o==='equals'){if(typeof v!=='string'||!/^[0-9a-f-]{36}$/i.test(v))bad('Invalid owner');return {ownerKey:v};}
   if(f==='suppressed'&&o==='equals'){if(typeof v!=='boolean')bad('Expected boolean');return {suppressed:v};}
   const string=()=>{if(typeof v!=='string'||v.length>500)bad('Expected a bounded text value');return v as string;};
   if(['email','firstName','lastName','company','country','source','consentSource'].includes(f)&&['equals','contains','not_equals','starts_with'].includes(o)){const s=string(),filter={ [o==='starts_with'?'startsWith':o==='not_equals'?'equals':o]:s,mode:'insensitive'};return o==='not_equals'?{NOT:{[f]:filter}} as any:{[f]:filter} as any;}

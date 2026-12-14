@@ -9,7 +9,9 @@ const cp = require('node:child_process'), crypto = require('node:crypto'), net =
 const isWin = process.platform === 'win32';
 const BIN = process.env.PG_BIN || (isWin ? 'C:/Program Files/PostgreSQL/18/bin' : '/usr/lib/postgresql/18/bin');
 const PARENT = process.env.OPS_DRILL_DIR || (isWin ? 'D:/campaign-os.tmp' : path.join(os.tmpdir(), 'campaign-os.tmp'));
-const DEFAULT_PORT = 55433;
+// OPS_DRILL_PORT: for machines where Windows reserves 55433 (netsh "excluded port range"). Same checks apply.
+const DEFAULT_PORT = process.env.OPS_DRILL_PORT ? Number(process.env.OPS_DRILL_PORT) : 55433;
+if (!Number.isInteger(DEFAULT_PORT) || DEFAULT_PORT < 1024 || DEFAULT_PORT > 65535 || DEFAULT_PORT === 5432) throw Error('OPS_DRILL_PORT must be an unprivileged port other than 5432');
 const backend = path.resolve(__dirname, '../..');
 
 function exe(name) { return path.join(BIN, isWin ? name + '.exe' : name); }

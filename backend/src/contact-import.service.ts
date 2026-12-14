@@ -98,7 +98,7 @@ export class ContactImportService implements OnModuleInit, OnModuleDestroy {
             continue;
           }
           const email = entry.email!, workspaceId = job.workspaceId;
-          const current = await tx.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}}});
+          const current = await tx.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}}});
           if (current) {
             counters.duplicates++;
             if (job.mode === 'skip') { counters.skipped++; continue; }

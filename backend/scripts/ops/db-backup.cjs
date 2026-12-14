@@ -73,9 +73,30 @@ async function inSnapshot(rawUrl, work) {
 
 function toolMajor(name) {
   const r = cp.spawnSync(exe(name), ['--version'], { encoding: 'utf8', windowsHide: true });
-  const m = r.stdout && r.stdout.match(/\) (\d+)\.(\d+)/);
-  if (!m) throw Error(`${name} not found at ${exe(name)} (set PG_BIN)`);
-  return { major: Number(m[1]), version: `${m[1]}.${m[2]}` };
+  const v = parseToolVersion(r.stdout);
+  if (!v) throw Error(`${name} not found at ${exe(name)} (set PG_BIN)`);
+  return v;
+}
+
+/** "pg_dump (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg24.04+5)" -> { major: 18, minor: 7, version: '18.7' } */
+function parseToolVersion(out) {
+  const m = out && out.match(/\) (\d+)\.(\d+)/);
+  return m ? { major: Number(m[1]), minor: Number(m[2]), version: `${m[1]}.${m[2]}` } : null;
+}
+
+/**
+ * Strict client/server compatibility: refuse when pg_dump is older than the server, by major OR
+ * minor version. A newer pg_dump is fine. There is deliberately no override. Observed 2026-12-08:
+ * pg_dump 18.6 against an 18.7 server wrote pg_attver column options that 18.7's own pg_dump
+ * omits, and the backup did not restore into 18.6 without filtering (likely cause, not confirmed).
+ * serverVersionNum is server_version_num (e.g. 180007 for 18.7).
+ */
+function checkDumpCompatibility(tool, serverVersionNum, serverVersion) {
+  if (!Number.isInteger(serverVersionNum) || serverVersionNum < 100000) throw Error(`Unsupported server version ${serverVersion}`);
+  const major = Math.floor(serverVersionNum / 10000), minor = serverVersionNum % 10000;
+  if (tool.major < major || (tool.major === major && tool.minor < minor)) {
+    throw Error(`pg_dump ${tool.version} is older than the server (PostgreSQL ${major}.${minor}). Use pg_dump ${major}.${minor} or newer (set PG_BIN). An older pg_dump can write settings the server's own pg_dump leaves out, and the backup may not restore. No backup was written.`);
+  }
 }
 
 async function main() {
@@ -100,7 +121,7 @@ async function main() {
    await inSnapshot(process.env.BACKUP_DATABASE_URL, async one => {
     const snapshot = await one('SELECT pg_export_snapshot()::text');
     const server = JSON.parse(await one("SELECT json_build_object('version',current_setting('server_version'),'versionNum',current_setting('server_version_num')::int,'database',current_database(),'snapshotTakenAt',now())::text"));
-    if (Math.floor(server.versionNum / 10000) > dumpTool.major) throw Error(`pg_dump ${dumpTool.version} is older than server ${server.version}`);
+    checkDumpCompatibility(dumpTool, server.versionNum, server.version);
     const hasMigrations = await one(`SELECT to_regclass('public."_prisma_migrations"') IS NOT NULL`);
     const migrations = hasMigrations ? JSON.parse(await one(`SELECT coalesce(json_agg(migration_name ORDER BY migration_name),'[]')::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)) : [];
     const tables = JSON.parse(await one(`SELECT coalesce(json_object_agg(table_name, n ORDER BY table_name),'{}')::text FROM (SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text::bigint AS n FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE') t`));
@@ -139,4 +160,5 @@ async function main() {
   }
 }
 
-main().catch(e => { console.error(JSON.stringify({ ok: false, error: String(e.message || e) })); process.exitCode = 1; });
+if (require.main === module) main().catch(e => { console.error(JSON.stringify({ ok: false, error: String(e.message || e) })); process.exitCode = 1; });
+module.exports = { checkDumpCompatibility, parseToolVersion };

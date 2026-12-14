@@ -11,6 +11,7 @@ import { ContactImportService } from './contact-import.service';
 import { ContactStatus, Prisma, WorkspaceRole } from '@prisma/client';
 
 import { session, protectOrigin } from './auth/request-security';
+import { applyCompanyTerms, grantInvitationAddresses } from './company/employees.service';
 export { session, protectOrigin } from './auth/request-security';
 const ROLES: WorkspaceRole[] = ['OWNER','ADMIN','CAMPAIGN_MANAGER','EDITOR','ANALYST'];
 const MAY_INVITE: WorkspaceRole[] = ['OWNER','ADMIN'];
@@ -71,11 +72,14 @@ export class SaaSController {
   }
 
   @Get('health') health() {return {ok:true,service:'email-saas-api'};}
+  // Readiness for monitoring (uptime checks may use it): also proves the database answers. /api/health stays the
+  // platform health check and does not touch the database. No details of the failure are returned.
+  @Get('health/ready') async ready() {try{await this.db.$queryRaw`SELECT 1`;return {ok:true,service:'email-saas-api',database:'ok'};}catch{throw new HttpException({ok:false,service:'email-saas-api',database:'unavailable'},HttpStatus.SERVICE_UNAVAILABLE);}}
 
   @Get('workspaces')
   async workspaces(@Req() req: Request) {
     const {sub}=session(req);
-    return this.db.membership.findMany({where:{userId:sub,status:'ACTIVE'},select:{role:true,workspace:{select:{id:true,name:true,slug:true,createdAt:true}}},orderBy:{joinedAt:'asc'}});
+    return this.db.membership.findMany({where:{userId:sub,status:'ACTIVE'},select:{role:true,workspace:{select:{id:true,name:true,slug:true,kind:true,createdAt:true}}},orderBy:{joinedAt:'asc'}});
   }
 
   @Post('workspaces')
@@ -155,14 +159,17 @@ export class SaaSController {
     const user=await this.db.user.findUnique({where:{id:sub}});
     if (!invite || invite.acceptedAt || invite.expiresAt < new Date() || !user || invite.email!==user.email) fail(400,'Invalid, expired or mismatched invitation');
     // Transaction ensures that concurrent acceptance doesn't grant extra memberships.
-    await this.db.$transaction(async tx=>{
+    const applied=await this.db.$transaction(async tx=>{
       const updated=await tx.invitation.updateMany({where:{id:invite.id,acceptedAt:null,expiresAt:{gt:new Date()}},data:{acceptedAt:new Date()}});
       if(updated.count!==1) fail(409,'Invitation already used');
       // An existing (for example suspended) membership is never replaced or reactivated by an invitation.
       await tx.membership.create({data:{workspaceId:invite.workspaceId,userId:sub,role:invite.role}}).catch((e:any)=>{if(e?.code==='P2002')fail(409,'You already belong to this workspace.');throw e;});
       await tx.auditEvent.create({data:{workspaceId:invite.workspaceId,actorUserId:sub,action:'workspace.invitation.accepted',metadata:{invitationId:invite.id,role:invite.role}}});
+      // Company Campaign Sending: the permissions chosen in the invitation take effect on joining.
+      return applyCompanyTerms(tx,invite,sub);
     });
-    return {ok:true,workspaceId:invite.workspaceId};
+    if(applied)await grantInvitationAddresses(this.db,invite.workspaceId,sub,applied);
+    return {ok:true,workspaceId:invite.workspaceId,kind:applied?'COMPANY':'INDIVIDUAL'};
   }
 
   @Get('workspaces/:workspaceId/contacts')
@@ -268,7 +275,7 @@ export class SaaSController {
     protectOrigin(req);
     await this.member(req,workspaceId,CONTACT_EDITORS);
     const email=normalizedEmail(body?.email);
-    if (await this.db.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
+    if (await this.db.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
     const requestedStatus=contactStatus(body?.status,'PENDING');
     let status=requestedStatus;
     const consent=body?.consent;
@@ -318,7 +325,7 @@ export class SaaSController {
     const current=await this.db.contact.findFirst({where:{id:contactId,workspaceId}});
     if (!current) fail(404,'Contact not found');
     const email=body?.email === undefined ? current.email : normalizedEmail(body.email);
-    if (email.toLowerCase()!==current.normalizedEmail && await this.db.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
+    if (email.toLowerCase()!==current.normalizedEmail && await this.db.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}},select:{id:true}})) fail(409,'A contact with this email already exists in this workspace');
     if (email!==current.normalizedEmail && ['UNSUBSCRIBED','BOUNCED','COMPLAINED'].includes(current.status)) fail(409,'A protected contact email cannot be changed');
     const status=contactStatus(body?.status,current.status);
     const suppression=await this.db.suppression.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}}});
@@ -514,7 +521,7 @@ export class SaaSController {
         update:{}
       });
       const status: ContactStatus=suppression.reason==='complaint' ? 'COMPLAINED' : suppression.reason==='hard_bounce' ? 'BOUNCED' : 'UNSUBSCRIBED';
-      const contact=await tx.contact.findUnique({where:{workspaceId_normalizedEmail:{workspaceId,normalizedEmail:email}}});
+      const contact=await tx.contact.findUnique({where:{workspaceId_normalizedEmail_ownerKey:{workspaceId,normalizedEmail:email,ownerKey:''}}});
       if (contact && contact.status!==status) await tx.consentEvent.create({data:{workspaceId,contactId:contact.id,status,source}});
       await tx.contact.updateMany({where:{workspaceId,normalizedEmail:email,status:{not:status}},data:{status}});
       return suppression;

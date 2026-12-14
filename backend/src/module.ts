@@ -36,5 +36,13 @@ import { GmailAdapter } from './google/gmail-adapter';
 import { OnboardingService } from './google/onboarding.service';
 import { GoogleController } from './google/google.controller';
 import { ProviderRouter } from './sending/provider-router';
-@Module({ controllers: [AuthController, ExperimentController, AutomationController, SaaSController, MembersController, VerificationController, CampaignController, SendingController, GoogleController, AnalyticsController], providers: [AuthService, TransactionalEmail, {provide:APP_GUARD,useClass:AuthGuard}, AudienceService, ExperimentService, OptimizationService, AutomationService, AutomationEngine, AutomationReports, Database, ContactImportService, VerificationService, CampaignService, SendingSetupService, SendingService, SendingEventsService, GoogleApi, GoogleService, GmailAdapter, OnboardingService, ProviderRouter, AnalyticsService, IntelligenceService, DomainHealthService, TrackingService, PostmasterService] })
+import { CompanyController } from './company/company.controller';
+import { CompanyService } from './company/company.service';
+import { CompanyDomainsService } from './company/domains.service';
+import { CompanyAddressesService } from './company/addresses.service';
+import { CompanyEmployeesService } from './company/employees.service';
+import { CompanyCampaignsService } from './company/campaigns.service';
+import { CompanyInsightsService } from './company/insights.service';
+import { CompanyContactsService } from './company/contacts.service';
+@Module({ controllers: [AuthController, ExperimentController, AutomationController, SaaSController, MembersController, VerificationController, CampaignController, SendingController, GoogleController, AnalyticsController, CompanyController], providers: [AuthService, TransactionalEmail, {provide:APP_GUARD,useClass:AuthGuard}, AudienceService, ExperimentService, OptimizationService, AutomationService, AutomationEngine, AutomationReports, Database, ContactImportService, VerificationService, CampaignService, SendingSetupService, SendingService, SendingEventsService, GoogleApi, GoogleService, GmailAdapter, OnboardingService, ProviderRouter, AnalyticsService, IntelligenceService, DomainHealthService, TrackingService, PostmasterService, CompanyService, CompanyDomainsService, CompanyAddressesService, CompanyEmployeesService, CompanyCampaignsService, CompanyInsightsService, CompanyContactsService] })
 export class AppModule {}

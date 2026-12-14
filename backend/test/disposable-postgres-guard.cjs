@@ -20,7 +20,7 @@ function validate(env,proof){
  assert.ok(/^[a-f0-9]{64}$/.test(env.CAMPAIGNOS_QA_TOKEN||''));
  assert.equal(crypto.createHash('sha256').update(env.CAMPAIGNOS_QA_TOKEN).digest('hex'),proof.tokenDigest,'Runner attestation mismatch');
  const u=new URL(env.DATABASE_URL||'');assert.equal(u.protocol,'postgresql:');assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,String(proof.port));assert.equal(u.pathname,'/'+proof.database);assert.equal(decodeURIComponent(u.username),proof.role);assert.ok(u.password);
- assert.match(u.searchParams.get('schema')||'public',/^(?:public|webhook_recovery_\d{13}|onboarding_\d{13}|domain_setup_\d{13}|resend_\d{13}|scheduled_\d{13}|campaignos_dispatch_\d{13}|campaignos_auth75_\d{13}|sender_grants_\d{13}|member_admin_\d{13}|sending_controls_\d{13}|campaignos_test_\d{13}|authdns_\d{13}|failed_reconcile_\d{13}|phase7c_review_\d{13})$/);
+ assert.match(u.searchParams.get('schema')||'public',/^(?:public|webhook_recovery_\d{13}|onboarding_\d{13}|domain_setup_\d{13}|resend_\d{13}|scheduled_\d{13}|campaignos_dispatch_\d{13}|campaignos_auth75_\d{13}|sender_grants_\d{13}|member_admin_\d{13}|sending_controls_\d{13}|campaignos_test_\d{13}|authdns_\d{13}|failed_reconcile_\d{13}|phase7c_review_\d{13}|company_module_\d{13}|company_phase_b_\d{13}|company_phase_c_\d{13})$/);
  return u;
 }
 function load(){
@@ -43,4 +43,26 @@ function verify(){
  const actual=JSON.parse(result.stdout.trim());assert.equal(actual.database,proof.database);assert.equal(actual.port,proof.port);assert.equal(actual.address,'127.0.0.1');assert.equal(normalize(actual.directory),normalize(proof.directory));assert.equal(actual.systemIdentifier,proof.systemIdentifier);
  return proof;
 }
-module.exports={validate,load,verify,profile};
+// Runner port. Default 55432 (unchanged). CAMPAIGNOS_QA_RUNNER_PORT may select another loopback port for
+// machines where Windows reserves 55432 (netsh "excluded port range"). Never 5432, never privileged,
+// never a reserved port. The guard above still requires the attested port on every connection.
+const DEFAULT_QA_PORT=55432;
+function parseExcludedRanges(text){
+ const ranges=[];for(const line of String(text||'').split(/\r?\n/)){const m=line.match(/^\s*(\d{1,5})\s+(\d{1,5})\s*\*?\s*$/);if(m)ranges.push([Number(m[1]),Number(m[2])]);}
+ return ranges;
+}
+function windowsExcludedRanges(){
+ const r=cp.spawnSync('netsh.exe',['interface','ipv4','show','excludedportrange','protocol=tcp'],{encoding:'utf8',windowsHide:true,timeout:15000});
+ assert.equal(r.status,0,'Could not read the Windows reserved port ranges; no port is assumed free');
+ return parseExcludedRanges(r.stdout);
+}
+function runnerPort(env=process.env,reserved=[]){
+ const raw=env.CAMPAIGNOS_QA_RUNNER_PORT;
+ const port=raw===undefined||raw===''?DEFAULT_QA_PORT:/^\d{1,5}$/.test(raw)?Number(raw):NaN;
+ assert.ok(Number.isInteger(port)&&port>=1024&&port<=65535,'QA runner port must be an unprivileged port (1024-65535)');
+ assert.notEqual(port,5432,'QA runner port 5432 is forbidden');
+ const hit=reserved.find(([a,b])=>port>=a&&port<=b);
+ assert.ok(!hit,`QA runner port ${port} is reserved by Windows (${hit&&hit.join('-')}); choose another with CAMPAIGNOS_QA_RUNNER_PORT`);
+ return port;
+}
+module.exports={validate,load,verify,profile,runnerPort,parseExcludedRanges,windowsExcludedRanges,DEFAULT_QA_PORT};

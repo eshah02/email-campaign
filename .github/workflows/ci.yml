@@ -77,6 +77,8 @@ jobs:
         run: npx playwright test -c playwright.ui.config.ts
       - name: Auth and campaign dispatch tests (mocked API, no network)
         run: npx playwright test -c playwright.dispatch.config.ts
+      - name: Company Campaign Sending screens (mocked API, no network)
+        run: npx playwright test -c playwright.company.config.ts
       - name: Upload Playwright results
         if: failure()
         uses: actions/upload-artifact@v4
@@ -121,6 +123,12 @@ jobs:
         run: node scripts/ops/app-role-drill.cjs
       - name: Backup, encrypted restore into a new cluster, integrity failures detected
         run: node scripts/ops/backup-drill.cjs
+      - name: Restore filter removes only single-option pg_attver statements (support probed); other errors still fail
+        run: node scripts/ops/restore-filter-drill.cjs
+      - name: Migration lock timeout (D7) fails fast, rolls back atomically, records history, recovers
+        run: node scripts/ops/migration-lock-drill.cjs
+      - name: Staging account seeding (D6) refuses unsafe targets and never changes existing accounts
+        run: node scripts/ops/staging-seed-drill.cjs
 
   postgres-integration:
     name: PostgreSQL integration

@@ -81,6 +81,23 @@ test('staging check: production target, lifted hold, copied unknown secret and o
   assert.equal(printed.includes('n'.repeat(40)), false);
 });
 
+test('staging check: R-13 staff sender confirmation enabled in production is reported unsafe; enabled in staging is fine', () => {
+  assert.match(fails(evaluate(safeStaging, { ...production, COMPANY_STAFF_SENDER_CONFIRMATION: 'true' })).join(), /production COMPANY_STAFF_SENDER_CONFIRMATION/);
+  assert.deepEqual(fails(evaluate({ ...safeStaging, COMPANY_STAFF_SENDER_CONFIRMATION: 'true' }, production)), []);
+});
+
+test('staging check (D1): provider flags are allowed in staging only with the simulator; production never runs the simulator', () => {
+  const flags = { ENABLE_RESEND_CAMPAIGNS: 'true', ENABLE_MANAGED_SENDING_ONBOARDING: 'true' };
+  const without = fails(evaluate({ ...safeStaging, ...flags }, production)).join('\n');
+  assert.match(without, /ENABLE_RESEND_CAMPAIGNS/); assert.match(without, /ENABLE_MANAGED_SENDING_ONBOARDING/);
+  assert.deepEqual(fails(evaluate({ ...safeStaging, ...flags, STAGING_PROVIDER_SIMULATOR: 'true' }, production)), []);
+  // The simulator never excuses a real provider key, the hold or production enabling it.
+  assert.match(fails(evaluate({ ...safeStaging, ...flags, STAGING_PROVIDER_SIMULATOR: 'true', CAMPAIGN_RESEND_MANAGEMENT_KEY: 're_' + 'k'.repeat(30) }, production)).join(), /CAMPAIGN_RESEND_MANAGEMENT_KEY absent/);
+  assert.match(fails(evaluate({ ...safeStaging, ...flags, STAGING_PROVIDER_SIMULATOR: 'true', CAMPAIGN_SENDING_SUSPENDED: 'false' }, production)).join(), /CAMPAIGN_SENDING_SUSPENDED/);
+  assert.match(fails(evaluate({ ...safeStaging, ...flags, STAGING_PROVIDER_SIMULATOR: 'true', ENABLE_CAMPAIGN_SENDING: 'true' }, production)).join(), /ENABLE_CAMPAIGN_SENDING/);
+  assert.match(fails(evaluate(safeStaging, { ...production, STAGING_PROVIDER_SIMULATOR: 'true' })).join(), /production STAGING_PROVIDER_SIMULATOR/);
+});
+
 const run = (name, status, conclusion, started_at = '2026-11-29T10:00:00Z') => ({ name, status, conclusion, started_at });
 test('deploy gate: allows only when every required job succeeded on the commit', () => {
   assert.equal(decide(REQUIRED.map(n => run(n, 'completed', 'success'))).ok, true);
@@ -114,4 +131,22 @@ test('migration scan: rules catch destructive SQL, ignore comments, and current 
   const { dirs, findings } = scan();
   assert.ok(dirs.length >= 19);
   assert.deepEqual(findings.filter(f => f.newSinceBaseline && !f.reviewed), []);
+});
+
+test('staging seed (D6): target decision refuses production look-alikes the drill does not reach', () => {
+  const { checkTarget, parseAccounts } = require('../scripts/ops/staging-seed-accounts.cjs');
+  const target = 'postgresql://postgres:staging-pass@staging.proxy.example:41000/railway';
+  const base = { stagingName: 'staging', productionName: 'production', target, stagingVars: { RAILWAY_ENVIRONMENT_NAME: 'staging' } };
+  assert.equal(checkTarget({ ...base, productionVars: [{ DATABASE_URL: 'postgresql://postgres:prod-pass@prod.proxy.example:42000/railway' }] }).url, target);
+  // Same password on a different host is treated as a copied production credential.
+  assert.match(checkTarget({ ...base, productionVars: [{ DATABASE_PUBLIC_URL: 'postgresql://postgres:staging-pass@other.example:5432/railway' }] }).error, /matches a production database/);
+  assert.match(checkTarget({ ...base, stagingVars: { RAILWAY_ENVIRONMENT_NAME: 'production' } }).error, /different environment name|production/);
+  assert.match(checkTarget({ ...base, productionName: 'staging' }).error, /different environments/);
+  assert.match(checkTarget({ ...base, target: undefined }).error, /no usable public connection URL/);
+  assert.match(checkTarget({ ...base, target: 'mysql://x@y/z' }).error, /no usable public connection URL/);
+  const email = v => { if (typeof v !== 'string' || !v.includes('@')) throw Error('bad'); return v.toLowerCase(); };
+  assert.throws(() => parseAccounts([], email), /non-empty/);
+  assert.throws(() => parseAccounts(Array.from({ length: 21 }, (_, i) => ({ email: `u${i}@t.example` })), email), /at most 20/);
+  assert.throws(() => parseAccounts([{ email: 'A@t.example' }, { email: 'a@t.example' }], email), /duplicate/);
+  assert.throws(() => parseAccounts([{ email: 'a@t.example', name: 'x\ny' }], email), /name/);
 });

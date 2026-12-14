@@ -51,6 +51,11 @@ error if the plan does not include them; in that case upgrade the plan or rely o
 
 From a machine with PostgreSQL 18 client tools (`PG_BIN` if they are not in the default location):
 
+> **Client version guard (2026-12-09).** `db-backup.cjs` refuses to run when `pg_dump` is older than
+> the server by major **or minor** version (for example pg_dump 18.6 against an 18.7 server); a newer
+> `pg_dump` is accepted. There is no override, and nothing is written when it refuses. See the
+> `pg_attver` note under "Verifying a backup" for why.
+
 ```powershell
 # 1. Private tunnel to the database (no public endpoint is created). Leave it running.
 railway connect Postgres -e production --ssh --tunnel-only --port 6543
@@ -88,9 +93,27 @@ connects to production or to port 5432. It passes only if all of these hold:
 
 1. The file checksum matches the manifest (no storage or transfer corruption).
 2. Decryption authenticates (wrong key or any altered byte fails).
-3. `pg_restore --exit-on-error` completes into an empty database.
+3. The dump converts to SQL (`pg_restore -f`) and that script runs into an empty database in
+   **one transaction**, stopping at the first error (`psql -v ON_ERROR_STOP=1 --single-transaction`).
+   A staging backup taken with this machine's pg_dump **18.6** against Railway's PostgreSQL
+   **18.7** contained one `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=N);` per column (971),
+   and PostgreSQL 18.6 rejects that option. What was observed: an 18.7 server accepts the option
+   and appears to set its own value on columns; a backup taken with pg_dump 18.7 from an 18.7
+   server (CI drill) contained none. The **likely** cause is therefore the older pg_dump minor
+   version writing a setting that 18.7's own pg_dump leaves out; this is not confirmed, and the
+   origin of `pg_attver` is **unconfirmed** (our migrations do not create it). New backups are
+   protected by the client version guard above. To still verify backups made this way, only the
+   exact statements
+   `ALTER TABLE ONLY <table> ALTER COLUMN <column> SET (pg_attver=N);` are removed first, and only
+   for tables the same script created; COPY data is never touched
+   (`scripts/ops/restore-filter.cjs`). The report gives the number removed
+   (`checks.excludedStatements.count`). Any other error, including any other column option,
+   still fails. The encrypted backup file is never modified.
 4. The applied migrations, the table set and **every table's row count** equal the manifest.
+   `--expect-tables N` and `--expect-migrations N` also assert the totals.
 5. Every constraint is restored and validated.
+6. When the backup holds exactly the repository's migrations, the restored schema has no drift
+   from `prisma/schema.prisma`.
 
 It also lists any repository migrations the backup does not contain, which shows whether the
 current code can run against it.

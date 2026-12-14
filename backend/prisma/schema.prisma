@@ -15,6 +15,11 @@ enum WorkspaceRole {
   ANALYST
 }
 
+enum WorkspaceKind {
+  INDIVIDUAL
+  COMPANY
+}
+
 enum MemberStatus {
   INVITED
   ACTIVE
@@ -213,6 +218,16 @@ model AuthSecurityEvent {
 
 model Workspace {
   authPolicy WorkspaceAuthPolicy?
+  // Company Campaign Sending: COMPANY workspaces are operated only through /api/company.
+  kind WorkspaceKind @default(INDIVIDUAL)
+  companyProfile CompanyProfile?
+  companyPolicy CompanySendingPolicy?
+  companyEntitlementGrants CompanyEntitlementGrant[]
+  companyMemberSettings CompanyMemberSettings[]
+  companyContactLocks CompanyContactLock[]
+  companyContactUseGrants CompanyContactUseGrant[]
+  companyInvitationTerms CompanyInvitationTerms[]
+  campaignAssignments CampaignAssignment[]
   experiments Experiment[]
   id              String              @id @default(uuid())
   name            String
@@ -273,6 +288,8 @@ model Membership {
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   senderGrants SenderGrant[]
+  companySettings CompanyMemberSettings?
+  campaignAssignments CampaignAssignment[]
   @@unique([workspaceId, userId])
   @@index([userId, status])
 }
@@ -287,6 +304,7 @@ model Invitation {
   acceptedAt  DateTime?
   createdAt   DateTime      @default(now())
   workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  companyTerms CompanyInvitationTerms?
   @@index([workspaceId, email])
 }
 
@@ -329,6 +347,8 @@ model Contact {
   workspaceId  String
   email        String
   normalizedEmail String
+  // Company Campaign Sending: owning member (user id) of a private company contact; '' everywhere else.
+  ownerKey     String         @default("")
   firstName    String?
   lastName     String?
   phone        String?
@@ -352,7 +372,8 @@ model Contact {
   verificationRecords EmailRecord[]
   campaignRecipients CampaignRecipient[]
   automationEnrollments AutomationEnrollment[]
-  @@unique([workspaceId, normalizedEmail])
+  @@unique([workspaceId, normalizedEmail, ownerKey])
+  @@index([workspaceId, ownerKey, createdAt])
   @@unique([id, workspaceId])
   @@index([workspaceId, status])
   @@index([workspaceId, createdAt, id])
@@ -365,13 +386,22 @@ model Segment {
   name         String
   description  String?
   filterJson   Json? // validated server-side against allowlisted contact fields
+  // Company Campaign Sending: recipient list ownership (null = workspace-wide, as before).
+  ownerUserId  String?
+  visibility   String @default("COMPANY")
+  // Phase B (O4): '' outside company lists; the owner's user id for company lists. Names are unique per owner.
+  ownerKey     String @default("")
+  // Phase B (O1): when contacts were last moved to this list's owner (member removal). Approvals older than
+  // this are refused by the engine until the campaign is checked and approved again.
+  audienceChangedAt DateTime?
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @default(now()) @updatedAt
   workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   members      SegmentMember[]
   campaigns    Campaign[]
-  @@unique([workspaceId, name])
+  @@unique([workspaceId, ownerKey, name])
   @@unique([id, workspaceId])
+  @@index([workspaceId, ownerUserId])
 }
 
 model Tag {
@@ -487,6 +517,10 @@ model Campaign {
   workspaceId    String
   name           String
   subject        String
+  // Company Campaign Sending: owner and visibility (PRIVATE or COMPANY). Existing rows keep COMPANY.
+  ownerUserId    String?
+  visibility     String @default("COMPANY")
+  assignments    CampaignAssignment[]
   htmlBody       String         @default("")
   status         CampaignStatus @default(DRAFT)
   senderAddressId String?
@@ -525,6 +559,7 @@ model Campaign {
   @@unique([id, workspaceId])
   @@index([workspaceId, status])
   @@index([workspaceId, deletedAt, updatedAt, id])
+  @@index([workspaceId, ownerUserId])
 }
 
 model CampaignContent {
@@ -1029,6 +1064,8 @@ model Suppression {
   email           String?
   reason          String // unsubscribed, hard_bounce, complaint
   source          String   @default("manual")
+  /// D-C7: the company member who typed a manual entry (null for unsubscribes, bounces, complaints and older rows).
+  addedBy         String?
   createdAt       DateTime @default(now())
   workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   @@unique([workspaceId, normalizedEmail])
@@ -1668,4 +1705,185 @@ model SenderGrant {
   @@unique([id,workspaceId])
   @@index([workspaceId,userId,revokedAt])
   @@index([workspaceId,senderAddressId,revokedAt])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Company Campaign Sending (Phase A). All rows are scoped to a COMPANY workspace.
+// ---------------------------------------------------------------------------------------------
+model CompanyProfile {
+  workspaceId    String    @id
+  legalName      String
+  website        String    @default("")
+  postalAddress  String    @default("")
+  defaultReplyTo String    @default("")
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CompanySendingPolicy {
+  workspaceId             String    @id
+  defaultCanSend          Boolean   @default(true)
+  defaultRequiresApproval Boolean   @default(false)
+  defaultCanSchedule      Boolean   @default(true)
+  defaultCanImport        Boolean   @default(true)
+  defaultDailyQuota       Int?
+  defaultMonthlyQuota     Int?
+  companyDailyLimit       Int?
+  companyMonthlyLimit     Int?
+  personContactLimit      Int?
+  version                 Int       @default(1)
+  updatedBy               String?
+  updatedAt               DateTime  @updatedAt
+  workspace               Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CompanyMemberSettings {
+  workspaceId         String
+  userId              String
+  canSend             Boolean    @default(true)
+  requiresApproval    Boolean    @default(false)
+  canSchedule         Boolean    @default(true)
+  canImportRecipients Boolean    @default(true)
+  dailyQuota          Int?
+  monthlyQuota        Int?
+  // R-14: the member explicitly shares their private contacts (admins read only; others may dispatch
+  // the member's own campaigns to the member's lists). Off by default; revoking applies at once.
+  contactsShared      Boolean    @default(false)
+  contactsSharedAt    DateTime?
+  version             Int        @default(1)
+  updatedBy           String?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
+  workspace           Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  membership          Membership @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+}
+
+// Access source for company functionality. INTERNAL_PREVIEW grants are issued by platform
+// administrators for development, testing and pilots. PLAN is reserved for Phase D. Never a Subscription.
+model CompanyEntitlementGrant {
+  id               String    @id @default(uuid())
+  workspaceId      String
+  source           String    @default("INTERNAL_PREVIEW")
+  features         String[]  @default([])
+  maxEmployees     Int?
+  maxDomains       Int?
+  dailySendLimit   Int?
+  monthlySendLimit Int?
+  grantedBy        String
+  reason           String
+  startsAt         DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedBy        String?
+  revokeReason     String?
+  createdAt        DateTime  @default(now())
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, revokedAt, expiresAt])
+}
+
+// Permissions and shared addresses applied when a company invitation is accepted.
+model CompanyInvitationTerms {
+  invitationId        String     @id
+  workspaceId         String
+  canSend             Boolean    @default(true)
+  requiresApproval    Boolean    @default(false)
+  canSchedule         Boolean    @default(true)
+  canImportRecipients Boolean    @default(true)
+  dailyQuota          Int?
+  monthlyQuota        Int?
+  identityIds         String[]   @default([])
+  createdBy           String
+  createdAt           DateTime   @default(now())
+  invitation          Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  workspace           Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model CampaignAssignment {
+  id          String     @id @default(uuid())
+  workspaceId String
+  campaignId  String
+  userId      String
+  role        String     @default("COLLABORATOR")
+  assignedBy  String
+  createdAt   DateTime   @default(now())
+  removedAt   DateTime?
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  campaign    Campaign   @relation(fields: [campaignId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  membership  Membership @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Cascade)
+
+  @@unique([campaignId, userId])
+  @@index([workspaceId, userId, removedAt])
+}
+
+// D-C6 (owner decision 2026-12-13, Option A): when a member who does not share their contacts is removed,
+// their private contacts and recipient lists are LOCKED instead of moving to another person. Locked contacts
+// carry ownerKey = the lock id, which is never a person, so nobody (Owner and Admins included, and the former
+// member if invited again) can see, send to, export or count them. Only the Owner may release them to a
+// designated successor, as a separate, audited operation. Nothing is deleted automatically.
+model CompanyContactLock {
+  id                String    @id @default(uuid())
+  workspaceId       String
+  formerUserId      String
+  formerName        String
+  removedBy         String
+  lockedAt          DateTime  @default(now())
+  contacts          Int
+  lists             Int
+  status            String    @default("LOCKED")
+  releasedBy        String?
+  releasedTo        String?
+  releasedAt        DateTime?
+  releasedContacts  Int?
+  keptContacts      Int?
+  /// D-C6-A: the Owner's explicit resolution of addresses the successor already had.
+  duplicatesResolvedBy String?
+  duplicatesResolvedAt DateTime?
+  resolvedContacts  Int?
+  mergedContacts    Int?
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items             CompanyContactLockItem[]
+
+  @@index([workspaceId, status, lockedAt])
+}
+
+/// The contact records a lock covers (the record of affected contacts, kept after release).
+model CompanyContactLockItem {
+  lockId    String
+  contactId String
+  /// null while locked; RELEASED (moved to the successor) or MERGED (successor's own record took its lists and
+  /// stricter consent; the original stays locked, never shown).
+  outcome    String?
+  mergedInto String?
+  resolvedAt DateTime?
+  lock      CompanyContactLock @relation(fields: [lockId], references: [id], onDelete: Cascade)
+
+  @@id([lockId, contactId])
+}
+
+/// F3 (2026-12-14): a member's explicit permission for one named colleague to send the member's own campaigns to one
+/// of the member's lists. Sharing contacts (R-14) never grants this. Revocable at any time; the dispatch engine checks
+/// it at every step (prepare, claim, gate, send), so a revoked grant stops scheduled and running sends too. At most one
+/// active grant per list and person (enforced in code under the members lock). Rows are kept after revocation.
+model CompanyContactUseGrant {
+  id            String    @id @default(uuid())
+  workspaceId   String
+  ownerUserId   String
+  segmentId     String
+  granteeUserId String
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+  revokedBy     String?
+  revokeReason  String?
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, segmentId, granteeUserId])
+  @@index([workspaceId, ownerUserId])
+  @@index([workspaceId, granteeUserId])
 }

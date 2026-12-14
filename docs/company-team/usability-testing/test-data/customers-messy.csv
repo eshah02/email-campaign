@@ -1,0 +1,8 @@
+Customer email,Given name,Surname,Notes
+" Maria.Lopez@Example.com ",Maria,Lopez,"Prefers mornings, not weekends"
+maria.lopez@example.com,Maria,Lopez,duplicate
+not-an-email,Old,Record,typo
+,No,Email,missing
+anna.baker@example.com,Anna,Baker,already in the clean file
+zoe.quinn@example.com,Zoë,Quinn,accented name
+"oconnor@example.com",Liam,"O'Connor, Jr.",comma in name

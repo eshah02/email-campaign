@@ -34,6 +34,18 @@ const guidance:Record<string,string>={
   DISPATCH_AUTHORIZATION_REVOKED:'An active Owner, Admin or Campaign Manager must dispatch this campaign.',
   SEPARATION_OF_DUTIES:'A different authorized contributor must approve this revision under workspace policy.',
   DAILY_SUBMISSION_LIMIT_REACHED:'Wait for the configured daily allowance to reset before resuming.',
+  COMPANY_LIST_NOT_ALLOWED:'This company campaign’s recipient list is no longer available to it: the list was moved, made private, or belongs to someone else. Choose one of your recipient lists and save the campaign again.',
+  COMPANY_SCHEDULE_NOT_ALLOWED:'The person who scheduled this company campaign is no longer allowed to schedule campaigns. Ask a company admin.',
+  COMPANY_AUDIENCE_CHANGED:'Contacts were reassigned to the recipient list owner after this company campaign was approved. Review the recipients and approve the campaign again.',
+  COMPANY_LIST_UNSCOPED:'This company campaign uses a recipient list that is not limited to one person’s contacts. Choose one of the company recipient lists and save the campaign again.',
+  COMPANY_PRIVATE_CONTACTS_NOT_SHARED:'This company campaign uses a member’s private contacts. Only that member can send it, unless they have given the sender permission to use this list.',
+  COMPANY_PRIVATE_SEND_EDITED:'This company campaign uses a member’s private contacts and was last saved by someone else. Ask that member to save it again before you send it, or to send it themselves.',
+  COMPANY_MODULE_DISABLED:'Company Campaign Sending is turned off on this platform, so company campaigns cannot be sent.',
+  COMPANY_PLAN_REQUIRED:'This company needs a Company Plan or early access with sending included before it can send campaigns.',
+  COMPANY_DAILY_LIMIT_REACHED:'The company has reached its daily sending limit. Resume after the limit resets.',
+  COMPANY_MONTHLY_LIMIT_REACHED:'The company has reached its 30-day sending limit. Resume after the limit resets.',
+  EMPLOYEE_DAILY_LIMIT_REACHED:'The person who sent this campaign has reached their daily sending limit. Resume after the limit resets.',
+  EMPLOYEE_MONTHLY_LIMIT_REACHED:'The person who sent this campaign has reached their 30-day sending limit. Resume after the limit resets.',
 };
 export function dispatchIssues(codes:string[]){return [...new Set(codes)].map(code=>({code,message:guidance[code]||code.replaceAll('_',' ').toLowerCase()}));}
 export function dispatchBlocked(codes:string[],action:'Dispatch'|'Resume'='Dispatch'):never{
