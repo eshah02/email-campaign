@@ -1,0 +1,158 @@
+# Production availability monitor (no external account needed).
+#
+# Read-only: it only sends GET requests to public endpoints. It never signs in, never calls an
+# endpoint that sends email or changes data, and never touches the sending suspension.
+#
+# Alerting:
+# - A real failure (still failing after retries) opens an issue labelled `production-alert`, or
+#   comments on the open one. GitHub emails repository watchers about new issues. The run is also
+#   marked failed, which GitHub reports to the person who last changed the schedule.
+# - When every check passes again, it comments on that issue and closes it.
+# - If the probe step crashes, times out or reports nothing, that counts as a real failure.
+# - Test alerts (manual run with simulate_failure) use a separate label, `production-alert-test`,
+#   and close themselves in the same run, so a real outage is never filed under a test issue.
+# - GitHub API calls are retried on rate limits and server errors. If an alert still cannot be
+#   written, the run fails with the reason, so an alert is never dropped silently.
+#
+# Time budget: each check makes up to 3 attempts (15 s each, 15 s apart) = 75 s worst case; 5
+# checks = 375 s. The probe step is capped at 10 minutes and the job at 15, so the alert step
+# always has time to run.
+#
+# Cost: hourly on a GitHub-hosted runner is about 720 Actions minutes a month. Check Settings ->
+# Billing -> Actions usage alongside CI before tightening the schedule. Faster (5-minute) alerting
+# needs an external uptime service; see docs/operations/production-monitoring.md.
+name: Production monitor
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: 'Also send a test alert (separate label, closes itself). Production is not touched.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: production-monitor
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FRONTEND: https://email-campaign-os.vercel.app
+      API_DIRECT: https://email-campaign-production-0b690c2e.up.railway.app
+    steps:
+      - name: Probe production
+        id: probe
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -u
+          failures=()
+          # check NAME URL EXPECTED_STATUS [BODY_SUBSTRING]; three attempts, 15 s apart.
+          check() {
+            local name="$1" url="$2" want="$3" needle="${4:-}" code body
+            for attempt in 1 2 3; do
+              body="$(curl -sS --connect-timeout 10 -m 15 -o - -w '\n%{http_code}' -H 'User-Agent: emailgenz-production-monitor' "$url" 2>/dev/null || printf '\n000')"
+              code="${body##*$'\n'}"; body="${body%$'\n'*}"
+              if [ "$code" = "$want" ] && { [ -z "$needle" ] || grep -qF -- "$needle" <<<"$body"; }; then
+                echo "PASS $name ($code)"; return 0
+              fi
+              [ "$attempt" -lt 3 ] && sleep 15
+            done
+            echo "FAIL $name (got HTTP $code, expected $want${needle:+ and \"$needle\"})"
+            failures+=("$name: HTTP $code, expected $want")
+          }
+          check 'Frontend loads'                     "$FRONTEND/"                   200 '/_next/static/'
+          check 'API health (through Vercel)'        "$FRONTEND/api/health"         200 '"ok":true'
+          check 'API readiness incl. database (through Vercel)' "$FRONTEND/api/health/ready" 200 '"database":"ok"'
+          check 'API readiness incl. database (Railway direct)'  "$API_DIRECT/api/health/ready" 200 '"database":"ok"'
+          check 'Protected route still requires sign-in' "$FRONTEND/api/auth/me"   401
+          {
+            echo 'summary<<EOF_SUMMARY'
+            if [ ${#failures[@]} -eq 0 ]; then echo 'All checks passed.'; else printf -- '- %s\n' "${failures[@]}"; fi
+            echo 'EOF_SUMMARY'
+            echo "failed=$([ ${#failures[@]} -gt 0 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Raise, update or clear alerts
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          REAL_FAILED: ${{ steps.probe.outputs.failed }}
+          REAL_SUMMARY: ${{ steps.probe.outputs.summary }}
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+          SIMULATE: ${{ inputs.simulate_failure && 'true' || 'false' }}
+        with:
+          script: |
+            const REAL = 'production-alert', TEST = 'production-alert-test';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const now = new Date().toISOString();
+            const sleep = ms => new Promise(r => setTimeout(r, ms));
+            // Retry rate limits (403/429 with rate-limit signals) and server errors; never retry 4xx bugs.
+            const retryable = e => { const s = e && e.status, h = (e && e.response && e.response.headers) || {};
+              return s >= 500 || s === 429 || (s === 403 && (h['x-ratelimit-remaining'] === '0' || h['retry-after'] || /rate limit/i.test(e.message || ''))); };
+            async function call(what, fn) {
+              for (let attempt = 1; ; attempt++) {
+                try { return await fn(); }
+                catch (e) {
+                  if (attempt >= 4 || !retryable(e)) { e.what = what; throw e; }
+                  const h = (e.response && e.response.headers) || {};
+                  const wait = Math.min(30000, h['retry-after'] ? Number(h['retry-after']) * 1000 : 2000 * 2 ** (attempt - 1));
+                  core.warning(`${what}: ${e.status || ''} ${e.message}; retrying in ${wait} ms`); await sleep(wait);
+                }
+              }
+            }
+            async function ensureLabel(name, color, description) {
+              try { await call(`create label ${name}`, () => github.rest.issues.createLabel({ ...context.repo, name, color, description })); }
+              catch (e) { if (e.status !== 422) core.warning(`label ${name} not confirmed (${e.status || ''} ${e.message}); continuing`); }
+            }
+            async function openIssue(title, label, body) {
+              try { return (await call('create issue', () => github.rest.issues.create({ ...context.repo, title, labels: [label], body }))).data; }
+              catch (e) { // Never drop an alert because of a label problem: file it without the label.
+                if (e.status !== 422) throw e;
+                return (await call('create issue (no label)', () => github.rest.issues.create({ ...context.repo, title: `${title} [${label}]`, body }))).data;
+              }
+            }
+            const problems = [];
+            const attempt = async (what, fn) => { try { return await fn(); } catch (e) { problems.push(`${e.what || what}: ${e.status || ''} ${e.message}`); } };
+
+            // Missing or malformed probe output is a failure, never a pass.
+            const realFailed = process.env.REAL_FAILED !== 'false';
+            const summary = process.env.REAL_FAILED === 'true' || process.env.REAL_FAILED === 'false'
+              ? process.env.REAL_SUMMARY
+              : `The probe step did not report results (outcome: ${process.env.PROBE_OUTCOME || 'unknown'}). Treated as a failure.`;
+
+            // Real alerts: only ever look at issues carrying the real label.
+            await ensureLabel(REAL, 'b60205', 'Raised by the production monitor workflow');
+            let open = null, listed = true;
+            try { open = (await call('list open alerts', () => github.rest.issues.listForRepo({ ...context.repo, labels: REAL, state: 'open', per_page: 1 }))).data[0] || null; }
+            catch (e) { listed = false; problems.push(`list open alerts: ${e.status || ''} ${e.message}`); }
+            if (realFailed) {
+              const body = `Production checks failed at ${now}:\n\n${summary}\n\nRun: ${run}`;
+              // If listing failed, open a new issue: a possible duplicate is better than a dropped alert.
+              if (open) await attempt('comment on alert', () => call('comment on alert', () => github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body })));
+              else await attempt('open alert', () => openIssue('Production monitor: checks failing', REAL, (listed ? '' : '_Could not check for an existing alert; this may duplicate one._\n\n') + body));
+            } else if (open) {
+              await attempt('comment recovery', () => call('comment recovery', () => github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body: `Recovered: all checks passed at ${now}.\n\nRun: ${run}` })));
+              await attempt('close alert', () => call('close alert', () => github.rest.issues.update({ ...context.repo, issue_number: open.number, state: 'closed' })));
+            }
+
+            // Test alert: separate label, closes itself, never touches real alerts.
+            if (process.env.SIMULATE === 'true') {
+              await ensureLabel(TEST, 'fbca04', 'Test alerts from the production monitor (safe to ignore)');
+              await attempt('test alert', async () => {
+                const issue = await openIssue('Production monitor: test alert (safe to ignore)', TEST, `Test alert requested at ${now}. Production was not touched.\n\nReal checks in this run: ${realFailed ? 'FAILING (see the production-alert issue)' : 'all passed'}.\n\nRun: ${run}`);
+                await call('close test alert', () => github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' }));
+              });
+            }
+
+            if (problems.length) core.setFailed(`Alert delivery problem(s): ${problems.join('; ')}`);
+            if (realFailed) core.setFailed(`Production checks failed:\n${summary}`);
