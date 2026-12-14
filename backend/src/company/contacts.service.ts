@@ -328,6 +328,9 @@ export class CompanyContactsService {
     if (b.lastName !== undefined) data.lastName = text(b.lastName, companyCopy.contactNameInvalid, NAME_MAX) || null;
     // D-C6 review L4: still the person's own (it may have been locked a moment ago).
     if (!(await this.db.contact.updateMany({ where: { id: row.id, workspaceId: c.workspaceId, ownerKey: c.userId }, data })).count) bad(companyCopy.contactNotFound, 404);
+    // Activation review D2: audited like adding and deleting (field names only, never the values).
+    const fields = Object.keys(data).filter(k => (data[k] ?? null) !== ((row as any)[k] ?? null));
+    if (fields.length) await this.company.audit(this.db, c.workspaceId, c.userId, 'contact.updated', { contactId: row.id, fields });
     return { ok: true };
   }
 

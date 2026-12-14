@@ -236,6 +236,8 @@ export class CompanyCampaignsService {
     // Editors hold no contacts, so it can only go to lists an Administrator shared with the company, and the
     // Phase C workflow (an Administrator or Campaign Manager finishes it) stays.
     if (row.ownerUserId !== c.userId && await this.ownerHoldsContacts(c, row) && (changes(b.senderAddressId, row.senderAddressId) || changes(b.senderName, row.senderName) || changes(b.replyTo, row.replyTo))) bad(companyCopy.senderOwnerOnly, 403, 'COMPANY_SENDER_OWNER_ONLY');
+    // Activation review D2: which settings changed (names only, never values), for the company audit log.
+    const changed: string[] = (['name', 'subject', 'preheader', 'senderName', 'replyTo', 'senderAddressId', 'segmentId'] as const).filter(k => changes(b[k], (row as any)[k]));
     const patch: Record<string, unknown> = { version: version(b.version) };
     for (const k of ['name', 'subject', 'preheader', 'senderName', 'replyTo'] as const) if (b[k] !== undefined) patch[k] = b[k];
     if (b.senderAddressId !== undefined && b.senderAddressId !== null && b.senderAddressId !== '') {
@@ -261,8 +263,10 @@ export class CompanyCampaignsService {
       if (heading.length > 200) bad(companyCopy.headingTooLong);
       if (message.length > 20000) bad(companyCopy.messageTooLong);
       patch.document = companyDocument(heading, message);
+      if (heading !== current.heading || message !== current.message) changed.push('content');
     }
     await engine(() => this.campaigns.patch(c.workspaceId, row.id, c.userId, patch));
+    if (changed.length) await this.company.audit(this.db, c.workspaceId, c.userId, 'campaign.updated', { campaignId: row.id, campaignName: typeof b.name === 'string' && b.name ? b.name : row.name, fields: changed, ...(row.ownerUserId && row.ownerUserId !== c.userId ? { ownerUserId: row.ownerUserId } : {}) });
     return this.detail(c, row.id);
   }
 
@@ -392,7 +396,7 @@ export class CompanyCampaignsService {
       const mine = l.ownerUserId === c.userId;
       return { id: l.id, name: l.name, description: l.description, visibility: l.visibility, kind: manualListTag(l.filterJson) ? 'MANUAL' : 'ALL',
         canReceive: counts.get(l.id) ?? 0, owner: name(l.ownerUserId), mine, canAddContacts: mine && !!manualListTag(l.filterJson),
-        canShare: c.isAdmin && mine, canManage: c.isAdmin || mine };
+        canShare: c.isAdmin && mine, canUnshare: c.isAdmin && (mine || c.isOwner), canManage: c.isAdmin || mine };
     }) };
   }
 
@@ -433,6 +437,9 @@ export class CompanyCampaignsService {
     if (b.visibility !== 'PRIVATE' && b.visibility !== 'COMPANY') bad(companyCopy.visibilityInvalid);
     // Sharing lets other people send to the owner's contacts, so admins may share only their own lists.
     if (b.visibility === 'COMPANY' && row.ownerUserId !== c.userId) bad(companyCopy.listShareOwnOnly, 403, 'LIST_SHARE_OWN_ONLY');
+    // Activation review D3 (decision): Administrators do not manage each other, so only the list's owner or the company
+    // Owner may stop sharing a list. (Demoting or removing an Administrator still makes their lists private.)
+    if (b.visibility === 'PRIVATE' && row.ownerUserId !== c.userId && !c.isOwner) bad(companyCopy.listUnshareOwnerOnly, 403, 'LIST_UNSHARE_OWNER_ONLY');
     await this.db.$transaction(async (tx: any) => {
       await lockListNames(tx, c.workspaceId);
       // Phase B (O4): two shared lists never have the same name, so people choosing a list can tell them apart.

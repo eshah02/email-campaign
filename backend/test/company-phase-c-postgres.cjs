@@ -940,5 +940,84 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    // Activity: plain sentences, no addresses.
    const acts=JSON.stringify(await good('owner',cp+'/activity'));assert.ok(!acts.includes('cleo-customer'),'activity names people, never contact addresses');assert.match(acts,/withdrew .*permission to send to one of their recipient lists/);
   });
+
+  await t.test('C21 activation review: invitations need the module (D1), edits are audited (D2), Admins do not unshare each other’s lists (D3), losing a sending role ends campaign-use permissions (D4)',async()=>{
+   await resetLimits();
+   // The test mail capture keeps only the last 20 messages, and this run has registered 20 people already: empty it so
+   // the signup fixture can find the new verification email.
+   const drainMail=async()=>{app.get(require('../dist/auth/transactional-email').TransactionalEmail).captures.splice(0);};
+   const member=async(a,name,role)=>{await resetLimits();await drainMail();await register(app,good,a,{email:'pc-'+a+'@example.test',password:pw,name});ids[a]=await userId('pc-'+a+'@example.test');await join(role==='ADMIN'?'owner':'admin',cp,a,role);};
+   // ---- D1: a company invitation cannot be used while the module is off; it is not used up; individual workspaces are unaffected.
+   await resetLimits();await drainMail();await register(app,good,'late',{email:'pc-late@example.test',password:pw,name:'Lee Late'});ids.late=await userId('pc-late@example.test');
+   await resetLimits();await drainMail();await register(app,good,'solo',{email:'pc-solo@example.test',password:pw,name:'Sol Solo'});
+   await resetLimits();const inv=await good('admin',cp+'/invitations','POST',{email:'pc-late@example.test'});
+   await resetLimits();const soloInv=await good('owner','/workspaces/'+individual.id+'/invitations','POST',{email:'pc-solo@example.test',role:'EDITOR'});
+   process.env.COMPANY_MODULE_ENABLED='false';
+   try{
+    status(await request('late','/invitations/accept','POST',{token:inv.developmentInviteToken}),503,'COMPANY_MODULE_DISABLED','a company invitation waits while the module is off');
+    assert.equal((await good('solo','/invitations/accept','POST',{token:soloInv.developmentInviteToken})).kind,'INDIVIDUAL','an ordinary workspace invitation still works');
+   }finally{process.env.COMPANY_MODULE_ENABLED='true';}
+   assert.equal(await db.membership.count({where:{workspaceId:company.id,userId:ids.late}}),0,'nobody joined');
+   assert.equal(await db.companyMemberSettings.count({where:{workspaceId:company.id,userId:ids.late}}),0,'no settings were applied');
+   assert.equal((await good('late','/invitations/accept','POST',{token:inv.developmentInviteToken})).kind,'COMPANY','the same invitation works once the module is on');
+   // ---- D2: campaign and contact edits are audited with field names only.
+   const audits=async action=>db.auditEvent.findMany({where:{workspaceId:company.id,action},orderBy:{createdAt:'asc'}});
+   const before=(await audits('company.campaign.updated')).length;
+   const camp=await good('cm',cp+'/campaigns','POST',{name:'Audit me '+Date.now()});
+   await good('cm',cp+'/campaigns/'+camp.id,'PATCH',{subject:'Secret launch',heading:'Hi',message:'Body text',version:camp.version});
+   let ev=(await audits('company.campaign.updated')).slice(before);
+   assert.equal(ev.length,1);assert.deepEqual(ev[0].metadata.fields,['subject','content']);assert.equal(ev[0].metadata.ownerUserId,undefined,'own campaign');
+   assert.ok(!JSON.stringify(ev[0].metadata).includes('Secret launch')&&!JSON.stringify(ev[0].metadata).includes('Body text'),'values are never recorded');
+   let cur=await good('cm',cp+'/campaigns/'+camp.id);
+   await good('cm',cp+'/campaigns/'+camp.id,'PATCH',{subject:'Secret launch',heading:'Hi',message:'Body text',version:cur.version});
+   assert.equal((await audits('company.campaign.updated')).length-before,1,'saving unchanged values records nothing');
+   cur=await good('cm',cp+'/campaigns/'+camp.id);
+   await good('admin',cp+'/campaigns/'+camp.id,'PATCH',{subject:'Changed by Ada',version:cur.version});
+   ev=(await audits('company.campaign.updated')).slice(before);
+   assert.equal(ev.length,2);assert.equal(ev[1].actorUserId,ids.admin);assert.equal(ev[1].metadata.ownerUserId,ids.cm,'editing someone else’s campaign names its owner');assert.deepEqual(ev[1].metadata.fields,['subject']);
+   const acts=JSON.stringify(await good('owner',cp+'/activity'));
+   assert.match(acts,/changed the subject and the message of the campaign “Audit me/);assert.match(acts,/changed the subject of Cleo Manager’s campaign/);
+   await resetLimits();const contact=await good('cm',cp+'/contacts','POST',{email:'d2-contact@example.test',firstName:'Old',...ok});
+   await good('cm',cp+'/contacts/'+contact.id,'PATCH',{firstName:'New',lastName:null});
+   const cev=(await audits('company.contact.updated')).filter(e=>e.metadata.contactId===contact.id);
+   assert.equal(cev.length,1);assert.deepEqual(cev[0].metadata.fields,['firstName'],'only what really changed');assert.ok(!JSON.stringify(cev[0].metadata).includes('d2-contact'),'no address recorded');
+   // ---- D3: only the list's owner or the company Owner stops sharing a list.
+   const name='D3 shared '+Date.now();
+   const shared=await good('admin2',cp+'/lists','POST',{name,kind:'ALL',visibility:'COMPANY'});
+   const flag=async a=>(await good(a,cp+'/lists')).lists.find(l=>l.id===shared.id);
+   assert.deepEqual([(await flag('admin')).canUnshare,(await flag('owner')).canUnshare,(await flag('admin2')).canUnshare],[false,true,true]);
+   status(await request('admin',cp+'/lists/'+shared.id+'/visibility','POST',{visibility:'PRIVATE'}),403,'LIST_UNSHARE_OWNER_ONLY','an Administrator cannot unshare another Administrator’s list');
+   assert.equal((await db.segment.findUniqueOrThrow({where:{id:shared.id}})).visibility,'COMPANY');
+   await good('owner',cp+'/lists/'+shared.id+'/visibility','POST',{visibility:'PRIVATE'});
+   await good('admin2',cp+'/lists/'+shared.id+'/visibility','POST',{visibility:'COMPANY'});
+   await good('admin2',cp+'/lists/'+shared.id+'/visibility','POST',{visibility:'PRIVATE'});
+   // ---- D4: the engine needs both people to hold a sending role, and a role change revokes the permissions on record.
+   const use=cp+'/contacts/campaign-use';
+   const list=(await good('cm',cp+'/lists')).lists.find(l=>l.name==='Cleo everyone');
+   const g=await good('cm',use,'POST',{listId:list.id,userId:ids.admin2,confirm:true});
+   assert.ok(await rules.contactUseGranted(db,company.id,ids.cm,ids.admin2,list.id));
+   await db.membership.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{role:'EDITOR'}});
+   try{
+    assert.equal(await rules.contactUseGranted(db,company.id,ids.cm,ids.admin2,list.id),null,'a list owner without a sending role authorizes nobody');
+    assert.equal(await rules.companyListAccess(db,company.id,list.id,ids.cm,ids.cm,ids.admin2,ids.cm),'NOT_SHARED');
+   }finally{await db.membership.update({where:{workspaceId_userId:{workspaceId:company.id,userId:ids.cm}},data:{role:'CAMPAIGN_MANAGER'}});}
+   await good('cm',use+'/'+g.id+'/revoke','POST');
+   await member('lm','Lia Lister');await member('gm','Gus Granted');
+   const lmList=await good('lm',cp+'/lists','POST',{name:'D4 '+Date.now(),kind:'ALL'});
+   const fromLm=await good('lm',use,'POST',{listId:lmList.id,userId:ids.admin,confirm:true});
+   const toGm=await good('cm',use,'POST',{listId:list.id,userId:ids.gm,confirm:true});
+   const keep=await good('cm',use,'POST',{listId:list.id,userId:ids.admin,confirm:true});
+   await good('admin',cp+'/employees/'+ids.lm+'/role','POST',{role:'ANALYST'});
+   await good('admin',cp+'/employees/'+ids.gm+'/role','POST',{role:'EDITOR'});
+   const grant=id=>db.companyContactUseGrant.findUniqueOrThrow({where:{id}});
+   assert.equal((await grant(fromLm.id)).revokeReason,'MEMBER_ROLE_CHANGED','a demoted list owner’s permissions end');
+   assert.equal((await grant(toGm.id)).revokeReason,'MEMBER_ROLE_CHANGED','a demoted grantee’s permissions end');
+   assert.equal((await grant(keep.id)).revokedAt,null,'unrelated permissions stay');
+   const roleEv=(await audits('company.employee.role_changed')).filter(e=>e.metadata.userId===ids.lm);
+   assert.equal(roleEv.at(-1).metadata.campaignUseRevoked,1,'the role change records how many permissions ended');
+   await good('admin',cp+'/employees/'+ids.lm+'/role','POST',{role:'CAMPAIGN_MANAGER'});
+   assert.equal(await rules.contactUseGranted(db,company.id,ids.lm,ids.admin,lmList.id),null,'promotion again does not bring a permission back');
+   await good('cm',use+'/'+keep.id+'/revoke','POST');
+  });
  }finally{await app.close();}
 });

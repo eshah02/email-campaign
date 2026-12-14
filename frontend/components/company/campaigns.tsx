@@ -12,7 +12,7 @@ type Approval = { status: string; requestedBy: Person | null; reviewedBy: Person
 type Detail = { id: string; name: string; subject: string; senderName: string; senderAddressId: string | null; segmentId: string | null; notice?: string | null; listBlocked?: boolean; sendingPaused?: boolean; schedule?: { armed: boolean; overdue: boolean } | null; status: string; statusText: string; version: number; scheduledAt: string | null; visibility: 'PRIVATE' | 'COMPANY'; owner: Person | null; mine: boolean; heading: string; message: string; collaborators: Person[]; approvals: Approval[]; rights: Rights };
 type Options = { addresses: { id: string; email: string; displayName: string; mine: boolean }[]; lists: { id: string; name: string; mine?: boolean; visibility?: string; ownerName?: string | null }[]; people: Person[] };
 type Inbox = { items: { campaignId: string; name: string; subject: string; owner: Person | null; requestedBy: Person | null; requestedAt: string }[] };
-type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canAddContacts: boolean };
+type List = { id: string; name: string; description: string; visibility: 'PRIVATE' | 'COMPANY'; kind: 'MANUAL' | 'ALL'; canReceive: number; owner: Person | null; mine: boolean; canManage: boolean; canShare: boolean; canUnshare?: boolean; canAddContacts: boolean };
 
 type Preview = { subject: string; preheader: string; senderName: string; senderEmail: string; html: string; plainText: string; personalFields: string[] };
 const c = copy.campaigns, e = copy.editor;
@@ -239,7 +239,7 @@ export function ListsView({ companyId, canUsePlan, isAdmin, onOpenContacts }: { 
         <div className="company-actions">
           {l.canAddContacts && onOpenContacts && <button className="button button-ghost" onClick={() => onOpenContacts(l.id)} aria-label={`${t.openContacts}: ${l.name}`}>{t.openContacts}</button>}
           {l.canShare && l.visibility === 'PRIVATE' && <button className="button button-ghost" disabled={!!busy} title={t.shareHelp} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: 'COMPANY' })), copy.saved)} aria-label={`${t.shareCompany}: ${l.name}`}>{t.shareCompany}</button>}
-          {isAdmin && l.visibility === 'COMPANY' && <button className="button button-ghost" disabled={!!busy} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: 'PRIVATE' })), copy.saved)} aria-label={`${t.makePrivate}: ${l.name}`}>{t.makePrivate}</button>}
+          {isAdmin && l.canUnshare && l.visibility === 'COMPANY' && <button className="button button-ghost" disabled={!!busy} onClick={() => run(l.id, () => companyApi(`${base}/${l.id}/visibility`, send('POST', { visibility: 'PRIVATE' })), copy.saved)} aria-label={`${t.makePrivate}: ${l.name}`}>{t.makePrivate}</button>}
         </div>
       </li>)}</ul>
       <p className="muted"><small>{t.privateNote}</small></p>

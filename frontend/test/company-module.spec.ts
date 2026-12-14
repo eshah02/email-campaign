@@ -494,7 +494,7 @@ test('Recipient lists: an admin creates a list of chosen people and shares it; l
   domainApi:async(m,p,body)=>{
    const b=`/api/company/${CID}/lists`;
    if(p===b&&m==='GET')return {json:{lists}};
-   if(p===b&&m==='POST'){lists=[{id:'l1',name:body.name,description:'',visibility:'PRIVATE',kind:body.kind,canReceive:0,owner:{userId:'u1',name:'Owner'},mine:true,canManage:true,canShare:true,canAddContacts:body.kind==='MANUAL'},{id:'l2',name:'Sales leads',description:'',visibility:'PRIVATE',kind:'ALL',canReceive:12,owner:{userId:'u2',name:'Jane'},mine:false,canManage:true,canShare:false,canAddContacts:false}];return {status:201,json:lists[0]};}
+   if(p===b&&m==='POST'){lists=[{id:'l1',name:body.name,description:'',visibility:'PRIVATE',kind:body.kind,canReceive:0,owner:{userId:'u1',name:'Owner'},mine:true,canManage:true,canShare:true,canUnshare:true,canAddContacts:body.kind==='MANUAL'},{id:'l2',name:'Sales leads',description:'',visibility:'PRIVATE',kind:'ALL',canReceive:12,owner:{userId:'u2',name:'Jane'},mine:false,canManage:true,canShare:false,canUnshare:false,canAddContacts:false}];return {status:201,json:lists[0]};}
    if(p===b+'/l1/visibility'){lists=[{...lists[0],visibility:body.visibility},lists[1]];return {json:lists[0]};}
    return null;
   }});

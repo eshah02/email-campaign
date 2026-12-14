@@ -57,6 +57,8 @@ No path sends while the suspension is on.
 
 ### Confirmed defects (low; none can send while the module is off or the suspension is on)
 
+**Status (2026-12-15):** D1, D2 (campaign and contact edits) and D4 are fixed, and D3 is decided, on branch `fix/company-activation-defects`. Regression test: `company-phase-c-postgres` C21. Do-not-email audit rows still carry no address (deliberate, D-C7).
+
 | Id | Finding | Location | Fix |
 |---|---|---|---|
 | D1 | Accepting an invitation ignores the module flag: an invitation issued while the flag was on can still be accepted after it is turned off, creating an active company membership and settings. Sending is still refused. | `saas.controller.ts:153-172` (no `requireModule`) | Return 503 for company invitations while the flag is off, or expire pending company invitations when it is switched off |
@@ -75,7 +77,7 @@ No path sends while the suspension is on.
 1. Staging checks V1–V23 have never been run (staging has no users). Add a V-check for F3.
 2. Signed-in production verification (see the dependencies report, section A).
 3. Usability sessions have not been held.
-4. Fix D1, D2 and D4, or record decisions for them; decide D3, S2 (allowlist or accept) and S3.
+4. ~~Fix D1, D2 and D4; decide D3~~ (done on `fix/company-activation-defects`, pending merge). Still to decide: S2 (allowlist or accept) and S3.
 5. Monitoring: company-specific alerting, such as `COMPANY_*` pause reasons and entitlement-grant expiry.
 6. No end-to-end company send through the real provider has ever been done. This needs the platform suspension lifted, which is a separate decision.
 
@@ -87,9 +89,7 @@ No path sends while the suspension is on.
   - `frontend/test/company-module.spec.ts` (37 in the company Playwright configuration).
 - **Last run:** all passed on 2026-12-14 at this code.
 - **To add:**
-  - invitation acceptance with the flag off (D1);
-  - audit events (D2);
-  - owner demotion with an active F3 grant (D4);
+  - ~~invitation acceptance with the flag off (D1); audit events (D2); list un-sharing (D3); owner or grantee demotion with an active F3 grant (D4)~~: added as C21;
   - a concurrent revoke-versus-claim test (S1);
   - revoking the entitlement mid-send pauses a running job;
   - a staging F3 check.
