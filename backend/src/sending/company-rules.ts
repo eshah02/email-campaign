@@ -85,14 +85,16 @@ export function companyListOwner(filter: any): string | null {
 /** F3: roles that may hold a campaign-use grant (the roles that can send). */
 export const CAMPAIGN_USE_ROLES: ('OWNER' | 'ADMIN' | 'CAMPAIGN_MANAGER')[] = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'];
 /** F3 (2026-12-14): whether `actor` holds an active, explicit campaign-use grant from `listOwner` for list `segmentId`.
- *  Sharing contacts (R-14) is read-only and never counts. Both people must still be active members, and the grantee
- *  must still hold a sending role; a revoked grant counts from the next check on. */
+ *  Sharing contacts (R-14) is read-only and never counts. Both people must still be active members and both must still
+ *  hold a sending role (activation review D4: a list owner demoted to Editor or Analyst no longer authorizes anyone);
+ *  a revoked grant counts from the next check on. */
 export async function contactUseGranted(tx: Tx, workspaceId: string, listOwner: string, actor: string, segmentId: string) {
   const g = await tx.companyContactUseGrant.findFirst({ where: { workspaceId, ownerUserId: listOwner, granteeUserId: actor, segmentId, revokedAt: null }, select: { id: true } });
   if (!g) return null;
   const ms: any[] = await tx.membership.findMany({ where: { workspaceId, userId: { in: [listOwner, actor] } }, select: { userId: true, status: true, role: true } });
   const owner = ms.find(m => m.userId === listOwner), grantee = ms.find(m => m.userId === actor);
-  return owner?.status === 'ACTIVE' && grantee?.status === 'ACTIVE' && (CAMPAIGN_USE_ROLES as string[]).includes(grantee.role) ? g.id as string : null;
+  const sends = (m: any) => m?.status === 'ACTIVE' && (CAMPAIGN_USE_ROLES as string[]).includes(m.role);
+  return sends(owner) && sends(grantee) ? g.id as string : null;
 }
 /** R-14: the active members of a company who currently share their private contacts. */
 export async function sharedContactOwners(tx: Tx, workspaceId: string): Promise<string[]> {

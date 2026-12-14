@@ -7,6 +7,8 @@ const count = (n: unknown) => n === 1 ? '1 contact' : `${typeof n === 'number' ?
 const campaign = (m: any) => typeof m?.campaignName === 'string' && m.campaignName ? `the campaign “${m.campaignName}”` : 'a campaign';
 // Older records say EMPLOYEE (the pre-Phase C name for a Campaign Manager).
 const role = (r: unknown) => ({ OWNER: 'the owner', ADMIN: 'an admin', CAMPAIGN_MANAGER: 'a campaign manager', EMPLOYEE: 'a campaign manager', EDITOR: 'an editor', ANALYST: 'an analyst' } as Record<string, string>)[String(r)] || 'a member';
+const FIELD_NAMES: Record<string, string> = { name: 'the name', subject: 'the subject', preheader: 'the preview text', senderName: 'the sender name', replyTo: 'the reply-to address', senderAddressId: 'the sender address', segmentId: 'the recipient list', content: 'the message' };
+const fieldList = (f: unknown) => { const l = Array.isArray(f) ? f.map(k => FIELD_NAMES[k] ?? 'a setting') : []; return l.length ? (l.length === 1 ? l[0] : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`) : 'the settings'; };
 const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'a later date';
 
 export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => string> = {
@@ -40,6 +42,7 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.contacts.lock_duplicates_resolved': (a, m, n) => `${a} dealt with the addresses ${n.person(m?.releasedTo)} already had from the locked contacts of ${n.person(m?.userId)}: ${count(m?.moved)} moved, ${Number(m?.merged) || 0} joined their own contacts.`,
   'company.policy.updated': a => `${a} changed the company sending rules.`,
   'company.campaign.created': a => `${a} started a new campaign.`,
+  'company.campaign.updated': (a, m, n) => `${a} changed ${fieldList(m?.fields)} of ${m?.ownerUserId ? `${n.person(m.ownerUserId)}’s campaign` : campaign(m)}${m?.ownerUserId && m?.campaignName ? ` “${m.campaignName}”` : ''}.`,
   'company.campaign.visibility_changed': (a, m) => m?.visibility === 'COMPANY' ? `${a} shared a campaign with the whole company.` : `${a} made a campaign private.`,
   'company.campaign.collaborator_added': (a, m, n) => `${a} added ${n.person(m?.userId)} to a campaign.`,
   'company.campaign.collaborator_removed': (a, m, n) => `${a} removed ${n.person(m?.userId)} from a campaign.`,
@@ -59,6 +62,7 @@ export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => 
   'company.list.contacts_added': (a, m) => `${a} added ${count(m?.count)} to ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
   'company.list.contacts_removed': (a, m) => `${a} removed ${count(m?.count)} from ${m?.name ? `the recipient list “${m.name}”` : 'a recipient list'}.`,
   'company.contact.added': a => `${a} added a contact.`,
+  'company.contact.updated': a => `${a} edited a contact’s name.`,
   'company.contacts.sharing_changed': (a, m) => m?.shared ? `${a} let the company owner and administrators view their contacts (view only).` : `${a} stopped sharing their contacts.`,
   'company.contacts.campaign_use_granted': (a, m, n) => `${a} let ${n.person(m?.userId)} send their campaigns to one of their recipient lists.`,
   'company.contacts.campaign_use_revoked': (a, m, n) => `${a} withdrew ${n.person(m?.userId)}’s permission to send to one of their recipient lists.`,

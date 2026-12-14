@@ -11,6 +11,7 @@ import { ADMIN_MANAGED_ROLES, SETTINGS_ROLES, companyRole, requireAdmin, require
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
 import { PREVIEW_LIMITS } from './entitlement';
+import { CAMPAIGN_USE_ROLES } from '../sending/company-rules';
 import { PERSON_CONTACT_CAP, eligibleSuccessor, lockMemberContacts, moveCampaigns, reassignMember, releaseLockedContacts, resolveLockDuplicates } from './contact-lists';
 import { bad, body, flag, uuid, version, whole } from './validate';
 
@@ -223,7 +224,10 @@ export class CompanyEmployeesService {
     }
     // Phase B: only admins may share lists, so a demoted admin's shared lists become private.
     const unshared = role !== 'ADMIN' ? (await this.db.segment.updateMany({ where: { workspaceId: c.workspaceId, ownerUserId: target.userId, visibility: 'COMPANY' }, data: { visibility: 'PRIVATE' } })).count : 0;
-    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: role, ...(unshared ? { listsMadePrivate: unshared } : {}) });
+    // Activation review D4: a person moved to a role that cannot send neither gives nor holds campaign-use
+    // permissions any more. The engine also checks both roles at every dispatch step.
+    const useRevoked = (CAMPAIGN_USE_ROLES as string[]).includes(role) ? 0 : (await this.db.companyContactUseGrant.updateMany({ where: { workspaceId: c.workspaceId, revokedAt: null, OR: [{ ownerUserId: target.userId }, { granteeUserId: target.userId }] }, data: { revokedAt: new Date(), revokedBy: c.userId, revokeReason: 'MEMBER_ROLE_CHANGED' } })).count;
+    await this.company.audit(this.db, c.workspaceId, c.userId, 'employee.role_changed', { userId: target.userId, from: companyRole(target.role), to: role, ...(unshared ? { listsMadePrivate: unshared } : {}), ...(useRevoked ? { campaignUseRevoked: useRevoked } : {}) });
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
 

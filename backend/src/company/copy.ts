@@ -144,6 +144,7 @@ export const companyCopy = {
   listKindInvalid: 'Choose what the list contains: all of your contacts, or only the people you choose.',
   listShareAdminOnly: 'Only company admins can share a recipient list with the company. Your lists stay private to you.',
   listShareOwnOnly: 'You can only share your own recipient lists. Sharing someone else’s list would let others send to their contacts.',
+  listUnshareOwnerOnly: 'Only the person who shared this list or the company owner can stop sharing it.',
   manualListOnly: 'Choose one of your own lists that you add people to yourself.',
   // Contacts and the do-not-email list
   noContactPermission: 'You do not have permission to add or import contacts yet. Ask a company admin.',
