@@ -342,6 +342,23 @@ test('keyboard only: open, enter domain, move through steps, copy, select provid
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(cta).toBeFocused();
 });
 
+// Regression (CI run #45): after "Continue with guided setup" the wizard used to stay busy until the
+// dashboard behind the dialog had refreshed, so "Check my records" looked ready but silently ignored
+// Enter/click. Hold that refresh and prove the wizard reacts immediately.
+test('domain setup controls work while the dashboard behind the dialog is still refreshing',async({page})=>{
+ await fixture(page,false,'RESEND',true);let checks=0,added=false,domainLoads=0,release=()=>{};const held=new Promise<void>(r=>{release=r});
+ await routeSetup(page,kind=>{if(kind==='start')added=true;return kind==='check'?setupStatus(1):setupStatus(0)},async()=>{checks++});
+ await page.route('**/api/workspaces/qa/sending/domains',async route=>{if(added&&route.request().method()==='GET'){domainLoads++;await held}return route.fallback()});
+ await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
+ await expect(dialog.getByText('Step 2 of 8: Verify ownership')).toBeVisible();await expect.poll(()=>domainLoads).toBeGreaterThan(0);
+ await dialog.getByRole('button',{name:'I’ve added it, check now',exact:true}).click();await expect(dialog.getByText('Step 4 of 8: Check your records')).toBeVisible();
+ const check=dialog.getByRole('button',{name:'Check my records',exact:true});await expect(check).not.toHaveAttribute('aria-disabled','true');
+ await check.focus();await page.keyboard.press('Enter');
+ await expect.poll(()=>checks,{timeout:3000}).toBe(1);await expect(dialog.getByRole('region',{name:'Needs fixing'})).toBeVisible();
+ release();await expect(dialog.getByRole('button',{name:/^Check again in \d+s$/})).toBeVisible();expect(checks).toBe(1);
+});
+
 // ---- Phase 7B manual DNS provider fallback when automatic detection fails ----
 test('provider detection failure: general steps preselected, manual choice works, kept across steps, no provider link',async({page})=>{
  await fixture(page,false,'RESEND',true);const failed={id:'other',name:'Your DNS provider',url:null,automaticAvailable:false};let checked=false;

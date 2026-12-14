@@ -29,7 +29,9 @@ export function DomainOnboarding({workspaceId,domainId,onClose,onChange}:{worksp
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[base,domainId]);
   useEffect(()=>{panel.current?.focus()},[step]);
-  async function run(work:()=>Promise<void>){if(busy)return;setBusy(true);setError('');setNotice('');try{await work();await onChange()}catch(e){setError(friendlyError((e as Error).message))}finally{setBusy(false)}}
+  // `busy` covers only the wizard's own request. The dashboard behind the dialog refreshes afterwards:
+  // holding `busy` through that refresh left controls looking ready while they ignored Enter and clicks.
+  async function run(work:()=>Promise<void>){if(busy)return;setBusy(true);setError('');setNotice('');let ok=false;try{await work();ok=true}catch(e){setError(friendlyError((e as Error).message))}finally{setBusy(false)}if(ok)await onChange().catch(e=>setError(friendlyError((e as Error).message)))}
   async function start(e:FormEvent<HTMLFormElement>){e.preventDefault();const domain=String(new FormData(e.currentTarget).get('domain')||'');await run(async()=>show(await api(base+'/onboarding',{method:'POST',body:JSON.stringify({domain})})));}
   // Shared by the manual button and automatic checks; never throws.
   const check=useCallback(async()=>{
