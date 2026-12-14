@@ -15,17 +15,18 @@ suspension: every automated probe is an anonymous GET, and every query is read-o
 | Database readiness, bypassing Vercel | `/api/health/ready` on the Railway domain | 200, `"database":"ok"` |
 | Authentication still enforced | `/api/auth/me` signed out | 401 |
 
-Each check is retried three times, 20 seconds apart, before it counts as failed. A failure opens
-an issue labelled `production-alert` (or comments on the open one); GitHub emails repository
-watchers. When all checks pass again, the workflow comments and closes the issue.
+Each check is retried three times (15 s timeout per attempt, 15 s apart) before it counts as failed.
 
-**Safe alert test:** Actions → Production monitor → Run workflow → tick *simulate_failure*. It adds
-one check against a URL that cannot exist, so an issue titled "Production monitor: test alert" is
-opened. The next normal run closes it. Production is not touched.
+- **Real failure:** opens an issue labelled `production-alert`, or comments on the open one. GitHub emails repository watchers. The run is also marked failed.
+- **Recovery:** when all checks pass again, the workflow comments on that issue and closes it.
+- **Probe step crashes, times out or reports nothing:** treated as a real failure. The alert step runs with `if: always()`, the probe step is capped at 10 minutes (worst case is about 375 s) and the job at 15.
+- **GitHub API trouble:** rate limits (403/429) and server errors are retried up to 4 times. If an alert still cannot be written, the run fails with the reason, so an alert is never dropped silently. If the open-alert lookup fails, a new issue is opened rather than risk dropping the alert.
 
-The workflow only runs once it is on `main` (scheduled and manual workflows must exist on the
-default branch). Cost: about 720 Actions minutes a month, inside the free private-repository
-allowance; with GitHub's default $0 spending limit it cannot create a charge.
+**Safe alert test:** Actions → Production monitor → Run workflow → tick *simulate_failure*. The real checks run as usual. In addition, an issue titled "Production monitor: test alert (safe to ignore)" is opened with the separate label `production-alert-test` and closed in the same run. GitHub still emails the notification. A real outage is never filed under a test issue, and production is not touched.
+
+The workflow only runs once it is on `main` (scheduled and manual workflows must exist on the default branch).
+
+**Cost:** about 720 Actions minutes a month. The free private-repository allowance is 2,000 minutes, shared with CI. With GitHub's default $0 spending limit it cannot create a charge, but if the allowance runs out, CI also stops until the next month. Check Settings → Billing → Actions usage after the first weeks and reduce the schedule if needed.
 
 ## What needs an account the owner must create or connect
 
