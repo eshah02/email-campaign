@@ -11,9 +11,13 @@
 --   - columns whose name looks sensitive lose SELECT (covers a rename to a sensitive name).
 -- Only tables in schema public are touched; nothing is granted on any other schema.
 --
--- Fail-safe: every error inside the trigger is turned into a WARNING, so it can never make a
--- migration fail. It runs as the user issuing the DDL (no SECURITY DEFINER): when that user may
--- not grant on the table, it only warns. Re-running readonly-roles.sql remains the full reset.
+-- Fail-safe: errors inside the trigger become a WARNING, so a failed grant does not make a
+-- migration fail. Exception: a query cancellation (statement_timeout, pg_cancel_backend) is not
+-- caught by WHEN OTHERS and still aborts the statement, as it would without the trigger; the
+-- trigger only does catalogue lookups and GRANTs on a table the DDL already holds locked, so this
+-- is not expected in practice. It runs as the user issuing the DDL (no SECURITY DEFINER): when
+-- that user may not grant on the table, it only warns. Re-running readonly-roles.sql remains the
+-- full reset.
 --
 -- Remove with:  DROP EVENT TRIGGER IF EXISTS emailgenz_readonly_autogrant;
 --               DROP SCHEMA IF EXISTS emailgenz_ops CASCADE;
@@ -33,7 +37,7 @@ DECLARE
   t record;
   grant_cols text;
   revoke_cols text;
-  sensitive constant text := '(hash|secret|token|password|ciphertext|encrypted|credential|verifier)';
+  sensitive constant text := '(hash|secret|token|password|ciphertext|encrypted|credential|verifier|private_?key|api_?key|signing_?key|access_?key|^otp|otp$|otp_?code|^pin($|_)|pin$|pin_?code)';
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'emailgenz_readonly') THEN
     RETURN;

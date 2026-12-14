@@ -58,7 +58,11 @@ DECLARE
   t record;
   cols text;
   hidden text;
-  sensitive constant text := '(hash|secret|token|password|ciphertext|encrypted|credential|verifier)';
+  -- Column names treated as secrets. Keep IDENTICAL in sql/readonly-autogrant.sql,
+  -- readonly-verify.cjs and readonly-role-drill.cjs (the drill checks this). Targeted on purpose:
+  -- a bare 'key' would hide business columns such as Contact.ownerKey or idempotencyKey, and a
+  -- bare 'pin'/'otp' would hide 'mapping' or 'footprint'.
+  sensitive constant text := '(hash|secret|token|password|ciphertext|encrypted|credential|verifier|private_?key|api_?key|signing_?key|access_?key|^otp|otp$|otp_?code|^pin($|_)|pin$|pin_?code)';
 BEGIN
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO emailgenz_readonly, emailgenz_backup', current_database());
   GRANT USAGE ON SCHEMA public TO emailgenz_readonly;
