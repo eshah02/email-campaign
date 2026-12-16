@@ -18,12 +18,12 @@ test('module switch is off unless COMPANY_MODULE_ENABLED is exactly true',()=>{
 
 test('entitlement resolves only an unrevoked grant inside its window and drops unknown features',async()=>{
   let where;const now=new Date('2026-12-07T00:00:00Z');
-  const db={companyEntitlementGrant:{findFirst:async q=>{where=q.where;return {id:'g',source:'INTERNAL_PREVIEW',features:['company.access','company.sending','billing.free'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:500,expiresAt:new Date('2027-01-01')};}}};
+  const db={subscription:{findMany:async()=>[]},companyEntitlementGrant:{findFirst:async q=>{where=q.where;return {id:'g',source:'INTERNAL_PREVIEW',features:['company.access','company.sending','billing.free'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:500,expiresAt:new Date('2027-01-01')};}}};
   const e=await E.resolveEntitlement(db,'w',now);
   assert.deepEqual(where,{workspaceId:'w',revokedAt:null,startsAt:{lte:now},expiresAt:{gt:now}});
   assert.equal(e.active,true);assert.equal(e.source,'INTERNAL_PREVIEW');assert.deepEqual(e.features,['company.access','company.sending']);
   assert.equal(E.hasFeature(e,'company.sending'),true);assert.equal(E.hasFeature(e,'company.domains'),false);
-  const none=await E.resolveEntitlement({companyEntitlementGrant:{findFirst:async()=>null}},'w');
+  const none=await E.resolveEntitlement({subscription:{findMany:async()=>[]},companyEntitlementGrant:{findFirst:async()=>null}},'w');
   assert.equal(none.active,false);assert.equal(none.source,'NONE');
   const p=throwsWith(()=>E.requireFeature(none,'company.access'),'COMPANY_PLAN_REQUIRED',403);assert.equal(p.message,companyCopy.planRequired);
   assert.equal('reason' in E.entitlementSummary(e),false);assert.equal('grantId' in E.entitlementSummary(e),false);
@@ -78,13 +78,13 @@ test('company context hides non-members, inactive members and individual workspa
   try{
     const id='00000000-0000-4000-8000-000000000001',grants={findFirst:async()=>null};
     const rows=[null,{status:'SUSPENDED',role:'CAMPAIGN_MANAGER',workspace:{kind:'COMPANY'}},{status:'ACTIVE',role:'OWNER',workspace:{kind:'INDIVIDUAL'}}];
-    for(const row of rows){await assert.rejects(A.companyContext({membership:{findUnique:async()=>row},companyEntitlementGrant:grants},id,'u'),e=>status(e)===404&&payload(e).message===companyCopy.companyNotFound);}
+    for(const row of rows){await assert.rejects(A.companyContext({membership:{findUnique:async()=>row},subscription:{findMany:async()=>[]},companyEntitlementGrant:grants},id,'u'),e=>status(e)===404&&payload(e).message===companyCopy.companyNotFound);}
     await assert.rejects(A.companyContext({},'not-a-uuid','u'),e=>status(e)===404);
     for(const role of ['CAMPAIGN_MANAGER','EDITOR','ANALYST']){
-      const c=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role,workspace:{kind:'COMPANY'}})},companyEntitlementGrant:grants},id,'u');
+      const c=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role,workspace:{kind:'COMPANY'}})},subscription:{findMany:async()=>[]},companyEntitlementGrant:grants},id,'u');
       assert.equal(c.role,role);assert.equal(c.isAdmin,false);assert.equal(c.isOwner,false);assert.equal(c.entitlement.active,false);
     }
-    const o=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role:'OWNER',workspace:{kind:'COMPANY'}})},companyEntitlementGrant:grants},id,'u');
+    const o=await A.companyContext({membership:{findUnique:async()=>({status:'ACTIVE',role:'OWNER',workspace:{kind:'COMPANY'}})},subscription:{findMany:async()=>[]},companyEntitlementGrant:grants},id,'u');
     assert.equal(o.isAdmin,true);assert.equal(o.isOwner,true);
     process.env.COMPANY_MODULE_ENABLED='false';
     await assert.rejects(A.companyContext({},id,'u'),e=>status(e)===503&&payload(e).code==='COMPANY_MODULE_DISABLED');

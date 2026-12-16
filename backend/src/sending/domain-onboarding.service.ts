@@ -12,6 +12,7 @@ import { absoluteRecordName, classifySpf, dnsTxt } from './domain-dns';
 import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
 import { resendEvents } from './resend-campaign';
 import { confirmationSuspension } from './sender-confirmation';
+import { assertNewProviderDomainAllowed } from '../billing/domain-capacity';
 
 export class DomainOnboardingService {
   discover=discoverDnsProvider;
@@ -152,6 +153,9 @@ export class DomainOnboardingService {
         let created:any=await this.existingProviderDomain(binding);
         await ownershipCurrent();
         if(!created){
+          // Billing core (PR1): a new domain in EmailGenZ's campaign Resend account needs a Domain Sending entitlement
+          // and free, verified account capacity. Checked before anything is submitted; existing domains are unaffected.
+          await assertNewProviderDomainAllowed(this.db,this.provider,w,()=>this.pauseProvider());
           await update({phase:'DOMAIN_IN_FLIGHT',lastError:null});
           await this.pauseProvider();
           try{created=await this.provider.request('/domains','POST',{name:d.domain,capabilities:{sending:'enabled',receiving:'disabled'}})}catch(e){

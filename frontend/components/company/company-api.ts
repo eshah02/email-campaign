@@ -25,7 +25,8 @@ function refuse(status: number, data: any): never {
   if (status === 401) throw new CompanyApiError(SESSION_ENDED, 401, 'SESSION_ENDED');
   if ([502, 503, 504].includes(status) && !data?.code) throw new CompanyApiError(UNAVAILABLE, status);
   const message = typeof data?.message === 'string' && data.message.length <= 500 ? data.message : GENERIC;
-  throw new CompanyApiError(message, status, typeof data?.code === 'string' ? data.code : undefined);
+  const nested = Array.isArray(data?.errors) ? data.errors.find((item: any) => typeof item?.code === 'string')?.code : undefined;
+  throw new CompanyApiError(message, status, typeof data?.code === 'string' ? data.code : nested);
 }
 
 /** Downloads a file (for example a CSV report) and saves it with the server's file name. Returns that name. */

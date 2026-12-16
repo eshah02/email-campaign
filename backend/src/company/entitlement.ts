@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 import { companyCopy } from './copy';
 import { stagingOnlySwitch, type StagingSwitch } from '../staging-only';
+import { companyPlan } from '../billing/entitlements';
+import { companyPlanMaxDomains, sendingCaps } from '../billing/catalog';
 
 // Company Plan entitlements. Today the only source is an INTERNAL_PREVIEW grant issued by a
 // platform administrator. Phase D adds a PLAN source here; callers do not change.
@@ -32,6 +34,14 @@ export function staffSenderConfirmation(env: NodeJS.ProcessEnv = process.env): S
 }
 
 export async function resolveEntitlement(db: any, workspaceId: string, now = new Date()): Promise<Entitlement> {
+  // Billing core (PR1): a paid Company Standard or Company Unlimited subscription is the PLAN source. It gives every
+  // company feature, the plan's member limit (10, or none) and the configured company sending caps. A staff-issued
+  // INTERNAL_PREVIEW grant still works when there is no paid plan.
+  const plan = await companyPlan(db, workspaceId, now);
+  if (plan.active) {
+    const caps = sendingCaps('COMPANY');
+    return { active: true, source: 'PLAN', features: [...COMPANY_FEATURES], maxEmployees: plan.memberLimit, maxDomains: companyPlanMaxDomains(), dailySendLimit: caps.daily, monthlySendLimit: caps.monthly, expiresAt: null, grantId: null };
+  }
   const grant = await db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: now }, expiresAt: { gt: now } }, orderBy: { expiresAt: 'desc' } });
   if (!grant) return NO_ENTITLEMENT;
   return {
@@ -45,6 +55,13 @@ export async function resolveEntitlement(db: any, workspaceId: string, now = new
     expiresAt: grant.expiresAt,
     grantId: grant.id,
   };
+}
+
+/** Seat limit. PLAN: the plan's limit, where null means no member limit (Company Unlimited). Early-access grants keep
+ *  their existing default when no limit was set. */
+export function seatLimit(e: Entitlement): number | null {
+  if (e.source === 'PLAN') return e.maxEmployees;
+  return e.maxEmployees ?? PREVIEW_LIMITS.maxEmployees;
 }
 
 export function hasFeature(e: Entitlement, feature: CompanyFeature) { return e.active && e.features.includes(feature); }

@@ -30,7 +30,7 @@ async function fixture(page:Page,{theme='light'}:{theme?:string}={}){
    '/api/workspaces/qa/sending/domains':{items:[{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
    '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/sender-grants':{enforced:false,items:[]},'/api/workspaces/qa/sending/sender-grants/diagnostics':{enforced:false,checkedJobs:0,wouldBlock:0,items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
    '/api/workspaces/qa/analytics/overview':{metrics:[],counts:{},states:{},trend:[],providers:[],campaigns:[],pendingChanges:0},'/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
-   '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},'/api/company/context':{enabled:false,isPlatformStaff:false,companies:[]},
+   '/api/workspaces/qa/billing/entitlements':{methods:{DOMAIN:{name:'Domain Sending',active:true,sources:[{kind:'STANDALONE',product:'DOMAIN'}]},MANAGED:{name:'Managed Sending',active:false,sources:[]},GOOGLE:{name:'Google Sending',active:true,sources:[{kind:'INCLUDED',product:'DOMAIN'}]}}},'/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},'/api/company/context':{enabled:false,isPlatformStaff:false,companies:[]},
   };
   if(!(p in replies))throw Error('Unexpected UI fixture route: '+p);return route.fulfill({json:replies[p]});
  });
@@ -112,7 +112,7 @@ for(const theme of ['light','dark'])for(const width of [375,1280])test(`Audience
 });
 
 // ---------- Add domain dialog ----------
-async function openAddDomain(page:Page,theme='light',width=1280){await page.setViewportSize({width,height:900});const log=await fixture(page,{theme});await page.goto('/#sending');await page.getByRole('button',{name:'Add domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Add domain'});await expect(dialog).toBeVisible();return {log,dialog};}
+async function openAddDomain(page:Page,theme='light',width=1280){await page.setViewportSize({width,height:900});const log=await fixture(page,{theme});await page.goto('/#sending');await page.getByRole('tab',{name:'Domain Management',exact:true}).click();await page.getByRole('button',{name:'Add domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Add domain'});await expect(dialog).toBeVisible();return {log,dialog};}
 
 for(const theme of ['light','dark'])test(`Add domain ${theme}: labels above full-width controls, separate DKIM help, field errors, save and cancel`,async({page})=>{
  const {log,dialog}=await openAddDomain(page,theme);const domain=dialog.getByLabel('Domain name',{exact:true}),dkim=dialog.getByLabel('DKIM selector',{exact:true});

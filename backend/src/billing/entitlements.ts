@@ -1,0 +1,170 @@
+import { productionLike } from '../staging-only';
+import { BILLING_PRODUCTS, COMPANY_PRODUCTS, METHOD_PLAN, PLANS, SENDING_METHODS, sendingCaps, type BillingProduct, type SendingMethod } from './catalog';
+
+// Entitlements are calculated from subscription rows at every check and are never stored. Each sending method
+// lists every source that grants it, so cancelling, failing or expiring one source can only remove that source:
+// anything still granted by another paid source stays available.
+
+export const PAID_STATUSES = ['ACTIVE', 'TRIALING'] as const;
+
+export type SubscriptionRow = {
+  id: string;
+  product: BillingProduct | string | null;
+  status: string;
+  currentPeriodEnd: Date | null;
+  endedAt?: Date | null;
+  cancelAtPeriodEnd?: boolean;
+  cancelAt?: Date | null;
+};
+
+export type EntitlementSource = { kind: 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS'; product: BillingProduct | null; subscriptionId: string | null };
+export type MethodEntitlement = { active: boolean; sources: EntitlementSource[] };
+export type BillingEntitlements = {
+  products: Record<BillingProduct, { active: boolean; subscriptionIds: string[] }>;
+  methods: Record<SendingMethod, MethodEntitlement>;
+  company: { active: boolean; tier: BillingProduct | null; memberLimit: number | null; subscriptionId: string | null };
+};
+
+/** Paid = ACTIVE or TRIALING, not ended, and the paid-through date is still ahead. PAST_DUE, UNPAID,
+ *  INCOMPLETE and CANCELED are never paid, so a failed payment blocks that source immediately. */
+export function isPaid(s: SubscriptionRow, now = new Date()): boolean {
+  return (PAID_STATUSES as readonly string[]).includes(s.status) && !s.endedAt && !!s.currentPeriodEnd && s.currentPeriodEnd.getTime() > now.getTime();
+}
+
+export function calculateEntitlements(subs: SubscriptionRow[], now = new Date(), earlyAccess: { companySending: boolean } = { companySending: false }): BillingEntitlements {
+  const products = Object.fromEntries(BILLING_PRODUCTS.map(p => [p, { active: false, subscriptionIds: [] as string[] }])) as BillingEntitlements['products'];
+  for (const s of subs) {
+    if (!s.product || !(BILLING_PRODUCTS as readonly string[]).includes(s.product) || !isPaid(s, now)) continue;
+    const row = products[s.product as BillingProduct];
+    row.active = true; row.subscriptionIds.push(s.id);
+  }
+  const methods = Object.fromEntries(SENDING_METHODS.map(m => [m, { active: false, sources: [] as EntitlementSource[] }])) as BillingEntitlements['methods'];
+  for (const product of BILLING_PRODUCTS) {
+    const p = products[product];
+    if (!p.active) continue;
+    const plan = PLANS[product];
+    for (const m of plan.includes) methods[m].sources.push({ kind: METHOD_PLAN[m] === product ? 'STANDALONE' : 'INCLUDED', product, subscriptionId: p.subscriptionIds[0] });
+    for (const m of plan.bonus) methods[m].sources.push({ kind: 'INCLUDED', product, subscriptionId: p.subscriptionIds[0] });
+  }
+  // A staff-issued early-access grant with company sending lets that company send through its company domains.
+  if (earlyAccess.companySending) {
+    for (const m of ['DOMAIN', 'GOOGLE'] as SendingMethod[]) methods[m].sources.push({ kind: 'EARLY_ACCESS', product: null, subscriptionId: null });
+  }
+  for (const m of SENDING_METHODS) methods[m].active = methods[m].sources.length > 0;
+  // Both company tiers at once (for example during a portal switch) give the larger one.
+  const tier: BillingProduct | null = products.COMPANY_UNLIMITED.active ? 'COMPANY_UNLIMITED' : products.COMPANY_STANDARD.active ? 'COMPANY_STANDARD' : null;
+  return {
+    products, methods,
+    company: { active: !!tier, tier, memberLimit: tier ? PLANS[tier].memberLimit ?? null : null, subscriptionId: tier ? products[tier].subscriptionIds[0] : null },
+  };
+}
+
+export async function workspaceSubscriptions(db: any, workspaceId: string): Promise<SubscriptionRow[]> {
+  return db.subscription.findMany({ where: { workspaceId, product: { not: null } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true } });
+}
+
+async function earlyAccessCompanySending(db: any, workspaceId: string, now: Date) {
+  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { kind: true } });
+  if (ws?.kind !== 'COMPANY') return false;
+  const grant = await db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: now }, expiresAt: { gt: now } }, orderBy: { expiresAt: 'desc' }, select: { features: true } });
+  return !!grant?.features?.includes('company.sending');
+}
+
+export async function resolveBillingEntitlements(db: any, workspaceId: string, now = new Date()): Promise<BillingEntitlements> {
+  const [subs, early] = await Promise.all([workspaceSubscriptions(db, workspaceId), earlyAccessCompanySending(db, workspaceId, now)]);
+  return calculateEntitlements(subs, now, { companySending: early });
+}
+
+/** Paid company plan for a company workspace, if any (used by the Company & Team entitlement). */
+export async function companyPlan(db: any, workspaceId: string, now = new Date()) {
+  const subs = await db.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true } });
+  return calculateEntitlements(subs, now).company;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Enforcement switch. Enforcement is ON by default everywhere. BILLING_ENFORCEMENT=off is honoured only when the
+// process positively identifies a non-production environment (local, test or a Railway environment not named
+// production). In production the setting is ignored, so it can never be used to bypass billing there.
+// ---------------------------------------------------------------------------------------------
+export type EnforcementState = { enforced: boolean; overrideRequested: boolean; overrideRefused: boolean };
+export function enforcementState(env: NodeJS.ProcessEnv = process.env): EnforcementState {
+  const requested = (env.BILLING_ENFORCEMENT || '').trim().toLowerCase() === 'off';
+  if (!requested) return { enforced: true, overrideRequested: false, overrideRefused: false };
+  const refused = productionLike(env);
+  return { enforced: refused, overrideRequested: true, overrideRefused: refused };
+}
+export function billingEnforced(env: NodeJS.ProcessEnv = process.env) { return enforcementState(env).enforced; }
+
+// ---------------------------------------------------------------------------------------------
+// Sending method of a dispatch job, derived from the sender's connection.
+//   GMAIL                                   -> GOOGLE
+//   RESEND bound to a verified customer domain on EmailGenZ's campaign Resend account -> DOMAIN
+//   SMTP, or RESEND with a customer's own key (no EmailGenZ binding)                  -> LEGACY (retired)
+//   CAPTURE (local, never delivered)        -> null (never blocked)
+// ---------------------------------------------------------------------------------------------
+export type JobMethod = SendingMethod | 'LEGACY' | null;
+export async function jobSendingMethod(tx: any, job: { workspaceId: string; mode: string; relayId: string; relay?: any }): Promise<JobMethod> {
+  const mode = job.relay?.mode ?? job.mode;
+  if (job.mode === 'CAPTURE' || mode === 'CAPTURE') return null;
+  if (job.mode === 'GMAIL' || mode === 'GMAIL') return 'GOOGLE';
+  if (job.mode === 'RESEND' && mode === 'RESEND') {
+    const binding = await tx.managedSendingDomain.findFirst({ where: { relayId: job.relayId, workspaceId: job.workspaceId }, select: { phase: true } });
+    return binding ? 'DOMAIN' : 'LEGACY';
+  }
+  return 'LEGACY';
+}
+
+export const SUBSCRIPTION_REQUIRED_CODES: Record<SendingMethod, string> = {
+  DOMAIN: 'DOMAIN_SENDING_SUBSCRIPTION_REQUIRED',
+  MANAGED: 'MANAGED_SENDING_SUBSCRIPTION_REQUIRED',
+  GOOGLE: 'GOOGLE_SENDING_SUBSCRIPTION_REQUIRED',
+};
+
+type PlanBucket = { key: string; max: number; ms: number; code: string };
+const DAY = 86_400_000, MONTH = 30 * DAY;
+
+/** Sending-cap buckets from an individual plan (company plans use the company buckets). */
+function individualBuckets(workspaceId: string, method: SendingMethod): PlanBucket[] | 'UNCONFIGURED' {
+  if (method === 'GOOGLE') return [];
+  const caps = sendingCaps(method);
+  if (!caps.configured) return 'UNCONFIGURED';
+  const family = method.toLowerCase();
+  return [
+    { key: `plan-${family}-day:${workspaceId}`, max: caps.daily!, ms: DAY, code: 'PLAN_DAILY_LIMIT_REACHED' },
+    { key: `plan-${family}-month:${workspaceId}`, max: caps.monthly!, ms: MONTH, code: 'PLAN_MONTHLY_LIMIT_REACHED' },
+  ];
+}
+
+type BillingCheck = { errors: string[]; method: JobMethod; buckets: PlanBucket[] };
+
+/** The billing step of every dispatch check (send, resume, prepare, claim and the final pre-provider gate). */
+export async function billingDispatchCheck(tx: any, job: any, checkQuota = true): Promise<BillingCheck> {
+  const method = await jobSendingMethod(tx, job);
+  if (method === null || !billingEnforced()) return { errors: [], method, buckets: [] };
+  if (method === 'LEGACY') return { errors: ['LEGACY_CONNECTION_RETIRED'], method, buckets: [] };
+  const ent = await resolveBillingEntitlements(tx, job.workspaceId);
+  if (!ent.methods[method].active) return { errors: [SUBSCRIPTION_REQUIRED_CODES[method]], method, buckets: [] };
+  const errors: string[] = [];
+  let buckets: PlanBucket[] = [];
+  const company = (await tx.workspace.findUnique({ where: { id: job.workspaceId }, select: { kind: true } }))?.kind === 'COMPANY';
+  if (company) {
+    // Company plan caps are applied through the company buckets (company/entitlement.ts). Unset caps fail closed.
+    if (ent.company.active && !sendingCaps('COMPANY').configured) errors.push('PLAN_SENDING_LIMITS_NOT_CONFIGURED');
+  } else {
+    const b = individualBuckets(job.workspaceId, method);
+    if (b === 'UNCONFIGURED') errors.push('PLAN_SENDING_LIMITS_NOT_CONFIGURED'); else buckets = b;
+  }
+  if (checkQuota && buckets.length) {
+    const now = new Date();
+    for (const b of buckets) {
+      const row = await tx.sendRateBucket.findUnique({ where: { key: 'delivery:' + b.key } });
+      if (row && row.resetAt > now && row.count >= b.max && !errors.includes(b.code)) errors.push(b.code);
+    }
+  }
+  return { errors, method, buckets };
+}
+
+/** Plan buckets counted per submitted message by the sending engine's reserve step. */
+export async function planBuckets(tx: any, job: any): Promise<PlanBucket[]> {
+  return (await billingDispatchCheck(tx, job, false)).buckets;
+}

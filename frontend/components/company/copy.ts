@@ -33,7 +33,7 @@ export const copy = {
       'Admins see every campaign and report across the company.',
     ],
     start: 'Set up your company',
-    planNote: 'Company Plans are coming soon. You can set up your company now. Sending features unlock with a Company Plan or early access.',
+    planNote: 'You can set up your company now. Sending features unlock with a Company plan (Company Standard or Company Unlimited) or early access. The company Owner chooses a plan in the Billing tab.',
   },
 
   wizard: {
@@ -78,7 +78,7 @@ export const copy = {
 
   locked: {
     title: 'Sending features are locked',
-    body: 'Your company is set up, but sending features need a Company Plan. Company Plans are coming soon.',
+    body: 'Your company is set up, but sending features need a Company plan (Company Standard or Company Unlimited). The company Owner can choose one in the Billing tab.',
     contact: 'Want to try it early? Contact EmailGenZ to ask for early access.',
     employeeBody: 'Your company does not have access to sending features yet. Please contact your company admin.',
   },
@@ -92,7 +92,7 @@ export const copy = {
     people: (n: number) => `Up to ${n} people`,
   },
 
-  nav: { sendingGroup: 'Campaign sending', configurationGroup: 'Company configuration', overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
+  nav: { billing: 'Billing', sendingGroup: 'Campaign sending', configurationGroup: 'Company configuration', overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
 
   overview: {
     welcome: (name: string) => `Welcome to ${name}`,

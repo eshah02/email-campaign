@@ -22,6 +22,7 @@ import { AnalyticsDashboard } from './analytics/analytics-dashboard';
 import { SendingDashboard } from './sending/sending-dashboard';
 import { MemberAdmin } from './members/member-admin';
 import { CompanyModule } from './company/company-module';
+import { BillingPage } from './billing/billing-page';
 import { copy as companyCopy } from './company/copy';
 
 type User = { id: string; email: string; displayName: string | null };
@@ -58,7 +59,7 @@ const pageTitles: Record<string, string> = {
   contacts: 'Contacts', segments: 'Audience segments', 'advanced-audiences': 'Audience intelligence', tags: 'Tags', verification: 'Email verification', imports: 'Import history',
   campaigns: 'Campaigns', experiments: 'Experiments', optimization: 'Optimization', automations: 'Automations',
   analytics: 'Analytics', deliverability: 'Deliverability center', alerts: 'Health alerts', reputation: 'Sender reputation', suppressions: 'Suppression list',
-  contributors: 'Contributors', settings: 'Workspace settings', company: 'Company Campaign Sending',
+  contributors: 'Contributors', settings: 'Workspace settings', company: 'Company Campaign Sending', billing: 'Plans & billing',
 };
 const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[] = [
   { id: 'overview', label: 'Overview', icon: 'grid', tabs: [{ id: 'overview', label: 'Overview' }] },
@@ -71,7 +72,7 @@ const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[
 ];
 const sectionFor = (page: string) => sections.find(section => section.tabs.some(tab => tab.id === page));
 // Every page id is deep-linkable; '#audience' is a friendly alias for its default tab.
-const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings', 'company']);
+const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings', 'company', 'billing']);
 const routeAliases: Record<string, string> = { audience: 'contacts' };
 
 export default function CampaignDashboard() {
@@ -147,6 +148,8 @@ export default function CampaignDashboard() {
   const [suppressionReason, setSuppressionReason] = useState('manual');
   const [workspaceRole, setWorkspaceRole] = useState('');
   const [accountMenu, setAccountMenu] = useState(false);
+  // Stripe returns to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
+  const [checkout, setCheckout] = useState('');
 
   const workspace = useMemo(() => workspaces.find(item => item.workspace.id === active), [workspaces, active]);
   const canImport = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'].includes(workspace?.role || '');
@@ -156,7 +159,7 @@ export default function CampaignDashboard() {
 
   useEffect(() => {
     const params=new URLSearchParams(window.location.search);if(params.has('postmaster_workspace'))setPostmasterWorkspace(params.get('postmaster_workspace')||'');if(params.has('google_result')){setGoogleReturn({result:params.get('google_result')||'',workspace:params.get('google_workspace')||''});window.history.replaceState(null,'',window.location.pathname+window.location.hash);}
-    const sync = () => { const hash = window.location.hash.slice(1), route = routeAliases[hash] || hash; if (routes.has(route)) setPage(route); };
+    const sync = () => { const [name, query = ''] = window.location.hash.slice(1).split('?'), route = routeAliases[name] || name; const result = new URLSearchParams(query).get('checkout'); if (routes.has(route)) { setCheckout(result === 'success' || result === 'cancelled' ? result : ''); setPage(route); } };
     sync(); window.addEventListener('hashchange', sync); return () => window.removeEventListener('hashchange',sync);
   }, []);
   useEffect(() => { if (page !== 'overview' || window.location.hash) window.history.replaceState(null,'',`#${page}`); }, [page]);
@@ -302,7 +305,7 @@ export default function CampaignDashboard() {
     setCollapsed(next); window.localStorage.setItem('campaignos-sidebar', next ? 'collapsed' : 'expanded');
   }
 
-  function changePage(next: string) { if(next!==page&&unsavedCampaign&&!window.confirm('This editor has unsaved changes. Leave and discard those changes?'))return; window.location.hash=next; setPage(next); setMobileNav(false); setError(''); setNotice(''); }
+  function changePage(next: string) { if(next!==page&&unsavedCampaign&&!window.confirm('This editor has unsaved changes. Leave and discard those changes?'))return; window.location.hash=next; setCheckout(''); setPage(next); setMobileNav(false); setError(''); setNotice(''); }
 
   async function saveContact(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -414,7 +417,7 @@ export default function CampaignDashboard() {
 
   if (!workspace && page === 'company') return <main className="company-standalone">
     <div className="company-standalone-bar"><BrandLogo variant="horizontal" size="md"/><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
-    <CompanyModule onExit={() => changePage('overview')}/>
+    <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>
   </main>;
 
   if (!workspace) return <main className="auth-screen">
@@ -452,6 +455,7 @@ export default function CampaignDashboard() {
       </nav>
       <div className="sidebar-bottom">
         <button className={`nav-link ${page === 'contributors' ? 'active' : ''}`} onClick={() => changePage('contributors')} title={collapsed ? 'Contributors' : undefined}><Icon name="users" />{!collapsed && <span>Contributors</span>}</button>
+        <button className={`nav-link ${page === 'billing' ? 'active' : ''}`} onClick={() => changePage('billing')} title={collapsed ? 'Plans & billing' : undefined}><Icon name="tag" />{!collapsed && <span>Plans & billing</span>}</button>
         <button className={`nav-link ${page === 'settings' ? 'active' : ''}`} onClick={() => changePage('settings')} title={collapsed ? 'Workspace settings' : undefined}><Icon name="settings" />{!collapsed && <span>Workspace settings</span>}</button>
         <div className="user-card"><div className="avatar">{(user.displayName || user.email).slice(0, 1).toUpperCase()}</div>{!collapsed && <div className="user-card-copy"><strong>{user.displayName || user.email.split('@')[0]}</strong><span>{workspaceRole.replace('_', ' ')}</span></div>}{!collapsed && <button className="user-logout" onClick={logout} title="Sign out">↗</button>}</div>
       </div>
@@ -466,8 +470,8 @@ export default function CampaignDashboard() {
       {(error || notice) && <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label="Dismiss message" onClick={() => { setError(''); setNotice(''); }}><Icon name="close" /></button></div>}
       <main className="page-content">
         {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
-        {page === 'company' && <CompanyModule onExit={() => changePage('overview')}/>}
-        {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage sending identities, provider connections, and delivery health.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
+        {page === 'company' && <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>}
+        {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage domains, sender identities, sending methods, and delivery health.' : page === 'billing' ? 'Choose a plan, see what is included, and manage your subscriptions.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
           {page === 'contacts' && canEdit && <button className="button button-primary" onClick={() => { setEditing(null); setModal('contact'); }}><Icon name="plus" />Add contact</button>}
         </div>}
 
@@ -502,7 +506,8 @@ export default function CampaignDashboard() {
         {page === 'onboarding' && <GoogleOnboarding key={active} workspaceId={active} role={workspace.role} callbackResult={googleReturn?.workspace===active||!googleReturn?.workspace?googleReturn?.result:undefined} onNavigate={(target,id)=>{if(id)setOnboardingCampaign({workspace:active,id});changePage(target);}}/>}
         {page === 'automations' && <AutomationDashboard key={active} workspaceId={active} role={workspace.role} onDirtyChange={setUnsavedCampaign} onCampaign={id=>{setOnboardingCampaign({workspace:active,id});changePage('campaigns');}}/>}
         {page === 'campaigns' && <CampaignsDashboard initialCampaignId={onboardingCampaign?.workspace===active?onboardingCampaign.id:undefined} key={active} workspaceId={active} role={workspace.role} userId={user.id} onDirtyChange={setUnsavedCampaign}/>}
-        {page === 'sending' && <SendingDashboard key={active} workspaceId={active} role={workspace.role}/>}
+        {page === 'billing' && <BillingPage key={active} workspaceId={active} checkout={checkout}/>}
+        {page === 'sending' && <SendingDashboard key={active} workspaceId={active} role={workspace.role} onNavigate={changePage}/>}
         {page === 'contacts' && <section aria-busy={contactsLoading} className="panel table-panel">
           <div className="table-toolbar"><form className="contact-search-form" role="search" aria-label="Search contacts" onSubmit={event => { event.preventDefault(); applySearch(searchDraft); }}><label htmlFor="contact-search" className="sr-only">Search contacts by email, name, or company</label><div className="contact-search"><Icon name="search" /><input id="contact-search" type="search" enterKeyHint="search" autoComplete="off" placeholder="Search email, name, or company…" value={searchDraft} onChange={event => { setSearchDraft(event.target.value); if (!event.target.value && search) applySearch(''); }} /></div><button type="submit" className="button button-primary contact-search-button"><Icon name="search" /><span className="contact-search-button-label">Search</span></button></form><select className="select-control" aria-label="Filter by status" value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setContactPage(1); }}><option value="">All statuses</option>{['SUBSCRIBED', 'UNSUBSCRIBED', 'PENDING', 'BOUNCED', 'COMPLAINED'].map(value => <option key={value} value={value}>{value[0] + value.slice(1).toLowerCase()}</option>)}</select><select className="select-control" aria-label="Filter by tag" value={tagFilter} onChange={event => { setTagFilter(event.target.value); setContactPage(1); }}><option value="">All tags</option>{tags.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}</select><select className="select-control" aria-label="Filter by verification" value={verificationFilter} onChange={e=>{setVerificationFilter(e.target.value);setContactPage(1);}}><option value="">All verification states</option>{['PENDING','VALID','INVALID','RISKY','UNKNOWN','ERROR'].map(status=><option key={status}>{status}</option>)}</select><select className="select-control sort-select" aria-label="Sort contacts" value={`${contactSort}:${sortDirection}`} onChange={event => { const [field, direction] = event.target.value.split(':'); setContactSort(field); setSortDirection(direction); }}><option value="createdAt:desc">Newest first</option><option value="createdAt:asc">Oldest first</option><option value="email:asc">Email A–Z</option><option value="company:asc">Company A–Z</option></select><a className="button button-secondary export-button" href={`/api/workspaces/${active}/contacts/export`}><Icon name="download" />Export CSV</a></div>
           {selectedIds.length > 0 && <div className="bulk-toolbar"><strong>{selectedIds.length} selected</strong>{canImport&&<button className="button button-primary" disabled={formBusy} onClick={()=>verifyAudience({contactIds:selectedIds})}>Verify selected</button>}<select aria-label="Choose tag" value={bulkTag} onChange={event => setBulkTag(event.target.value)}><option value="">Choose tag…</option>{tags.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}</select><button className="button button-secondary" disabled={!bulkTag} onClick={() => applyBulkTags('add')}>Add tag</button><button className="button button-quiet" disabled={!bulkTag} onClick={() => applyBulkTags('remove')}>Remove tag</button><button className="text-button" onClick={() => setSelectedIds([])}>Clear</button></div>}

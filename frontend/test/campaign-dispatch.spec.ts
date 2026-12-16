@@ -22,7 +22,7 @@ async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=fals
       '/api/workspaces/qa/contacts':{items:[],total:0},
       '/api/workspaces/qa/analytics/overview':{metrics:[],counts:{},states:{},trend:[],providers:[{id:'RESEND',submitted:1,accepted:1,delivered:0,bounced:0,complaints:0,unsubscribed:0,deliveryAvailable:true,complaintAvailable:true,bounceAvailable:true}],campaigns:[],pendingChanges:0},
       '/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
-      '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
+      '/api/workspaces/qa/billing/entitlements':{methods:{DOMAIN:{name:'Domain Sending',active:true,sources:[{kind:'STANDALONE',product:'DOMAIN'}]},MANAGED:{name:'Managed Sending',active:false,sources:[]},GOOGLE:{name:'Google Sending',active:true,sources:[{kind:'INCLUDED',product:'DOMAIN'}]}}},'/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
       '/api/workspaces/qa/sending/settings':{configured:true,smtpEnabled:true,perDay:500,perMinute:20,publicOrigin:'https://campaignos.example.test',...settingsOverride},
       '/api/workspaces/qa/sending/domains':{items:[domainEvidence||{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
       '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
@@ -38,7 +38,7 @@ async function fixture(page:Page,ready=false,provider='SMTP',infrastructure=fals
     if(/^\/api\/workspaces\/qa\/sending\/sender-grants(\/diagnostics)?$/.test(url.pathname))return route.fulfill({status:404,json:{message:'Not available in dispatch fixture'}});
     if(!(url.pathname in replies))throw Error('Unexpected campaign API fixture route: '+url.pathname);return route.fulfill({json:replies[url.pathname]});
   });
-  await page.goto(infrastructure?'/#sending':'/#campaigns');if(infrastructure)return keys;await page.locator('.campaign-name').filter({hasText:'Ramin7'}).click();await page.locator('.campaign-steps button').filter({hasText:'Delivery'}).click();return keys;
+  await page.goto(infrastructure?'/#sending':'/#campaigns');if(infrastructure){await page.getByRole('tab',{name:'Domain Management',exact:true}).click();return keys;}await page.locator('.campaign-name').filter({hasText:'Ramin7'}).click();await page.locator('.campaign-steps button').filter({hasText:'Delivery'}).click();return keys;
 }
 
 for(const {width,theme} of [{width:1440,theme:'dark'},{width:820,theme:'light'},{width:390,theme:'dark'}]){
@@ -55,8 +55,24 @@ test('Resend HTTPS readiness preserves provider acceptance versus signed deliver
  const keys=await fixture(page,true,'RESEND');await expect(page.getByText('Resend HTTPS configured',{exact:true})).toBeVisible();await expect(page.getByText('Resend API acceptance is not delivery.',{exact:false})).toBeVisible();await expect(page.locator('.sending-metrics strong')).toHaveText(['0','0','0','0','0','0']);await page.getByRole('button',{name:'Send approved campaign',exact:true}).click();await page.getByRole('button',{name:'Confirm dispatch',exact:true}).click();await expect(page.getByRole('dialog').getByText(/Dispatch blocked: RELAY_TEST_REQUIRED/)).toBeVisible();expect(keys).toHaveLength(1);
 });
 
-for(const width of [1440,820,390])test(width+'px Resend connection form uses encrypted workspace configuration without a send',async({page})=>{
- await page.setViewportSize({width,height:1000});const actions=await fixture(page,false,'RESEND',true);await page.getByRole('tab',{name:'Connections',exact:true}).click();await page.getByRole('button',{name:'Add connection',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Connection mode',{exact:true}).selectOption('RESEND');await expect(dialog.getByLabel('SMTP hostname')).toHaveCount(0);await dialog.getByLabel('Connection name',{exact:true}).fill('Isolated Resend');await dialog.locator('input[name="apiKey"]').fill('re_isolated_browser_campaign_key');await dialog.locator('input[name="allowedDomains"]').fill('news.example.test');await dialog.locator('input[name="providerReference"]').fill('11111111-1111-4111-8111-111111111111');await dialog.getByText('Delivery event configuration',{exact:true}).click();await dialog.locator('input[name="webhookId"]').fill('22222222-2222-4222-8222-222222222222');await dialog.locator('input[name="webhookSecret"]').fill('whsec_abcdefghijklmnopqrstuvwxyz0123456789abcdef');await expect(dialog.getByLabel('Event provider')).toHaveValue('resend');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await dialog.getByRole('button',{name:'Save configuration',exact:true}).click();await expect(dialog).toHaveCount(0);expect(actions).toEqual(['resend-config']);
+for(const width of [1440,820,390])test(width+'px customer SMTP and own-provider-key connections are retired and read-only; managed Resend is not',async({page})=>{
+ await page.setViewportSize({width,height:1000});const actions=await fixture(page,false,'RESEND',true,undefined,{configured:false,maxRecipients:1000});
+ const relay=(id:string,label:string,mode:string,managed:boolean)=>({id,label,mode,managed,status:'CONNECTED',enabled:true,hasCredentials:true,allowedDomains:['news.example.test'],version:1,testedVersion:1});
+ await page.route('**/api/workspaces/qa/sending/relays',route=>route.fulfill({json:{items:[relay('r-smtp','Old SMTP server','SMTP',false),relay('r-own','Own Resend key','RESEND',false),relay('r-managed','Managed Resend relay','RESEND',true)]}}));
+ await page.reload();await page.getByRole('tab',{name:'Delivery Status',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'Connections'})).toHaveCount(0);
+ const cardOf=(label:string)=>page.locator('article.sending-domain-card').filter({hasText:label});
+ await expect(cardOf('Old SMTP server').getByText('Retired — no longer used for sending')).toBeVisible();
+ await expect(cardOf('Own Resend key').getByText('Retired — no longer used for sending')).toBeVisible();
+ await expect(cardOf('Managed Resend relay')).toBeVisible();await expect(cardOf('Managed Resend relay').getByText('Retired',{exact:false})).toHaveCount(0);
+ await expect(cardOf('Managed Resend relay').getByText('EmailGenZ delivery for your domain')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Test connection'})).toHaveCount(0);
+ // No SMTP or customer-provider-key form is offered: the only addable connection is local capture.
+ await expect(page.getByRole('button',{name:'Add connection',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Add local capture connection'}).click();const dialog=page.getByRole('dialog');
+ await expect(dialog.getByLabel('Connection mode')).toHaveCount(0);await expect(dialog.getByLabel('SMTP hostname')).toHaveCount(0);await expect(dialog.locator('input[name="apiKey"]')).toHaveCount(0);await expect(dialog.locator('input[name="webhookSecret"]')).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ expect(actions).toEqual([]);
 });
 
 test('analytics provider filter and delivery evidence label Resend HTTPS accurately',async({page})=>{await fixture(page,false,'RESEND',true);await page.getByRole('button',{name:'Analytics',exact:true}).click();await page.getByLabel('Analytics provider').selectOption('RESEND');await expect(page.getByLabel('Analytics provider')).toHaveValue('RESEND');await page.getByRole('button',{name:'Deliverability center',exact:true}).click();const table=page.getByRole('table',{name:'Provider operational indicators'});await expect(table.getByRole('cell',{name:'Resend HTTPS',exact:true})).toBeVisible();await expect(table.getByRole('cell',{name:'Local capture',exact:true})).toHaveCount(0)});
@@ -251,7 +267,7 @@ test('Phase 7D: received test-message result, DNS advisories and header check ar
 });
 
 const identity=(over:any={})=>({id:'qa-identity',email:'hello@news.example.test',displayName:'QA sender',verificationStatus:'PENDING',disabledAt:null,replyTo:'',postalAddress:'Test business address',version:1,relay:{id:'qa-relay',label:'news.example.test managed sending',mode:'RESEND',version:1},confirmation:{available:true,reason:null},...over});
-async function openIdentities(page:Page,items:any[]){await page.route('**/api/workspaces/qa/sending/identities',route=>route.fulfill({json:{items}}));await page.getByRole('tab',{name:'Sender identities',exact:true}).click();return page.locator('article').filter({hasText:'hello@news.example.test'});}
+async function openIdentities(page:Page,items:any[]){await page.route('**/api/workspaces/qa/sending/identities',route=>route.fulfill({json:{items}}));await page.reload();await page.getByRole('tab',{name:'Domain Sending',exact:true}).click();return page.locator('article').filter({hasText:'hello@news.example.test'});}
 
 test('mailbox confirmation is disabled with an explanation when the server reports it unavailable',async({page})=>{
  await fixture(page,false,'RESEND',true);let requests=0;await page.route('**/api/workspaces/qa/sending/identities/*/verify',route=>{requests++;return route.fulfill({status:500,json:{message:'must not be called'}})});
@@ -388,7 +404,7 @@ test('a platform-imposed suspension explains support review and offers the tenan
  let patched:any=null;await fixture(page,false,'RESEND',true,undefined,{suspended:true,suspensionReason:'COMPLAINT_THRESHOLD',suspendedBy:'PLATFORM',platformImposedSuspension:true,platformApproved:true,maxRecipients:5000,bouncePercent:5,bounceMinimum:50,complaintLimit:3});
  await page.route('**/api/workspaces/qa/sending/settings',async route=>{if(route.request().method()==='PATCH'){patched=route.request().postDataJSON();return route.fulfill({json:{}})}return route.fallback()});
  const banner=page.locator('.sending-banner');await expect(banner).toContainText('Sending suspended by EmailGenZ');await expect(banner).toContainText('complaint threshold');await expect(banner).toContainText('Contact EmailGenZ support');
- await page.getByRole('tab',{name:'Health & limits'}).click();await page.getByRole('button',{name:'Manage limits'}).click();const dialog=page.getByRole('dialog');
+ await page.getByRole('tab',{name:'Delivery Status'}).click();await page.getByRole('button',{name:'Manage limits'}).click();const dialog=page.getByRole('dialog');
  await expect(dialog).toContainText('Only EmailGenZ support can review and lift this suspension');await expect(dialog.getByLabel('Suspend workspace sending immediately')).toHaveCount(0);await expect(dialog.getByText('I have reviewed health events')).toHaveCount(0);
  await dialog.getByRole('button',{name:/save/i}).click();await expect.poll(()=>patched).not.toBeNull();expect(patched.suspended).toBe(true);
 });

@@ -56,6 +56,8 @@ export const providerErrors:Record<string,string>={
   PROVISIONING_RECONCILIATION_REQUIRED:'Setup stopped before its result could be confirmed. Support must reconcile it before continuing safely.',
   PROVIDER_BINDING_MISMATCH:'Support needs to review the domain connection before setup can continue.',
   SETUP_CHECK_FAILED:'The check could not finish. Try again later or contact your administrator.',
+  DOMAIN_CAPACITY_REACHED:"New domains can't be added right now because sending capacity is full. Please contact support.",
+  DOMAIN_CAPACITY_UNVERIFIED:"We couldn't confirm sending capacity, so new domains are paused. Please try again later or contact support.",
   PROVIDER_RESPONSE_INVALID:'The email service returned an unexpected result. Contact support before trying further setup.',
 };
 

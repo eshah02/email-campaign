@@ -1,8 +1,9 @@
 'use client';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, errorCode } from '../../lib/api';
 import { Dialog } from '../ui/dialog';
 import { Badge, Icon } from '../ui/primitives';
+import { ViewPlans } from '../billing/subscription-prompt';
 import { ago, checkText, friendlyError, groupLabel, isBusyMessage, providerErrors, recordKind, stage, type RecordCheck } from './domain-setup/copy';
 import { initialProvider, ProviderGuide } from './domain-setup/provider-guide';
 import { ReadinessSummary } from './domain-setup/readiness-summary';
@@ -17,28 +18,30 @@ const STEPS=['Add your domain','Verify ownership','Email authentication','Check 
 
 export function DomainOnboarding({workspaceId,domainId,onClose,onChange}:{workspaceId:string;domainId?:string;onClose:()=>void;onChange:()=>Promise<void>}){
   const base=`/workspaces/${workspaceId}/sending`;
-  const [config,setConfig]=useState<any>(null),[data,setData]=useState<any>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[copied,setCopied]=useState(''),[nextCheck,setNextCheck]=useState(0),[clock,setClock]=useState(Date.now()),[step,setStep]=useState(0),[hint,setHint]=useState(''),[providerChoice,setProviderChoice]=useState<string|undefined>(undefined);
+  const setError=(text:string,cause?:unknown)=>{setErrorText(text);setErrCode(cause?errorCode(cause):undefined)};
+  const failText=(e:unknown)=>{const code=errorCode(e);return (code&&providerErrors[code])||friendlyError((e as Error).message)};
+  const [config,setConfig]=useState<any>(null),[data,setData]=useState<any>(null),[busy,setBusy]=useState(false),[error,setErrorText]=useState(''),[errCode,setErrCode]=useState<string|undefined>(),[notice,setNotice]=useState(''),[copied,setCopied]=useState(''),[nextCheck,setNextCheck]=useState(0),[clock,setClock]=useState(Date.now()),[step,setStep]=useState(0),[hint,setHint]=useState(''),[providerChoice,setProviderChoice]=useState<string|undefined>(undefined);
   const panel=useRef<HTMLDivElement>(null),stageRef=useRef<string>('');
   const done=progress(data);
   const reachable=(i:number)=>!!data&&(i<=4||i===5&&!!data.relayId&&data.phase==='ACTIVE'&&!!data.ownershipVerified||i===6&&data.senders?.length>0||i===7&&!!data.domainAuthenticated);
   const show=(next:any,jump=true)=>{setData(next);if(jump){const d=progress(next),i=d.findIndex(x=>!x);setStep(Math.max(1,i<0?7:i))}};
   useEffect(()=>{let alive=true;
-    api(base+'/onboarding').then(v=>{if(alive)setConfig(v)}).catch(e=>{if(alive)setError(friendlyError(e.message))});
-    if(domainId)api(base+'/onboarding/'+encodeURIComponent(domainId)).then(v=>{if(alive)show(v)}).catch(e=>{if(alive)setError(friendlyError(e.message))});
+    api(base+'/onboarding').then(v=>{if(alive)setConfig(v)}).catch(e=>{if(alive)setError(failText(e),e)});
+    if(domainId)api(base+'/onboarding/'+encodeURIComponent(domainId)).then(v=>{if(alive)show(v)}).catch(e=>{if(alive)setError(failText(e),e)});
     const timer=setInterval(()=>setClock(Date.now()),1000);return()=>{alive=false;clearInterval(timer)};
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[base,domainId]);
   useEffect(()=>{panel.current?.focus()},[step]);
   // `busy` covers only the wizard's own request. The dashboard behind the dialog refreshes afterwards:
   // holding `busy` through that refresh left controls looking ready while they ignored Enter and clicks.
-  async function run(work:()=>Promise<void>){if(busy)return;setBusy(true);setError('');setNotice('');let ok=false;try{await work();ok=true}catch(e){setError(friendlyError((e as Error).message))}finally{setBusy(false)}if(ok)await onChange().catch(e=>setError(friendlyError((e as Error).message)))}
+  async function run(work:()=>Promise<void>){if(busy)return;setBusy(true);setError('');setNotice('');let ok=false;try{await work();ok=true}catch(e){setError(failText(e),e)}finally{setBusy(false)}if(ok)await onChange().catch(e=>setError(failText(e),e))}
   async function start(e:FormEvent<HTMLFormElement>){e.preventDefault();const domain=String(new FormData(e.currentTarget).get('domain')||'');await run(async()=>show(await api(base+'/onboarding',{method:'POST',body:JSON.stringify({domain})})));}
   // Shared by the manual button and automatic checks; never throws.
   const check=useCallback(async()=>{
     if(!data)return;setError('');
     try{const next=await api(base+'/onboarding/'+data.id+'/check',{method:'POST',body:'{}'});setData(next);setNextCheck(Date.now()+15000);setNotice('');
       if(stageRef.current!==next.stage){stageRef.current=next.stage;await onChange().catch(()=>undefined)}}
-    catch(e){const m=(e as Error).message;if(isBusyMessage(m))setNotice('A check is already running. Results will appear shortly.');else setError(friendlyError(m))}
+    catch(e){const m=(e as Error).message;if(isBusyMessage(m))setNotice('A check is already running. Results will appear shortly.');else setError(failText(e),e)}
   },[base,data,onChange]);
   const autoActive=step===3&&!!data&&!data.domainAuthenticated&&data.state!=='SUPPORT_REQUIRED'&&!data.lastError?.includes('RECONCILIATION');
   const auto=useAutoCheck({active:autoActive,run:check});
@@ -54,10 +57,10 @@ export function DomainOnboarding({workspaceId,domainId,onClose,onChange}:{worksp
   const st=stage(data?.stage),go=(i:number)=>{if(reachable(i)){setError('');setNotice('');setStep(i)}};
   const nav=(back:number|null,next:number|null,label='Continue')=><div className="onboarding-actions onboarding-step-nav">{back!==null&&<button type="button" className="button button-quiet" onClick={()=>go(back)}>Back</button>}{next!==null&&<button type="button" className="button button-primary onboarding-primary" disabled={!reachable(next)} onClick={()=>go(next)}>{label}</button>}</div>;
   const recordList=(list:any[])=>list.map(r=><RecordCard key={r.key||r.type+':'+r.name} record={r} index={records.indexOf(r)} check={checks[r.key]} onCopy={(v,l)=>void copy(v,l)}/>);
-  const messages=<>{error&&<p role="alert" className="campaign-alert campaign-alert-error">{error}</p>}{notice&&<p role="status" className="onboarding-notice">{notice}</p>}{copied&&<p role="status" className="onboarding-copied">Copied {copied}.</p>}</>;
+  const messages=<>{error&&<p role="alert" className="campaign-alert campaign-alert-error">{error}</p>}{error&&<ViewPlans code={errCode}/>}{notice&&<p role="status" className="onboarding-notice">{notice}</p>}{copied&&<p role="status" className="onboarding-copied">Copied {copied}.</p>}</>;
   return <Dialog onClose={onClose} className="domain-onboarding-dialog"><div className="modal-heading"><div><span className="eyebrow">YOUR BUSINESS SENDING DOMAIN</span><h2 id="modal-heading">Set up your sending domain</h2><p className="onboarding-subtitle">{data?<>{data.domain} · <span className="onboarding-stage">{st.label}</span></>:'Prove you own the domain, add its email records, then confirm the mailbox you will send from.'}</p></div><button className="icon-button" aria-label="Close domain setup" onClick={onClose}><Icon name="close"/></button></div>
     <div className="onboarding-content">
-    {!config?<>{error?<p role="alert" className="campaign-alert campaign-alert-error">{error}</p>:<p role="status" className="onboarding-help">Checking setup availability...</p>}</>:!config.available?<p role="status" className="onboarding-notice">Your administrator must configure managed sending before you can continue. No API keys or provider passwords are needed from you.</p>:<>
+    {!config?<>{error?<><p role="alert" className="campaign-alert campaign-alert-error">{error}</p><ViewPlans code={errCode}/></>:<p role="status" className="onboarding-help">Checking setup availability...</p>}</>:!config.available?<p role="status" className="onboarding-notice">Your administrator must configure managed sending before you can continue. No API keys or provider passwords are needed from you.</p>:<>
       <nav aria-label="Setup steps"><ol className="onboarding-steps onboarding-steps-8">{STEPS.map((label,i)=>{const isDone=i===0?!!data:done[i],current=i===step;return <li key={label} className={(isDone?'is-done ':'')+(current?'is-current':'')}><button type="button" className="onboarding-step-button" disabled={!current&&!(i===0&&!data)&&!reachable(i)} aria-current={current?'step':undefined} onClick={()=>go(i)}><span className="onboarding-step-index" aria-hidden="true">{isDone?'✓':i+1}</span><span>{label}</span>{isDone&&<span className="sr-only"> (complete)</span>}</button></li>})}</ol></nav>
       <p className="onboarding-step-count" aria-live="polite">Step {step+1} of {STEPS.length}: {STEPS[step]}</p>
       <div ref={panel} tabIndex={-1} className="onboarding-body" aria-busy={busy||auto.checking}>

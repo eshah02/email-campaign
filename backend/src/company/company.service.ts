@@ -72,7 +72,8 @@ export class CompanyService {
       profile: profile && (c.isAdmin ? { legalName: profile.legalName, website: profile.website, postalAddress: profile.postalAddress, defaultReplyTo: profile.defaultReplyTo, version: profile.version } : { legalName: profile.legalName, website: profile.website }),
       me: { role: c.role, isAdmin: c.isAdmin, isOwner: c.isOwner },
       access: entitlementSummary(c.entitlement),
-      counts: c.isAdmin ? { members: employees, admins, domains } : undefined,
+      // seats: what the Company plan member limit counts (everyone not suspended, plus pending invitations).
+      counts: c.isAdmin ? { members: employees, admins, domains, seats: await this.db.membership.count({ where: { workspaceId: c.workspaceId, status: { not: 'SUSPENDED' } } }) + await this.db.invitation.count({ where: { workspaceId: c.workspaceId, acceptedAt: null, expiresAt: { gt: new Date() } } }) } : undefined,
     };
   }
 

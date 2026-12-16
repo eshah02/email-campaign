@@ -26,6 +26,7 @@ const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
 /** L1: no recipient is claimed more than this many times, whatever the reason. */
 export const ABSOLUTE_CLAIM_LIMIT=50;
 const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED','FAILED','CANCELLED','UNKNOWN','DELIVERED','COMPLAINED','UNSUBSCRIBED','SUPPRESSED'];
+import { billingDispatchCheck, planBuckets } from '../billing/entitlements';
 import { companyBuckets, companyDispatchRule, companyListAccess, companyListOwner, companyMayDispatch, companyRoom, isCompanyWorkspace } from './company-rules';
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
@@ -106,6 +107,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const member=await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.actorUserId}}});
     // Company Campaign Sending (A5): employees with permission to send also dispatch; plan and limits are checked here too.
     const company=await companyDispatchRule(tx,job,checkQuota);errors.push(...company.errors);
+    // Billing core (PR1): the job's sending method needs a paid entitlement; checked at every dispatch step,
+    // including the final pre-provider gate (checkQuota=false still checks the entitlement itself).
+    errors.push(...(await billingDispatchCheck(tx,job,checkQuota)).errors);
     if(!member||member.status!=='ACTIVE'||!(company.company?companyMayDispatch(member.role,company.actorCanSend):operators.includes(member.role)))errors.push('DISPATCH_AUTHORIZATION_REVOKED');
     // Per-sender authorization. Enforced: evaluated in this transaction and fails closed (a lookup
     // error fails this dispatch step). Shadow (default): observational only, on the root client,
@@ -198,7 +202,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       if(contacts.length<250&&!total)await tx.campaign.updateMany({where:{id:job.campaignId,status:{in:['SENDING','READY_TO_SEND','SCHEDULED']}},data:{status:job.mode==='CAPTURE'?'APPROVED':'COMPLETED'}});
     },{timeout:15000});
   }
-  async reserve(tx:Tx,job:any,recipient:any,setting:any){if(job.mode==='CAPTURE')return true;const now=new Date();const limits=[['global-minute',numberSetting('SENDING_GLOBAL_PER_MINUTE',60,1,1000),60000],['workspace-minute:'+job.workspaceId,setting.perMinute,60000],['workspace-day:'+job.workspaceId,setting.perDay,86400000],['relay-minute:'+job.relayId,job.relay.perMinute,60000],['relay-day:'+job.relayId,job.relay.perDay,86400000],['destination:'+recipient.destinationDomain,numberSetting('SENDING_DESTINATION_PER_MINUTE',10,1,120),60000],...(await companyBuckets(tx,job)).map(b=>[b.key,b.max,b.ms] as const)] as const;
+  async reserve(tx:Tx,job:any,recipient:any,setting:any){if(job.mode==='CAPTURE')return true;const now=new Date();const limits=[['global-minute',numberSetting('SENDING_GLOBAL_PER_MINUTE',60,1,1000),60000],['workspace-minute:'+job.workspaceId,setting.perMinute,60000],['workspace-day:'+job.workspaceId,setting.perDay,86400000],['relay-minute:'+job.relayId,job.relay.perMinute,60000],['relay-day:'+job.relayId,job.relay.perDay,86400000],['destination:'+recipient.destinationDomain,numberSetting('SENDING_DESTINATION_PER_MINUTE',10,1,120),60000],...(await companyBuckets(tx,job)).map(b=>[b.key,b.max,b.ms] as const),...(await planBuckets(tx,job)).map(b=>[b.key,b.max,b.ms] as const)] as const;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},id:{not:recipient.id}}})>=numberSetting('SENDING_MAX_CONNECTIONS',3,1,10))return false;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},job:{relayId:job.relayId},id:{not:recipient.id}}})>=job.relay.maxConnections)return false;
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},destinationDomain:recipient.destinationDomain,id:{not:recipient.id}}})>=2)return false;

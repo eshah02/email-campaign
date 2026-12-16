@@ -8,6 +8,8 @@ export function bodyParsers() {
     limit: '256kb', inflate: false,
     verify: (req, _res, buffer) => { (req as any).rawBody = Buffer.from(buffer); },
   }));
+  // Stripe webhook signatures cover the exact raw bytes, so this route keeps the body as a Buffer.
+  router.use('/api/webhooks/billing', express.raw({ type: () => true, limit: '512kb', inflate: false }));
   router.use(express.json({ limit: '8mb', inflate: false }));
   router.use(express.urlencoded({ extended: true, limit: '8mb', inflate: false }));
   return router;

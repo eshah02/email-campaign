@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui/primitives';
 import { companyApi, errorText, send } from './company-api';
+import { ViewPlans } from '../billing/subscription-prompt';
 import { copy } from './copy';
 
 type Person = { userId: string; name: string };
@@ -24,7 +25,7 @@ function Flash({ notice, error, onClose }: { notice: string; error: string; onCl
   return <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label={copy.close} onClick={onClose}><Icon name="close" /></button></div>;
 }
 
-export function CampaignsView({ companyId, isAdmin, canUsePlan, canCreate = true }: { companyId: string; isAdmin: boolean; canUsePlan: boolean; canCreate?: boolean }) {
+export function CampaignsView({ companyId, isAdmin, canUsePlan, canCreate = true, onViewPlans }: { companyId: string; isAdmin: boolean; canUsePlan: boolean; canCreate?: boolean; onViewPlans?: (() => void) | null }) {
   const [filter, setFilter] = useState<'all' | 'mine' | 'waiting'>('all');
   const [rows, setRows] = useState<Row[] | null>(null);
   const [inbox, setInbox] = useState<Inbox['items']>([]);
@@ -45,7 +46,7 @@ export function CampaignsView({ companyId, isAdmin, canUsePlan, canCreate = true
     try { const d = await companyApi<Detail>(`${base}/campaigns`, send('POST', name.trim() ? { name: name.trim() } : {})); setName(''); setOpen(d.id); }
     catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
-  if (open) return <CampaignEditor base={base} id={open} onBack={() => { setOpen(''); load(); }} onDeleted={() => { setOpen(''); setError(''); load(); }} />;
+  if (open) return <CampaignEditor onViewPlans={onViewPlans} base={base} id={open} onBack={() => { setOpen(''); load(); }} onDeleted={() => { setOpen(''); setError(''); load(); }} />;
   if (!rows) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={load}>{copy.retry}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
   return <div className="company-module">
     <Flash notice="" error={error} onClose={() => setError('')} />
@@ -74,7 +75,7 @@ export function CampaignsView({ companyId, isAdmin, canUsePlan, canCreate = true
   </div>;
 }
 
-function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: string; onBack: () => void; onDeleted: () => void }) {
+function CampaignEditor({ base, id, onBack, onDeleted, onViewPlans }: { base: string; id: string; onBack: () => void; onDeleted: () => void; onViewPlans?: (() => void) | null }) {
   const [d, setD] = useState<Detail | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
   const [form, setForm] = useState({ name: '', subject: '', heading: '', message: '', senderAddressId: '', segmentId: '' });
@@ -82,13 +83,15 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
   const [person, setPerson] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [errCode, setErrCode] = useState<string | undefined>();
+  const fail = (err: unknown) => { setError(errorText(err)); setErrCode((err as { code?: string })?.code); };
   const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewError, setPreviewError] = useState('');
   const url = `${base}/campaigns/${id}`;
   // A saved change makes an open preview out of date, so it is closed and can be shown again.
   const fill = (x: Detail) => { setD(x); setPreview(null); setForm({ name: x.name, subject: x.subject, heading: x.heading, message: x.message, senderAddressId: x.senderAddressId || '', segmentId: x.segmentId || '' }); };
-  const load = useCallback(async () => { try { const [x, o] = await Promise.all([companyApi<Detail>(url), companyApi<Options>(`${base}/campaign-options`)]); fill(x); setOpts(o); } catch (err) { setError(errorText(err)); } }, [url, base]);
+  const load = useCallback(async () => { try { const [x, o] = await Promise.all([companyApi<Detail>(url), companyApi<Options>(`${base}/campaign-options`)]); fill(x); setOpts(o); } catch (err) { fail(err); } }, [url, base]);
   useEffect(() => { load(); }, [load]);
   if (!d || !opts) return error ? <section className="panel company-panel" role="alert"><p>{error}</p><button className="button button-secondary" onClick={onBack}>{c.back}</button></section> : <div className="company-loading" role="status">{copy.loading}</div>;
   const r = d.rights, set = (k: keyof typeof form) => (ev: { target: { value: string } }) => setForm(f => ({ ...f, [k]: ev.target.value }));
@@ -98,7 +101,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
   }
   async function run(key: string, fn: () => Promise<Detail>, done: string) {
     setBusy(key); setError(''); setNotice('');
-    try { fill(await fn()); setNotice(done); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
+    try { fill(await fn()); setNotice(done); } catch (err) { fail(err); } finally { setBusy(''); }
   }
   const save = (ev: FormEvent) => { ev.preventDefault(); run('save', () => companyApi<Detail>(url, send('PATCH', { ...form, senderAddressId: form.senderAddressId || null, segmentId: form.segmentId || null, version: d.version })), e.saved); };
   const act = (action: string, extra: Record<string, unknown> = {}, confirmText?: string, doneText?: string) => { if (confirmText && !window.confirm(confirmText)) return; run(action, () => companyApi<Detail>(`${url}/${action}`, send('POST', { version: d.version, ...extra })), doneText ?? e.done[extra.scheduled === true ? 'send_scheduled' : action]); };
@@ -107,7 +110,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
   async function remove() {
     if (!d || !window.confirm(e.deleteConfirm(d.name))) return;
     setBusy('delete'); setError(''); setNotice('');
-    try { await companyApi(`${url}/delete`, send('POST', { version: d.version })); onDeleted(); } catch (err) { setError(errorText(err)); } finally { setBusy(''); }
+    try { await companyApi(`${url}/delete`, send('POST', { version: d.version })); onDeleted(); } catch (err) { fail(err); } finally { setBusy(''); }
   }
   const sendBack = () => { const comments = window.prompt(e.sendBackPrompt); if (comments?.trim()) act('reject', { comments: comments.trim() }); };
   async function schedule() {
@@ -119,7 +122,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
       if (s.sendingPaused) { fill(s); setNotice(e.scheduledWhilePaused); }
       else { fill(await companyApi<Detail>(`${url}/send`, send('POST', { version: s.version, scheduled: true }))); setNotice(e.done.schedule); }
     }
-    catch (err) { setError(errorText(err)); await load(); } finally { setBusy(''); }
+    catch (err) { fail(err); await load(); } finally { setBusy(''); }
   }
   const editable = r.canEdit && ['DRAFT', 'CHANGES_REQUESTED', 'IN_REVIEW', 'APPROVED'].includes(d.status);
   const waiting = d.status === 'IN_REVIEW' || d.status === 'PENDING_APPROVAL';
@@ -131,6 +134,7 @@ function CampaignEditor({ base, id, onBack, onDeleted }: { base: string; id: str
   return <div className="company-module">
     <button className="button button-ghost company-back" onClick={onBack}>← {c.back}</button>
     <Flash notice={notice} error={error} onClose={() => { setError(''); setNotice(''); }} />
+    {error && <ViewPlans code={errCode} extra={['COMPANY_PLAN_REQUIRED']} onViewPlans={onViewPlans} />}
     <section className="panel company-panel" aria-labelledby="company-editor-title">
       <h3 id="company-editor-title">{d.name}</h3>
       <p className="muted">{e.status}: <span className={`badge ${badge(d.status)}`}>{d.statusText}</span>{d.owner ? <> · {c.ownedBy(d.owner.name)}</> : null}</p>

@@ -119,8 +119,8 @@ test('Getting started: setup guide keeps Google connect state; "Use Custom SMTP"
  await expect(page.getByRole('button',{name:'Connect with Google'})).toBeDisabled();await expect(page.getByText('Google connection setup is not available yet.',{exact:false})).toBeVisible();
  await page.getByRole('button',{name:/Use Custom SMTP/}).click();
  await expectAt(page,ALL.find(t=>t.id==='sending')!);
- const inner=page.getByRole('tablist',{name:'Sending infrastructure'});for(const name of ['Domains','Sender identities','Connections','Health & limits'])await expect(inner.getByRole('tab',{name,exact:false}).first()).toBeVisible();
- await expect(page.getByRole('heading',{name:'news.qa.test'})).toBeVisible();
+ const inner=page.getByRole('tablist',{name:'Sending infrastructure'});for(const name of ['Overview','Domain Management','Domain Sending','Managed Sending','Google Sending','Delivery Status'])await expect(inner.getByRole('tab',{name,exact:false}).first()).toBeVisible();
+ await inner.getByRole('tab',{name:'Domain Management'}).click();await expect(page.getByRole('heading',{name:'news.qa.test'})).toBeVisible();
  await tabsNav(page,'Getting started').getByRole('button',{name:'Setup guide'}).click();await expectAt(page,ALL.find(t=>t.id==='onboarding')!);
  expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
 });

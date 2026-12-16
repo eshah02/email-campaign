@@ -1,0 +1,401 @@
+import { HttpException, Injectable } from '@nestjs/common';
+import type Stripe from 'stripe';
+import { Database } from '../database';
+import { SendingSetupService } from '../sending/sending-setup.service';
+import { managedOnboardingEnabled } from '../sending/managed-provider';
+import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, PLANS, SENDING_METHODS, isBillingProduct, priceId, productForPrice, sendingCaps, type BillingProduct } from './catalog';
+import { calculateEntitlements, enforcementState, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
+import { appPublicUrl, billingEnabled, createStripe, liveModeAllowed, stripeKeyMode, STRIPE_WEBHOOK_EVENTS, verifyWebhook, webhookSecret } from './stripe-client';
+import { domainCapacity } from './domain-capacity';
+
+export type BillingActor = { userId: string; workspaceId: string; kind: 'INDIVIDUAL' | 'COMPANY'; role: string; canView: boolean; canManage: boolean };
+
+/** Stripe statuses mapped to the stored enum. Only ACTIVE and TRIALING are paid. */
+export function mapStatus(s: string): 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELED' | 'UNPAID' | 'INCOMPLETE' {
+  switch (s) {
+    case 'active': return 'ACTIVE';
+    case 'trialing': return 'TRIALING';
+    case 'past_due': return 'PAST_DUE';
+    case 'unpaid': case 'paused': return 'UNPAID';
+    case 'canceled': case 'incomplete_expired': return 'CANCELED';
+    default: return 'INCOMPLETE';
+  }
+}
+const LIVE_STATUSES = ['ACTIVE', 'TRIALING', 'PAST_DUE', 'UNPAID', 'INCOMPLETE'];
+const date = (v: unknown) => typeof v === 'number' && v > 0 ? new Date(v * 1000) : null;
+const idOf = (v: unknown): string | null => typeof v === 'string' ? v : (v && typeof (v as any).id === 'string' ? (v as any).id : null);
+const refuse = (code: string, message: string, status = 409): never => { throw new HttpException({ code, message }, status); };
+
+@Injectable()
+export class BillingService {
+  /** Replaceable in tests; created from the environment on first use. */
+  stripeClient: Stripe | null | undefined;
+  private priceCache: { at: number; prices: Map<string, any> } | null = null;
+  constructor(readonly db: Database, readonly setup: SendingSetupService) {}
+
+  stripe(): Stripe {
+    if (this.stripeClient === undefined) this.stripeClient = createStripe();
+    if (!this.stripeClient) refuse('BILLING_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    return this.stripeClient!;
+  }
+  private requireEnabled() { if (!billingEnabled()) refuse('BILLING_DISABLED', 'Billing is not available yet. Please try again later.', 503); }
+
+  async audit(db: any, data: { workspaceId?: string | null; actorUserId?: string | null; action: string; stripeEventId?: string | null; subscriptionId?: string | null; metadata?: any }) {
+    await db.billingAuditEvent.create({ data: { workspaceId: data.workspaceId ?? null, actorUserId: data.actorUserId ?? null, action: data.action, stripeEventId: data.stripeEventId ?? null, subscriptionId: data.subscriptionId ?? null, metadata: data.metadata ?? undefined } });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Read models
+  // ---------------------------------------------------------------------------------------------
+  private async prices(): Promise<Map<string, any>> {
+    if (this.priceCache && Date.now() - this.priceCache.at < 600000) return this.priceCache.prices;
+    const map = new Map<string, any>();
+    let stripe: Stripe | null = null;
+    try { stripe = this.stripe(); } catch { /* not configured: amounts unavailable */ }
+    if (stripe) for (const p of BILLING_PRODUCTS) {
+      const id = priceId(p);
+      if (!id) continue;
+      try { map.set(p, await stripe.prices.retrieve(id)); } catch { /* shown as unavailable */ }
+    }
+    this.priceCache = { at: Date.now(), prices: map };
+    return map;
+  }
+
+  async plans() {
+    const prices = await this.prices();
+    return {
+      billingEnabled: billingEnabled(),
+      plans: BILLING_PRODUCTS.map(product => {
+        const plan = PLANS[product], price = prices.get(product);
+        const recurring = price?.recurring;
+        return {
+          product, name: plan.name, summary: plan.summary, company: plan.company,
+          includes: plan.includes.map(m => METHOD_NAMES[m]), bonus: plan.bonus.map(m => METHOD_NAMES[m]),
+          memberLimit: plan.company ? plan.memberLimit ?? null : undefined,
+          amount: price && price.active && typeof price.unit_amount === 'number' ? price.unit_amount : null,
+          currency: price?.currency ?? null, interval: recurring?.interval ?? null,
+          available: !plan.unavailable && !!priceId(product) && billingEnabled(),
+          comingSoon: !!plan.unavailable,
+        };
+      }),
+    };
+  }
+
+  entitlementView(e: BillingEntitlements) {
+    return {
+      methods: Object.fromEntries(SENDING_METHODS.map(m => [m, {
+        name: METHOD_NAMES[m], active: e.methods[m].active,
+        sources: e.methods[m].sources.map(s => ({ kind: s.kind, product: s.product, plan: s.product ? PLANS[s.product].name : 'Early access' })),
+      }])),
+      company: e.company,
+    };
+  }
+
+  async entitlements(workspaceId: string) {
+    const ws = await this.db.workspace.findUnique({ where: { id: workspaceId }, select: { kind: true } });
+    const early = ws?.kind === 'COMPANY' ? !!(await this.db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: new Date() }, expiresAt: { gt: new Date() } }, select: { features: true } }))?.features?.includes('company.sending') : false;
+    return calculateEntitlements(await workspaceSubscriptions(this.db, workspaceId), new Date(), { companySending: early });
+  }
+
+  async summary(a: BillingActor) {
+    if (!a.canView) refuse('BILLING_VIEW_NOT_ALLOWED', 'Only the Owner or an Admin can view billing.', 403);
+    const [subs, ent, customer] = await Promise.all([
+      this.db.subscription.findMany({ where: { workspaceId: a.workspaceId, product: { not: null } }, orderBy: { createdAt: 'desc' } }),
+      this.entitlements(a.workspaceId),
+      this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } }),
+    ]);
+    const enforcement = enforcementState();
+    return {
+      billingEnabled: billingEnabled(),
+      enforcement: { enforced: enforcement.enforced, overrideRefused: enforcement.overrideRefused },
+      canManage: a.canManage, workspaceKind: a.kind, hasBillingAccount: !!customer,
+      purchasable: (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS).filter(p => !PLANS[p].unavailable),
+      subscriptions: subs.map((s: any) => ({
+        id: s.id, product: s.product, name: PLANS[s.product as BillingProduct]?.name ?? s.product, status: s.status,
+        currentPeriodEnd: s.currentPeriodEnd, cancelAtPeriodEnd: s.cancelAtPeriodEnd, cancelAt: s.cancelAt, canceledAt: s.canceledAt, endedAt: s.endedAt,
+        latestInvoiceStatus: s.latestInvoiceStatus,
+        includes: [...PLANS[s.product as BillingProduct].includes, ...PLANS[s.product as BillingProduct].bonus].map(m => METHOD_NAMES[m]),
+        paid: calculateEntitlements([s]).products[s.product as BillingProduct]?.active ?? false,
+      })),
+      entitlements: this.entitlementView(ent),
+      caps: { DOMAIN: sendingCaps('DOMAIN'), MANAGED: sendingCaps('MANAGED'), COMPANY: sendingCaps('COMPANY') },
+    };
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Checkout, portal, invoices, sync
+  // ---------------------------------------------------------------------------------------------
+  private async customer(a: BillingActor): Promise<string> {
+    const existing = await this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } });
+    if (existing) return existing.stripeCustomerId;
+    const [ws, user] = await Promise.all([
+      this.db.workspace.findUniqueOrThrow({ where: { id: a.workspaceId }, select: { name: true } }),
+      this.db.user.findUniqueOrThrow({ where: { id: a.userId }, select: { email: true } }),
+    ]);
+    // The idempotency key makes concurrent first purchases reuse one Stripe customer.
+    const created = await this.stripe().customers.create({ name: ws.name.slice(0, 200), email: user.email, metadata: { workspaceId: a.workspaceId } }, { idempotencyKey: 'emailgenz-customer-' + a.workspaceId });
+    try {
+      await this.db.billingCustomer.create({ data: { workspaceId: a.workspaceId, stripeCustomerId: created.id, createdByUserId: a.userId } });
+    } catch (e: any) {
+      if (e?.code !== 'P2002') throw e;
+      const row = await this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } });
+      if (!row) throw e;
+      return row.stripeCustomerId;
+    }
+    await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.customer.created', metadata: { stripeCustomerId: created.id } });
+    return created.id;
+  }
+
+  async checkout(a: BillingActor, raw: unknown) {
+    this.requireEnabled();
+    if (!a.canManage) refuse('BILLING_OWNER_REQUIRED', a.kind === 'COMPANY' ? 'Only the company Owner can buy or cancel the Company plan.' : 'Only the workspace Owner can buy or cancel plans.', 403);
+    const product = (raw as any)?.product;
+    if (!isBillingProduct(product)) refuse('PLAN_INVALID', 'Choose a plan.', 400);
+    const plan = PLANS[product as BillingProduct];
+    if (plan.unavailable) refuse('PLAN_NOT_AVAILABLE', plan.name + ' is not available yet.', 409);
+    const allowed = a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS;
+    if (!allowed.includes(product)) refuse('PLAN_NOT_FOR_WORKSPACE', a.kind === 'COMPANY' ? 'Company workspaces use Company Standard or Company Unlimited.' : 'Company plans are bought from inside a company workspace.', 409);
+    const price = priceId(product);
+    if (!price) refuse('PLAN_PRICE_NOT_CONFIGURED', 'This plan is not available yet. Please try again later.', 503);
+    const base = appPublicUrl();
+    if (!base) refuse('BILLING_RETURN_URL_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    await this.setup.limit('billing-checkout:' + a.workspaceId, 10, 3600000);
+    // One live subscription per product (and one company tier at a time). Switching tiers uses the Stripe portal.
+    const conflict = a.kind === 'COMPANY' ? COMPANY_PRODUCTS : [product];
+    const live = await this.db.subscription.findFirst({ where: { workspaceId: a.workspaceId, product: { in: conflict as BillingProduct[] }, status: { in: LIVE_STATUSES as any }, endedAt: null } });
+    if (live) refuse('ALREADY_SUBSCRIBED', a.kind === 'COMPANY' ? 'This company already has a Company plan. Use Manage billing to change or cancel it.' : 'You already have ' + plan.name + '. Use Manage billing to change or cancel it.');
+    const customer = await this.customer(a);
+    const returnTo = base + (a.kind === 'COMPANY' ? '/#company' : '/#billing');
+    const metadata = { workspaceId: a.workspaceId, product, purchasedBy: a.userId };
+    const window = Math.floor(Date.now() / 600000);
+    // At most one open Checkout per workspace, so two tabs (or two company tiers) cannot both be paid:
+    // an open session for the same plan is reused, any other open session is expired first.
+    const open = await this.stripe().checkout.sessions.list({ customer, status: 'open', limit: 10 });
+    for (const s of open.data) {
+      if ((s.metadata as any)?.workspaceId === a.workspaceId && (s.metadata as any)?.product === product && typeof s.url === 'string' && s.url.startsWith('https://checkout.stripe.com/')) return { url: s.url };
+      await this.stripe().checkout.sessions.expire(s.id);
+    }
+    const session = await this.stripe().checkout.sessions.create({
+      mode: 'subscription', customer, client_reference_id: a.workspaceId,
+      line_items: [{ price: price!, quantity: 1 }],
+      success_url: returnTo + '?checkout=success', cancel_url: returnTo + '?checkout=cancelled',
+      metadata, subscription_data: { metadata }, expires_at: Math.floor(Date.now() / 1000) + 1800,
+    }, { idempotencyKey: `emailgenz-checkout-${a.workspaceId}-${a.kind === 'COMPANY' ? 'company' : product}-${product}-${a.userId}-${window}` });
+    if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) refuse('CHECKOUT_UNAVAILABLE', 'Checkout could not be started. Please try again.', 502);
+    await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.started', metadata: { product, checkoutSessionId: session.id } });
+    // Opening Checkout grants nothing: access starts only when Stripe reports a paid subscription.
+    return { url: session.url };
+  }
+
+  async portal(a: BillingActor) {
+    this.requireEnabled();
+    if (!a.canManage) refuse('BILLING_OWNER_REQUIRED', a.kind === 'COMPANY' ? 'Only the company Owner can manage the Company plan.' : 'Only the workspace Owner can manage billing.', 403);
+    const customer = await this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } });
+    if (!customer) refuse('NO_BILLING_ACCOUNT', 'There is nothing to manage yet. Choose a plan first.');
+    const base = appPublicUrl();
+    if (!base) refuse('BILLING_RETURN_URL_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    await this.setup.limit('billing-portal:' + a.workspaceId, 30, 3600000);
+    const session = await this.stripe().billingPortal.sessions.create({ customer: customer!.stripeCustomerId, return_url: base + (a.kind === 'COMPANY' ? '/#company' : '/#billing') });
+    if (typeof session.url !== 'string' || !session.url.startsWith('https://billing.stripe.com/')) refuse('PORTAL_UNAVAILABLE', 'Billing management could not be opened. Please try again.', 502);
+    await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.portal.opened' });
+    return { url: session.url };
+  }
+
+  async invoices(a: BillingActor) {
+    this.requireEnabled();
+    if (!a.canView) refuse('BILLING_VIEW_NOT_ALLOWED', 'Only the Owner or an Admin can view billing.', 403);
+    const customer = await this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } });
+    if (!customer) return { invoices: [] };
+    await this.setup.limit('billing-invoices:' + a.workspaceId, 60, 3600000);
+    const list = await this.stripe().invoices.list({ customer: customer.stripeCustomerId, limit: 24 });
+    const https = (u: unknown) => typeof u === 'string' && u.startsWith('https://') ? u : null;
+    return {
+      invoices: list.data.map((i: any) => ({
+        id: i.id, number: i.number ?? null, status: i.status ?? null, created: date(i.created),
+        amountDue: i.amount_due ?? null, amountPaid: i.amount_paid ?? null, currency: i.currency ?? null,
+        periodEnd: date(i.period_end), description: i.lines?.data?.[0]?.description ?? null,
+        hostedInvoiceUrl: https(i.hosted_invoice_url), pdfUrl: https(i.invoice_pdf),
+      })),
+    };
+  }
+
+  /** Re-reads every subscription of this workspace's Stripe customer (repairs missed webhooks). */
+  async sync(a: BillingActor) {
+    this.requireEnabled();
+    if (!a.canManage) refuse('BILLING_OWNER_REQUIRED', 'Only the Owner can refresh billing.', 403);
+    const customer = await this.db.billingCustomer.findUnique({ where: { workspaceId: a.workspaceId } });
+    if (!customer) return { synced: 0 };
+    await this.setup.limit('billing-sync:' + a.workspaceId, 10, 3600000);
+    const fetchedAt = new Date();
+    const list = await this.stripe().subscriptions.list({ customer: customer.stripeCustomerId, status: 'all', limit: 100, expand: ['data.latest_invoice'] });
+    let synced = 0;
+    for (const sub of list.data) {
+      await this.db.$transaction(async (tx: any) => { if (await this.apply(tx, sub, { actorUserId: a.userId, reason: 'manual-sync', fetchedAt })) synced++; });
+    }
+    return { synced };
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Webhook: signature verified, deduplicated by event id, and always applied from the subscription's current
+  // state fetched from Stripe, so duplicate or out-of-order deliveries cannot move a subscription backwards.
+  // ---------------------------------------------------------------------------------------------
+  async webhook(raw: unknown, signature: unknown) {
+    const secret = webhookSecret();
+    if (!secret) refuse('BILLING_WEBHOOK_NOT_CONFIGURED', 'Billing webhook is not configured.', 503);
+    if (!Buffer.isBuffer(raw) || typeof signature !== 'string' || signature.length > 2000) refuse('INVALID_SIGNATURE', 'Invalid signature.', 400);
+    let event: Stripe.Event;
+    try { event = verifyWebhook(raw as Buffer, signature as string, secret!); } catch { refuse('INVALID_SIGNATURE', 'Invalid signature.', 400); }
+    if (await this.db.billingWebhookEvent.findUnique({ where: { id: event!.id } })) return { received: true, duplicate: true };
+    const subscriptionIds = new Set<string>();
+    const o: any = event!.data.object;
+    switch (event!.type) {
+      case 'checkout.session.completed': case 'checkout.session.async_payment_succeeded': case 'checkout.session.async_payment_failed':
+        if (o.mode === 'subscription' && idOf(o.subscription)) subscriptionIds.add(idOf(o.subscription)!); break;
+      case 'customer.subscription.created': case 'customer.subscription.updated': case 'customer.subscription.deleted':
+      case 'customer.subscription.paused': case 'customer.subscription.resumed':
+        if (idOf(o.id)) subscriptionIds.add(o.id); break;
+      case 'invoice.paid': case 'invoice.payment_succeeded': case 'invoice.payment_failed': case 'invoice.payment_action_required': {
+        const id = idOf(o.parent?.subscription_details?.subscription) ?? idOf(o.subscription);
+        if (id) subscriptionIds.add(id); break;
+      }
+      default: break;
+    }
+    const subs: { sub: Stripe.Subscription; fetchedAt: Date }[] = [];
+    for (const id of subscriptionIds) { const fetchedAt = new Date(); subs.push({ sub: await this.stripe().subscriptions.retrieve(id, { expand: ['latest_invoice'] }), fetchedAt }); }
+    try {
+      await this.db.$transaction(async (tx: any) => {
+        await tx.billingWebhookEvent.create({ data: { id: event!.id, eventType: event!.type } });
+        for (const { sub, fetchedAt } of subs) await this.apply(tx, sub, { stripeEventId: event!.id, reason: event!.type, fetchedAt });
+      });
+    } catch (e: any) {
+      // Only a concurrent delivery of this same event is a duplicate. Any other conflict is an error, so Stripe retries.
+      if (e?.code === 'P2002' && await this.db.billingWebhookEvent.findUnique({ where: { id: event!.id } })) return { received: true, duplicate: true };
+      throw e;
+    }
+    return { received: true };
+  }
+
+  /** Writes one Stripe subscription. Returns false (and records why) when it cannot grant anything. */
+  async apply(tx: any, sub: Stripe.Subscription, ctx: { stripeEventId?: string; actorUserId?: string; reason: string; fetchedAt?: Date }) {
+    // One writer per Stripe subscription at a time; a state read from Stripe before the stored one is never written over it.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'billing-sub:' + sub.id}))`;
+    const fetchedAt = ctx.fetchedAt ?? new Date();
+    const customerId = idOf(sub.customer);
+    const owner = customerId ? await tx.billingCustomer.findUnique({ where: { stripeCustomerId: customerId }, include: { workspace: { select: { kind: true } } } }) : null;
+    const note = (action: string, metadata: any, workspaceId: string | null = owner?.workspaceId ?? null) => this.audit(tx, { workspaceId, actorUserId: ctx.actorUserId, action, stripeEventId: ctx.stripeEventId, metadata: { stripeSubscriptionId: sub.id, ...metadata } });
+    if (!owner) { await note('billing.subscription.ignored', { reason: 'UNKNOWN_CUSTOMER' }); return false; }
+    const previous = await tx.subscription.findUnique({ where: { billingSubscriptionId: sub.id } });
+    if (previous && previous.workspaceId !== owner.workspaceId) { await note('billing.subscription.ignored', { reason: 'WORKSPACE_MISMATCH' }); return false; }
+    if (previous?.syncedAt && previous.syncedAt.getTime() > fetchedAt.getTime()) { await note('billing.subscription.ignored', { reason: 'STALE_STATE' }); return false; }
+    // A subscription that can no longer be honoured grants nothing: an existing row stops counting as paid
+    // immediately (it is never left with its old paid state), and the refusal is recorded.
+    const refuseAndRevoke = async (metadata: any) => {
+      await note('billing.subscription.ignored', metadata);
+      if (previous && !previous.endedAt) {
+        await tx.subscription.update({ where: { id: previous.id }, data: { status: mapStatus(sub.status), providerStatus: sub.status, endedAt: new Date(), syncedAt: fetchedAt } });
+        await this.audit(tx, { workspaceId: owner.workspaceId, actorUserId: ctx.actorUserId, action: 'billing.subscription.revoked', stripeEventId: ctx.stripeEventId, subscriptionId: previous.id, metadata: { stripeSubscriptionId: sub.id, from: previous.status, product: previous.product, ...metadata } });
+      }
+      return false;
+    };
+    const metaWorkspace = (sub.metadata as any)?.workspaceId;
+    if (metaWorkspace && metaWorkspace !== owner.workspaceId) return refuseAndRevoke({ reason: 'WORKSPACE_MISMATCH' });
+    const items = sub.items?.data ?? [];
+    const priceIds = items.map((i: any) => idOf(i.price)).filter(Boolean);
+    const product = items.length === 1 ? productForPrice(priceIds[0]) : null;
+    if (!product) return refuseAndRevoke({ reason: items.length === 1 ? 'UNKNOWN_PRICE' : 'UNEXPECTED_ITEMS', priceIds });
+    if (PLANS[product].unavailable) return refuseAndRevoke({ reason: 'PLAN_NOT_AVAILABLE', product });
+    const company = owner.workspace.kind === 'COMPANY';
+    if (PLANS[product].company !== company) return refuseAndRevoke({ reason: 'PLAN_NOT_FOR_WORKSPACE', product });
+    const item: any = items[0];
+    const status = mapStatus(sub.status);
+    const latestInvoice: any = sub.latest_invoice && typeof sub.latest_invoice === 'object' ? sub.latest_invoice : null;
+    const purchasedBy = typeof (sub.metadata as any)?.purchasedBy === 'string' ? (sub.metadata as any).purchasedBy : null;
+    const data = {
+      workspaceId: owner.workspaceId, billingCustomerId: customerId, product, stripePriceId: priceIds[0], status, providerStatus: sub.status,
+      currentPeriodStart: date(item.current_period_start ?? (sub as any).current_period_start),
+      currentPeriodEnd: date(item.current_period_end ?? (sub as any).current_period_end),
+      cancelAtPeriodEnd: !!sub.cancel_at_period_end || !!sub.cancel_at, cancelAt: date(sub.cancel_at), canceledAt: date(sub.canceled_at), endedAt: date(sub.ended_at),
+      latestInvoiceStatus: typeof latestInvoice?.status === 'string' ? latestInvoice.status : null,
+      syncedAt: fetchedAt,
+    };
+    const row = previous
+      ? await tx.subscription.update({ where: { id: previous.id }, data })
+      : await tx.subscription.create({ data: { ...data, billingSubscriptionId: sub.id, purchasedByUserId: purchasedBy } });
+    const changed = !previous || ['status', 'product', 'currentPeriodEnd', 'cancelAtPeriodEnd', 'endedAt', 'latestInvoiceStatus'].some(k => String((previous as any)[k] ?? '') !== String((row as any)[k] ?? ''));
+    if (changed) await this.audit(tx, { workspaceId: owner.workspaceId, actorUserId: ctx.actorUserId, action: previous ? 'billing.subscription.updated' : 'billing.subscription.created', stripeEventId: ctx.stripeEventId, subscriptionId: row.id, metadata: { product, from: previous?.status ?? null, to: status, providerStatus: sub.status, currentPeriodEnd: data.currentPeriodEnd, cancelAtPeriodEnd: data.cancelAtPeriodEnd, latestInvoiceStatus: data.latestInvoiceStatus, reason: ctx.reason } });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Staff readiness: read-only. Nothing is created or changed in Stripe or Resend.
+  // ---------------------------------------------------------------------------------------------
+  async readiness() {
+    const blockers: string[] = [];
+    const mode = stripeKeyMode();
+    let stripe: Stripe | null = null;
+    try { stripe = this.stripe(); } catch { /* reported below */ }
+    if (mode === 'MISSING') blockers.push('STRIPE_SECRET_KEY is not set.');
+    if (mode === 'INVALID') blockers.push('STRIPE_SECRET_KEY is not a valid Stripe secret or restricted key.');
+    if (mode === 'LIVE' && !liveModeAllowed()) blockers.push('A live Stripe key is configured but live mode is not approved; billing stays off.');
+    if (!webhookSecret()) blockers.push('STRIPE_WEBHOOK_SECRET is not set.');
+    if (!appPublicUrl()) blockers.push('APP_PUBLIC_URL is not a valid public HTTPS origin.');
+    const prices = [] as any[];
+    for (const p of BILLING_PRODUCTS) {
+      const plan = PLANS[p], id = priceId(p);
+      const row: any = { product: p, env: plan.priceEnv, configured: !!id, expectedCents: plan.expectedMonthlyCents, launchesLater: !!plan.unavailable };
+      if (id && stripe) {
+        try {
+          const price: any = await stripe.prices.retrieve(id);
+          Object.assign(row, { found: true, active: price.active, currency: price.currency, amount: price.unit_amount, interval: price.recurring?.interval ?? null, intervalCount: price.recurring?.interval_count ?? null, livemode: price.livemode });
+          row.matches = price.active && price.currency === 'usd' && price.unit_amount === plan.expectedMonthlyCents && price.recurring?.interval === 'month' && price.recurring?.interval_count === 1;
+        } catch { row.found = false; row.matches = false; }
+      } else row.matches = false;
+      if (!row.matches && !plan.unavailable) blockers.push(`${plan.priceEnv} is not a matching monthly USD price of ${(plan.expectedMonthlyCents / 100).toFixed(2)}.`);
+      prices.push(row);
+    }
+    let webhook: any = { expectedUrl: appPublicUrl() ? appPublicUrl() + '/api/webhooks/billing/stripe' : null, found: false };
+    let portal: any = { configured: false };
+    if (stripe) {
+      try {
+        const endpoints = await stripe.webhookEndpoints.list({ limit: 100 });
+        const hit: any = endpoints.data.find((e: any) => e.url === webhook.expectedUrl);
+        if (hit) webhook = { ...webhook, found: true, enabled: hit.status === 'enabled', missingEvents: hit.enabled_events.includes('*') ? [] : STRIPE_WEBHOOK_EVENTS.filter(e => !hit.enabled_events.includes(e)) };
+      } catch { webhook.error = 'UNAVAILABLE'; }
+      try { portal.configured = (await stripe.billingPortal.configurations.list({ limit: 10, active: true })).data.length > 0; } catch { portal.error = 'UNAVAILABLE'; }
+    }
+    if (!webhook.found) blockers.push('No Stripe webhook endpoint points at ' + (webhook.expectedUrl ?? 'the configured public URL') + '.');
+    else if (!webhook.enabled || webhook.missingEvents?.length) blockers.push('The Stripe webhook endpoint is disabled or missing events.');
+    if (!portal.configured) blockers.push('The Stripe customer portal is not configured.');
+    // Resend (Domain Sending): the existing campaign account, read only.
+    let capacity: any = { state: 'UNVERIFIED', configuredCapacity: null, domainsInAccount: null, available: null };
+    if (managedOnboardingEnabled()) { try { capacity = await domainCapacity(this.setup.onboarding.provider, () => this.setup.onboarding.pauseProvider()); } catch { /* unverified */ } }
+    if (capacity.state === 'UNVERIFIED') blockers.push('Resend domain capacity could not be verified (set RESEND_DOMAIN_CAPACITY to the confirmed tier limit; the domain count must be readable).');
+    if (capacity.state === 'FULL') blockers.push('The Resend campaign account has no free domain slots; new customer domains are refused.');
+    const caps = { DOMAIN: sendingCaps('DOMAIN'), MANAGED: sendingCaps('MANAGED'), COMPANY: sendingCaps('COMPANY') };
+    if (!caps.DOMAIN.configured) blockers.push('Domain Sending caps (DOMAIN_DAILY_SEND_LIMIT, DOMAIN_MONTHLY_SEND_LIMIT) are not set; Domain plans cannot send.');
+    if (!caps.COMPANY.configured) blockers.push('Company caps (COMPANY_DAILY_SEND_LIMIT, COMPANY_MONTHLY_SEND_LIMIT) are not set; Company plans cannot send.');
+    const platform = await this.db.platformSendingControl.findUnique({ where: { id: 'global' } });
+    const enforcement = enforcementState();
+    if (enforcement.overrideRefused) blockers.push('BILLING_ENFORCEMENT=off is set in production; it is ignored and enforcement stays on. Remove it.');
+    const managedEnabled = process.env.MANAGED_SENDING_ENABLED === 'true';
+    if (managedEnabled) blockers.push('MANAGED_SENDING_ENABLED is true, but Managed Sending is not built yet (PR3). Set it to false.');
+    return {
+      ready: blockers.length === 0, blockers,
+      stripe: { mode, liveModeAllowed: liveModeAllowed(), billingEnabled: billingEnabled(), webhookSecretConfigured: !!webhookSecret(), prices, webhook, portal },
+      resend: { onboardingEnabled: managedOnboardingEnabled(), capacity },
+      caps, managedSending: { enabled: managedEnabled },
+      safety: { campaignSendingSuspended: process.env.CAMPAIGN_SENDING_SUSPENDED === 'true', platformSuspended: !!platform?.suspended, enforcement },
+    };
+  }
+
+  /** Staff view of one workspace's billing (no payment details). */
+  async staffWorkspace(workspaceId: string) {
+    const [subs, audit, ent, customer] = await Promise.all([
+      this.db.subscription.findMany({ where: { workspaceId, product: { not: null } }, orderBy: { createdAt: 'desc' } }),
+      this.db.billingAuditEvent.findMany({ where: { workspaceId }, orderBy: { createdAt: 'desc' }, take: 100 }),
+      this.entitlements(workspaceId),
+      this.db.billingCustomer.findUnique({ where: { workspaceId } }),
+    ]);
+    return { workspaceId, stripeCustomerId: customer?.stripeCustomerId ?? null, subscriptions: subs, entitlements: this.entitlementView(ent), audit };
+  }
+}
