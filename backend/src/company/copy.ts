@@ -193,6 +193,8 @@ export const DISPATCH_TEXT: Record<string, string> = {
   DOMAIN_SENDING_SUBSCRIPTION_REQUIRED: 'Your company plan does not include sending from company domains right now. The company Owner can subscribe in Billing.',
   MANAGED_SENDING_SUBSCRIPTION_REQUIRED: 'Managed Sending is a separate plan and is not part of Company plans.',
   GOOGLE_SENDING_SUBSCRIPTION_REQUIRED: 'Sending from Google mailboxes needs an active Company plan. The company Owner can subscribe in Billing.',
+  BILLING_NOT_ACTIVATED: 'Campaign sending with plans has not started yet. You can keep preparing campaigns; they can be sent once sending opens.',
+  BILLING_ACTIVATION_INCOMPLETE: 'Campaign sending is temporarily unavailable while billing setup is finished. Please try again later.',
   LEGACY_CONNECTION_RETIRED: 'This address uses a connection EmailGenZ no longer supports. Choose an address on one of your company domains.',
   PLAN_SENDING_LIMITS_NOT_CONFIGURED: 'Sending limits for your plan are not set up yet, so nothing can be sent. Nothing was sent.',
   PLAN_DAILY_LIMIT_REACHED: 'Your plan has reached its daily sending limit. Resume after the limit resets.',

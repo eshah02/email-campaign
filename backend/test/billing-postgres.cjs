@@ -13,7 +13,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
  Object.assign(process.env,{COMPANY_MODULE_ENABLED:'true',ENABLE_MANAGED_SENDING_ONBOARDING:'true',CAMPAIGN_RESEND_MANAGEMENT_KEY:'re_isolated_platform_management_key',CAMPAIGN_SENDING_SUSPENDED:'true',ENABLE_CAMPAIGN_SENDING:'true',ENABLE_RESEND_CAMPAIGNS:'true',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,6).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test',APP_ORIGIN:'http://localhost:3000',ANALYTICS_AUTOMATIC_ENABLED:'false',AUTOMATION_ENGINE_ENABLED:'false',EXPERIMENT_ENGINE_ENABLED:'false',
   BILLING_ENABLED:'true',STRIPE_SECRET_KEY:'sk_test_isolatedfakekey0123456789',STRIPE_WEBHOOK_SECRET:WHSEC,APP_PUBLIC_URL:'https://app.example.test',
   STRIPE_PRICE_GOOGLE:PRICES.GOOGLE,STRIPE_PRICE_DOMAIN:PRICES.DOMAIN,STRIPE_PRICE_MANAGED:PRICES.MANAGED,STRIPE_PRICE_COMPANY_STANDARD:PRICES.COMPANY_STANDARD,STRIPE_PRICE_COMPANY_UNLIMITED:PRICES.COMPANY_UNLIMITED,
-  DOMAIN_DAILY_SEND_LIMIT:'100',DOMAIN_MONTHLY_SEND_LIMIT:'1000',COMPANY_DAILY_SEND_LIMIT:'200',COMPANY_MONTHLY_SEND_LIMIT:'2000',RESEND_DOMAIN_CAPACITY:'5'});
+  DOMAIN_DAILY_SEND_LIMIT:'100',DOMAIN_MONTHLY_SEND_LIMIT:'1000',COMPANY_DAILY_SEND_LIMIT:'200',COMPANY_MONTHLY_SEND_LIMIT:'2000',RESEND_DOMAIN_CAPACITY:'5',BILLING_SENDING_ACTIVATED:'true'});
  // Enforcement must be ON in this suite, whatever the runner sets for older suites.
  for(const k of ['BILLING_ENFORCEMENT','SENDER_GRANTS_ENFORCED','PLATFORM_ADMIN_USER_IDS','RESEND_MANAGED_WEBHOOK_ID','RESEND_MANAGED_WEBHOOK_SECRETS','AUTH_TRUST_PROXY_HOPS','MANAGED_SENDING_ENABLED','BILLING_LIVE_MODE'])delete process.env[k];
  const {AppModule}=require('../dist/module'),{Database}=require('../dist/database'),{ApiErrors}=require('../dist/api-errors'),{SendingService}=require('../dist/sending/sending.service'),{BillingService}=require('../dist/billing/billing.service');
@@ -39,7 +39,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    expire:async id=>{calls.push(['checkout.expire',id]);const s=sessions.find(x=>x.id===id);s.status='expired';return structuredClone(s);}}},
   billingPortal:{sessions:{create:async p=>{calls.push(['portal.create',p]);return {url:'https://billing.stripe.com/p/session/test_qa'};}},configurations:{list:async()=>({data:[{id:'bpc_1'}]})}},
   invoices:{list:async p=>{calls.push(['invoices.list',p]);return {data:[{id:'in_1',number:'QA-0001',status:'paid',created:now(),amount_due:2000,amount_paid:2000,currency:'usd',period_end:now(),hosted_invoice_url:'https://invoice.stripe.com/i/qa',invoice_pdf:'https://pay.stripe.com/invoice/qa/pdf',lines:{data:[{description:'Domain Sending'}]}},{id:'in_2',hosted_invoice_url:'javascript:alert(1)',invoice_pdf:'http://insecure.example'}]};}},
-  subscriptions:{retrieve:async id=>{calls.push(['subscriptions.retrieve',id]);const s=stripeSubs.get(id);if(!s)throw Object.assign(new Error('No such subscription'),{type:'StripeInvalidRequestError'});return structuredClone(s);},list:async p=>({data:[...stripeSubs.values()].filter(s=>s.customer===p.customer).map(s=>structuredClone(s))})},
+  subscriptions:{cancel:async id=>{calls.push(['subscriptions.cancel',id]);const s=stripeSubs.get(id);s.status='canceled';s.ended_at=now();return structuredClone(s);},retrieve:async id=>{calls.push(['subscriptions.retrieve',id]);const s=stripeSubs.get(id);if(!s)throw Object.assign(new Error('No such subscription'),{type:'StripeInvalidRequestError'});return structuredClone(s);},list:async p=>({data:[...stripeSubs.values()].filter(s=>s.customer===p.customer).map(s=>structuredClone(s))})},
   prices:{retrieve:async id=>{const product=Object.keys(PRICES).find(k=>PRICES[k]===id);const cents={GOOGLE:1000,DOMAIN:2000,MANAGED:3000,COMPANY_STANDARD:5000,COMPANY_UNLIMITED:10000}[product];return {id,active:true,currency:'usd',unit_amount:cents,recurring:{interval:'month',interval_count:1},livemode:false};}},
   webhookEndpoints:{list:async()=>({data:[{url:'https://app.example.test/api/webhooks/billing/stripe',status:'enabled',enabled_events:['*']}]})},
  };
@@ -204,6 +204,10 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   const {LIVE_INCLUDE}=require('../dist/sending/sending.service');
   const errorsFor=async(jobId,checkQuota=true)=>(await sending.problems(await db.campaignSendJob.findUniqueOrThrow({where:{id:jobId},include:LIVE_INCLUDE}),db,checkQuota)).errors;
   const wsJob=await fixture(ws.id,ids.owner);
+  const DAYMS=86400000;
+  const paidRow=(w,product,extra={})=>db.subscription.create({data:{workspaceId:w,product,status:'ACTIVE',billingSubscriptionId:'sub_row_'+randomUUID().slice(0,12),currentPeriodStart:new Date(Date.now()-20*DAYMS),currentPeriodEnd:new Date(Date.now()+10*DAYMS),...extra}});
+  const billingCodes=errs=>errs.filter(e=>/SUBSCRIPTION_REQUIRED|BILLING_|LEGACY_CONNECTION_RETIRED|PLAN_/.test(e));
+  const envWith=async(changes,fn)=>{const saved={};for(const [k,v] of Object.entries(changes)){saved[k]=process.env[k];if(v===undefined)delete process.env[k];else process.env[k]=v;}try{return await fn();}finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}};
 
   await t.test('B9 dispatch: Domain jobs need a paid Domain entitlement at every step, including the final provider check',async()=>{
    assert.ok(!(await errorsFor(wsJob.job.id)).includes('DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'),'paid: no billing block');
@@ -238,19 +242,16 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   });
 
   await t.test('B11 plan caps: unset caps fail closed; a full daily bucket blocks; caps count only when enforced',async()=>{
-   const daily=process.env.DOMAIN_DAILY_SEND_LIMIT;delete process.env.DOMAIN_DAILY_SEND_LIMIT;
-   assert.ok((await errorsFor(wsJob.job.id)).includes('PLAN_SENDING_LIMITS_NOT_CONFIGURED'));
-   process.env.DOMAIN_DAILY_SEND_LIMIT=daily;
+   // Unset caps make the activation configuration incomplete, so every send is refused (fail closed).
+   await envWith({DOMAIN_DAILY_SEND_LIMIT:undefined},async()=>assert.deepEqual(billingCodes(await errorsFor(wsJob.job.id)),['BILLING_ACTIVATION_INCOMPLETE']));
    await db.sendRateBucket.create({data:{key:'delivery:plan-domain-day:'+ws.id,count:100,resetAt:new Date(Date.now()+3600000),nextAt:new Date()}});
    assert.ok((await errorsFor(wsJob.job.id)).includes('PLAN_DAILY_LIMIT_REACHED'));
    assert.ok(!(await errorsFor(wsJob.job.id,false)).includes('PLAN_DAILY_LIMIT_REACHED'),'the provider gate re-checks entitlement, quotas are checked at claim');
    await resetLimits();
-   process.env.BILLING_ENFORCEMENT='off';process.env.RAILWAY_ENVIRONMENT_NAME='production';
    const smtpJob=await db.campaignSendJob.findFirstOrThrow({where:{workspaceId:ws.id,mode:'SMTP'}});
-   assert.ok((await errorsFor(smtpJob.id)).includes('LEGACY_CONNECTION_RETIRED'),'the off switch is ignored in production');
-   delete process.env.RAILWAY_ENVIRONMENT_NAME;
-   assert.ok(!(await errorsFor(smtpJob.id)).includes('LEGACY_CONNECTION_RETIRED'),'outside production the off switch works (local and staging)');
-   delete process.env.RAILWAY_ENVIRONMENT_NAME;delete process.env.BILLING_ENFORCEMENT;
+   for(const railway of ['production','staging'])await envWith({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:railway},async()=>assert.ok((await errorsFor(smtpJob.id)).includes('LEGACY_CONNECTION_RETIRED'),'the off switch is ignored on Railway '+railway));
+   await envWith({BILLING_ENFORCEMENT:'off',NODE_ENV:'production'},async()=>assert.ok((await errorsFor(smtpJob.id)).includes('LEGACY_CONNECTION_RETIRED'),'ignored with NODE_ENV=production'));
+   await envWith({BILLING_ENFORCEMENT:'off'},async()=>assert.ok(!(await errorsFor(smtpJob.id)).includes('LEGACY_CONNECTION_RETIRED'),'honoured only in an isolated local test process'));
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -370,6 +371,127 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    assert.equal((await db.smtpRelayConnection.findUniqueOrThrow({where:{id:relay.id}})).label,relay.label);
    // L3: no mailbox confirmation message goes through a retired relay.
    await assert.rejects(billing.setup.requestConfirmation(x.id,legacy.job.senderId,ids.outsider),e=>e.getResponse?.().code==='LEGACY_CONNECTION_RETIRED');
+  });
+
+  // ---- Review round 2 ----
+
+  await t.test('B18 activation switch: off or incomplete blocks every real send at start and at the final gate; legacy stays retired; capture unaffected',async()=>{
+   const x=(await good('outsider','/workspaces','POST',{name:'Activation QA'})).workspace;await paidRow(x.id,'DOMAIN');
+   const dom=await fixture(x.id,ids.outsider),gmail=await fixture(x.id,ids.outsider,{binding:false,mode:'GMAIL'}),smtp=await fixture(x.id,ids.outsider,{binding:false,mode:'SMTP'}),capture=await fixture(x.id,ids.outsider,{binding:false,mode:'CAPTURE'});
+   await envWith({BILLING_SENDING_ACTIVATED:undefined},async()=>{
+    for(const q of [true,false]){
+     assert.deepEqual(billingCodes(await errorsFor(dom.job.id,q)),['BILLING_NOT_ACTIVATED'],'paid Domain, not activated, quota='+q);
+     assert.deepEqual(billingCodes(await errorsFor(gmail.job.id,q)),['BILLING_NOT_ACTIVATED'],'Google, not activated');
+     assert.deepEqual(billingCodes(await errorsFor(smtp.job.id,q)),['LEGACY_CONNECTION_RETIRED']);
+     assert.deepEqual(billingCodes(await errorsFor(capture.job.id,q)),[],'capture');
+    }
+    // The development-only override is refused on a Railway deployment, so it cannot open sending there.
+    await envWith({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'staging'},async()=>{
+     assert.deepEqual(billingCodes(await errorsFor(dom.job.id)),['BILLING_NOT_ACTIVATED']);
+     assert.deepEqual(billingCodes(await errorsFor(smtp.job.id)),['LEGACY_CONNECTION_RETIRED']);
+    });
+   });
+   await envWith({STRIPE_WEBHOOK_SECRET:undefined},async()=>{
+    assert.deepEqual(billingCodes(await errorsFor(dom.job.id)),['BILLING_ACTIVATION_INCOMPLETE'],'switched on, configuration incomplete');
+    assert.deepEqual(billingCodes(await errorsFor(smtp.job.id)),['LEGACY_CONNECTION_RETIRED']);
+   });
+   assert.deepEqual(billingCodes(await errorsFor(dom.job.id)),[],'activated + paid Domain');
+   assert.deepEqual(billingCodes(await errorsFor(gmail.job.id)),[],'Google included with Domain');
+   assert.deepEqual(billingCodes(await errorsFor(smtp.job.id)),['LEGACY_CONNECTION_RETIRED'],'activated: legacy still retired');
+   // The API start path and the job processor are covered end to end in domain-onboarding-postgres (billing full flow).
+  });
+
+  await t.test('B19 staff activation check is separate, staff-only, read-only, and reports readiness and consequences',async()=>{
+   status(await request('owner','/platform/billing/activation-check'),403,'PLATFORM_ADMIN_REQUIRED');
+   await envWith({PLATFORM_ADMIN_USER_IDS:ids.staff},async()=>{
+    const before=calls.length;
+    const r=await good('staff','/platform/billing/activation-check');
+    assert.equal(r.readyToActivate,true,JSON.stringify(r.checks.filter(c=>!c.ok)));assert.equal(r.activation.state,'ACTIVE');assert.ok(r.checks.length>8);
+    assert.ok(!calls.slice(before).some(c=>/create|expire|cancel/.test(c[0])),'creates nothing');
+    assert.ok(!JSON.stringify(r).includes('sk_test_')&&!JSON.stringify(r).includes(WHSEC),'no secrets');
+    await envWith({BILLING_SENDING_ACTIVATED:undefined},async()=>{const n=await good('staff','/platform/billing/activation-check');assert.equal(n.activation.state,'NOT_ACTIVATED');assert.match(n.consequence,/BILLING_NOT_ACTIVATED/);});
+    await envWith({DOMAIN_DAILY_SEND_LIMIT:undefined},async()=>{const n=await good('staff','/platform/billing/activation-check');assert.equal(n.readyToActivate,false);assert.equal(n.activation.state,'ACTIVATION_INCOMPLETE');});
+    await envWith({RESEND_DOMAIN_CAPACITY:undefined},async()=>{assert.equal((await good('staff','/platform/billing/activation-check')).readyToActivate,false,'unverified Resend capacity');});
+   });
+  });
+
+  await t.test('B20 Google Sending with enforcement activated: needs Google or a plan that includes it; payment failure blocks at once',async()=>{
+   const g=(await good('outsider','/workspaces','POST',{name:'Google activation QA'})).workspace;
+   const job=await fixture(g.id,ids.outsider,{binding:false,mode:'GMAIL'});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['GOOGLE_SENDING_SUBSCRIPTION_REQUIRED']);
+   const google=await paidRow(g.id,'GOOGLE');
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),[]);
+   await db.subscription.update({where:{id:google.id},data:{status:'PAST_DUE'}});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['GOOGLE_SENDING_SUBSCRIPTION_REQUIRED'],'payment failure blocks immediately');
+   await paidRow(g.id,'DOMAIN');
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),[],'Google stays available through Domain');
+  });
+
+  await t.test('B21 renewal grace: a late renewal webhook keeps sending for up to 24 h; expiry, cancellation and failed payment do not',async()=>{
+   const r=(await good('outsider','/workspaces','POST',{name:'Grace QA'})).workspace;
+   const job=await fixture(r.id,ids.outsider);
+   const row=await paidRow(r.id,'DOMAIN',{currentPeriodEnd:new Date(Date.now()+DAYMS)});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),[],'normal renewal period');
+   await db.subscription.update({where:{id:row.id},data:{currentPeriodEnd:new Date(Date.now()-3600000)}});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),[],'renewal webhook 1 h late');
+   await db.subscription.update({where:{id:row.id},data:{currentPeriodEnd:new Date(Date.now()-25*3600000)}});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'],'expired: grace is bounded');
+   await db.subscription.update({where:{id:row.id},data:{currentPeriodEnd:new Date(Date.now()-3600000),cancelAtPeriodEnd:true}});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'],'cancelled at period end: no grace');
+   await db.subscription.update({where:{id:row.id},data:{currentPeriodEnd:new Date(Date.now()+DAYMS),cancelAtPeriodEnd:false,status:'PAST_DUE'}});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'],'failed payment: immediate');
+   // Through the webhook as well: a renewal that Stripe reports late is applied, and a failed renewal blocks.
+   await db.billingCustomer.create({data:{workspaceId:r.id,stripeCustomerId:'cus_grace_qa'}});const customer=await cust(r.id);await db.subscription.delete({where:{id:row.id}});
+   stripeSub('sub_grace',customer,'DOMAIN',{end:now()-3600,metadata:{workspaceId:r.id}});await deliver('customer.subscription.updated',{id:'sub_grace'});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),[],'stored period just ended, renewal pending');
+   stripeSub('sub_grace',customer,'DOMAIN',{status:'past_due',end:now()-3600,metadata:{workspaceId:r.id}});await deliver('invoice.payment_failed',{id:'in_grace',subscription:'sub_grace'});
+   assert.deepEqual(billingCodes(await errorsFor(job.job.id)),['DOMAIN_SENDING_SUBSCRIPTION_REQUIRED']);
+  });
+
+  await t.test('B22 checkout retries: one open session, unique attempt keys, no double payment, abandoned payments do not block',async()=>{
+   const y=(await good('outsider','/workspaces','POST',{name:'Checkout retry QA'})).workspace,yp='/workspaces/'+y.id;await resetLimits();
+   const createsBefore=calls.filter(c=>c[0]==='checkout.create').length;
+   const [a,b]=await Promise.all([good('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'}),good('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'})]);
+   assert.equal(a.url,b.url,'a double click opens one session');assert.equal(calls.filter(c=>c[0]==='checkout.create').length,createsBefore+1);
+   await good('outsider',yp+'/billing/checkout','POST',{product:'GOOGLE'});
+   const again=await good('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'});assert.match(again.url,/^https:\/\/checkout\.stripe\.com\//,'retry after switching plans works');
+   const keys=calls.filter(c=>c[0]==='checkout.create').slice(createsBefore).map(c=>c[2].idempotencyKey);
+   assert.equal(new Set(keys).size,keys.length,'each attempt has its own key');assert.equal(sessions.filter(x=>x.customer===calls.filter(c=>c[0]==='checkout.create').at(-1)[1].customer&&x.status==='open').length,1,'one open session');
+   // Paid in Stripe, webhook not yet received: buying again is refused.
+   const customer=await cust(y.id);stripeSub('sub_paid_pending',customer,'DOMAIN',{metadata:{workspaceId:y.id}});
+   status(await request('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'}),409,'ALREADY_SUBSCRIBED','Stripe is consulted before the webhook arrives');
+   // An abandoned first payment (incomplete) is cancelled in Stripe, then a new attempt is allowed.
+   stripeSub('sub_incomplete',customer,'GOOGLE',{status:'incomplete',metadata:{workspaceId:y.id}});
+   await db.subscription.create({data:{workspaceId:y.id,product:'GOOGLE',status:'INCOMPLETE',billingSubscriptionId:'sub_incomplete',currentPeriodEnd:new Date(Date.now()+DAYMS)}});
+   await resetLimits();
+   const g=await good('outsider',yp+'/billing/checkout','POST',{product:'GOOGLE'});assert.match(g.url,/^https:\/\/checkout\.stripe\.com\//);
+   assert.ok(calls.some(c=>c[0]==='subscriptions.cancel'&&c[1]==='sub_incomplete'),'the abandoned subscription is cancelled first');
+   assert.equal(stripeSubs.get('sub_incomplete').status,'canceled');
+   assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:y.id,action:'billing.checkout.incomplete_cancelled'}}));
+   await envWith({STRIPE_WEBHOOK_SECRET:undefined},async()=>{await resetLimits();status(await request('outsider',yp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_CONFIGURED','no checkout without the webhook secret');});
+  });
+
+  await t.test('B23 Domain Sending connections stay editable and disableable; customer connections stay retired; confirmation needs the plan',async()=>{
+   const z=(await good('outsider','/workspaces','POST',{name:'Managed relay QA'})).workspace,zp='/workspaces/'+z.id;
+   const managed=await fixture(z.id,ids.outsider);let relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:managed.job.relayId}});
+   const listed=(await good('outsider',zp+'/sending/relays')).items.find(r=>r.id===relay.id);assert.equal(listed.managed,true);
+   let r=await good('outsider',zp+'/sending/relays/'+relay.id,'PATCH',{version:relay.version,label:'Newsletter domain'});
+   assert.equal(r.label,'Newsletter domain');assert.equal(r.version,relay.version,'a rename keeps the tested version');assert.equal(r.managed,true);
+   r=await good('outsider',zp+'/sending/relays/'+relay.id,'PATCH',{version:relay.version,enabled:false});
+   assert.equal(r.enabled,false);assert.equal(r.version,relay.version+1);
+   assert.equal((await db.smtpRelayConnection.findUniqueOrThrow({where:{id:relay.id}})).enabled,false,'disabled');
+   relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:relay.id}});
+   for(const body of [{apiKey:'re_replacement_key_attempt'},{mode:'SMTP'},{allowedDomains:['other.example.test']},{providerReference:randomUUID()},{host:'smtp.example.test'}])
+    status(await request('outsider',zp+'/sending/relays/'+relay.id,'PATCH',{version:relay.version,...body}),409,undefined,'managed setting '+Object.keys(body)[0]);
+   assert.equal((await db.smtpRelayConnection.findUniqueOrThrow({where:{id:relay.id}})).version,relay.version,'refused edits change nothing');
+   {const foreign=await request('admin',zp+'/sending/relays/'+relay.id,'PATCH',{version:relay.version,enabled:true});assert.ok([403,404].includes(foreign.status),'not a member of this workspace: '+foreign.status);}
+   const legacy=await fixture(z.id,ids.outsider,{binding:false});
+   status(await request('outsider',zp+'/sending/relays/'+legacy.job.relayId,'PATCH',{version:1,label:'x'}),403,'LEGACY_CONNECTION_RETIRED','own-key connection stays retired');
+   // Mailbox confirmation through a Domain Sending connection needs the Domain plan.
+   await db.smtpRelayConnection.update({where:{id:relay.id},data:{enabled:true}});
+   await assert.rejects(billing.setup.requestConfirmation(z.id,managed.job.senderId,ids.outsider),e=>e.getResponse?.().code==='DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');
+   await paidRow(z.id,'DOMAIN');await resetLimits();
+   await assert.rejects(billing.setup.requestConfirmation(z.id,managed.job.senderId,ids.outsider),e=>!/SUBSCRIPTION_REQUIRED|LEGACY/.test(String(e.getResponse?.().code)),'with the plan, billing no longer blocks it (other setup gates may)');
   });
  }finally{await app.close();}
 });

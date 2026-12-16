@@ -19,6 +19,7 @@ Prices are never stored in the code. Each plan maps to a Stripe Price ID set in 
 Entitlements are calculated from the subscription rows at every check. They are never stored, so nothing can go stale.
 
 - A subscription counts as **paid** only if it is ACTIVE or TRIALING, has not ended, and its paid-through date is in the future. PAST_DUE, UNPAID, INCOMPLETE and CANCELED are never paid, so a failed payment blocks that source immediately.
+- **Renewal grace (24 hours).** Stripe renews a subscription at its period end and reports it by webhook moments later. An ACTIVE or TRIALING subscription that is set to renew keeps access for at most 24 hours after its stored period end, so a delayed webhook doesn't pause running campaigns. There is no grace for a failed payment (PAST_DUE), a cancellation (cancel at period end or a scheduled cancel), an ended subscription, or anything not ACTIVE/TRIALING. After 24 hours without a renewal, access stops.
 - **Domain** is granted by a Domain plan or a Company plan. **Managed** is granted only by a Managed plan. **Google** is granted by a Google plan, or included with Domain, Managed or a Company plan.
 - Each method lists every source that grants it, for example "Google: Standalone + Included with Domain Sending". Cancelling, failing or expiring one source removes only that source. Google stays available while any valid source remains.
 - Included Google access is never a Stripe subscription or a charge.
@@ -46,10 +47,12 @@ The billing step `billingDispatchCheck` runs inside it. The step works out the j
 | Customer SMTP server, or Resend with the customer's own API key | Legacy (retired; always refused under billing) |
 | Local capture (`CAPTURE`), never delivered | Never blocked |
 
-It then requires the paid entitlement:
+It then applies, in order:
 
-- `DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`, `GOOGLE_SENDING_SUBSCRIPTION_REQUIRED` or `MANAGED_SENDING_SUBSCRIPTION_REQUIRED` when the method isn't paid;
-- `LEGACY_CONNECTION_RETIRED` for retired connections.
+1. `LEGACY_CONNECTION_RETIRED` for retired connections, in every state of the activation switch.
+2. `BILLING_NOT_ACTIVATED` while billed sending isn't activated, or `BILLING_ACTIVATION_INCOMPLETE` while it's switched on but configured incompletely (see [Billed sending activation](#billed-sending-activation)).
+3. `DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`, `GOOGLE_SENDING_SUBSCRIPTION_REQUIRED` or `MANAGED_SENDING_SUBSCRIPTION_REQUIRED` when the method isn't paid.
+4. The plan's sending caps.
 
 A job that is already queued or scheduled re-checks at each step, so a lapse pauses it before the next message. Nothing is resent automatically.
 
@@ -64,7 +67,7 @@ All existing checks are unchanged:
 
 ### Sending caps
 
-Caps are never invented. If a family's caps aren't set, that family can't send (`PLAN_SENDING_LIMITS_NOT_CONFIGURED`).
+Caps are never invented. The Domain and Company caps are part of the activation configuration, so while either is unset every send is refused (`BILLING_ACTIVATION_INCOMPLETE`). `PLAN_SENDING_LIMITS_NOT_CONFIGURED` remains as a second guard.
 
 | Family | Variables | Applied as |
 |---|---|---|
@@ -74,14 +77,40 @@ Caps are never invented. If a family's caps aren't set, that family can't send (
 
 Company Unlimited has no member limit, but it does have sending limits.
 
-### Enforcement switch
+## Billed sending activation
 
-Enforcement is **on by default**. Setting `BILLING_ENFORCEMENT=off` is honoured only when the process can show it is not production:
+Billed campaign sending starts only when the owner turns it on with `BILLING_SENDING_ACTIVATED`. It's fail-closed in every state:
 
-- a local or test `NODE_ENV`; or
-- a Railway environment that isn't named `production…`.
+| State | Campaign sending (Domain, Google, Managed) | Customer SMTP / own Resend key | Local capture | Checkout |
+|---|---|---|---|---|
+| `BILLING_SENDING_ACTIVATED` unset or not exactly `true` (**default, and production today**) | Refused for everyone: `BILLING_NOT_ACTIVATED`, even with a paid plan | Refused: `LEGACY_CONNECTION_RETIRED` | Works | Available only if Stripe is fully configured (below); a plan bought now starts working when sending is activated |
+| `true`, configuration incomplete | Refused for everyone: `BILLING_ACTIVATION_INCOMPLETE` | Refused | Works | As above |
+| `true`, configuration complete | Needs a paid, applicable plan (or a staff early-access grant for a company) | Refused | Works | Available |
 
-A production process ignores the setting and the staff readiness check reports it. The isolated PostgreSQL runner sets it to `off` for the older suites, which exercise retired SMTP connections. The billing suite runs with enforcement on.
+The **configuration** checked at every send, without network calls:
+
+- `BILLING_ENABLED=true`;
+- `STRIPE_SECRET_KEY` is a test key (a live key only with `BILLING_LIVE_MODE=true`, which isn't approved);
+- `STRIPE_WEBHOOK_SECRET` is set;
+- `APP_PUBLIC_URL` is a public HTTPS origin;
+- the four purchasable price IDs are set;
+- the Domain and Company daily and monthly caps are set;
+- `MANAGED_SENDING_ENABLED` isn't `true`.
+
+These rules hold in every state:
+
+- **The global suspension still comes first.** `CAMPAIGN_SENDING_SUSPENDED` and the database platform suspension still block everything, whatever the switch says.
+- **Checkout needs the full Stripe configuration.** It refuses with 503 unless `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
+- **No state allows retired connections or sending without a plan.**
+
+### Development-only override
+
+`BILLING_ENFORCEMENT=off` disables billing checks so the older isolated test suites can exercise retired SMTP connections. It is honoured **only** on a developer machine or an isolated test process, and it is ignored when:
+
+- `NODE_ENV=production`; or
+- any Railway variable is present (`RAILWAY_ENVIRONMENT_NAME`, `RAILWAY_ENVIRONMENT_ID`, `RAILWAY_PROJECT_ID`, `RAILWAY_SERVICE_ID`, `RAILWAY_DEPLOYMENT_ID` or `RAILWAY_ENVIRONMENT`). This covers production and staging alike.
+
+When it's ignored, the staff readiness check reports it as a blocker. The isolated PostgreSQL runner sets it for the older suites. The billing suite, and the billing tests in `domain-onboarding-postgres`, run with enforcement on.
 
 ## Company & Team
 
@@ -111,32 +140,49 @@ Domain Sending reuses the existing campaign Resend integration unchanged:
 
 No new Resend account, key or integration is created.
 
-Before a **new** customer domain is registered in the account (`POST /domains` in `domain-onboarding.service.ts`), EmailGenZ checks two things:
+Domain onboarding is gated in two places.
 
-1. The workspace holds a paid Domain entitlement (Domain plan, Company plan or early access).
-2. The account has free, verified capacity. Resend's API doesn't report the tier or its domain limit, so:
-   - the limit is `RESEND_DOMAIN_CAPACITY`, as confirmed by the owner from the Resend dashboard;
-   - the domains currently in the account are counted live through the existing key (read-only, up to 1,000).
+**1. The plan check.** Every onboarding step that would create something for the workspace in the account needs a paid Domain entitlement (Domain plan, Company plan or early access), refused with `DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`. That covers:
 
-If the limit isn't set, the count can't be completed, or the account is full, the new domain is refused with `DOMAIN_CAPACITY_UNVERIFIED` or `DOMAIN_CAPACITY_REACHED`. Nothing is submitted. Domains already registered keep working.
+- registering a new domain;
+- adopting a domain that is already in the account;
+- creating its restricted sending key;
+- creating its connection.
 
-Domains already in the account, such as the owner's three verified domains, count towards the limit.
+Nothing is created or adopted without the plan.
 
-Known limit: the capacity check is not serialized across workspaces. Several onboardings that start at the same moment could each see the last free slot. Resend's own account limit still refuses any domain beyond the tier. Set `RESEND_DOMAIN_CAPACITY` at or below the real tier limit.
+**2. The capacity check, before a new domain is registered (`POST /domains`).**
+
+- The account must have free, verified capacity. Resend's API doesn't report the tier or its domain limit, so the limit is `RESEND_DOMAIN_CAPACITY`, confirmed by the owner from the Resend dashboard.
+- The domains in the account are counted live through the existing key (read-only, up to 1,000). Onboardings that have reserved a slot and are creating their domain (`DOMAIN_IN_FLIGHT`, not yet recorded) count as used.
+- The count and the slot reservation are **one serialized step**, under a global database advisory lock. A concurrent onboarding waits, then sees the reservation, so two requests can never take the same final slot. The provider is contacted only after the reservation is committed.
+- If the limit isn't set, the count can't be completed, or the account is full, the new domain is refused with `DOMAIN_CAPACITY_UNVERIFIED` or `DOMAIN_CAPACITY_REACHED`. Nothing is submitted, and domains already registered keep working.
+
+Domains already in the account, such as the owner's three verified domains, count towards the limit. Nothing in the account (domains, keys, DNS, webhook) is changed by these checks.
 
 Retired connections are handled as follows:
 
 - New customer SMTP or own-key Resend connections can't be created or edited while billing is enforced (`LEGACY_CONNECTION_RETIRED`).
 - Existing ones are kept untouched, but can't send. That includes the mailbox confirmation email.
 
+EmailGenZ-managed Domain Sending connections are not retired:
+
+- The Owner or an Admin can rename them, turn them on or off, and change their rate limits (`PATCH …/sending/relays/:id`).
+- Their transport, key, domain, provider reference and webhook belong to domain setup and are refused with 409.
+- A rename keeps the tested version. Any other change follows the normal connection-change rules: a new version, a retest, and running jobs paused.
+
+The mailbox confirmation email is real email, so it needs the method's paid plan (`DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`).
+
 ## Stripe
 
-**Checkout.** Hosted Checkout in `subscription` mode, one subscription per plan.
+**Checkout.** Hosted Checkout in `subscription` mode, one subscription per plan. Duplicate-payment protection:
 
-- Before a session is created, the backend refuses a product the workspace already holds live (one company tier at a time).
-- Stripe idempotency keys stop duplicate customers and sessions.
-- A workspace has at most one open Checkout. An open session for the same plan is reused. Any other open session is expired before a new one is created, so two tabs can't both be paid. Sessions expire after 30 minutes.
-- Opening Checkout grants nothing.
+- **One attempt at a time:** checkout attempts for a workspace are serialized with a per-workspace lock, held while Stripe is read and the session is created.
+- **Already subscribed:** a product the workspace already holds is refused with `ALREADY_SUBSCRIBED` (one company tier at a time). This uses both the stored rows and **Stripe's own subscription list**, so a payment that completed before its webhook arrived still counts.
+- **One open session:** a workspace has at most one open Checkout. An open session for the same plan is reused (a double click opens one session). Any other open session is expired before a new one is created. Sessions expire after 30 minutes.
+- **Unique attempt keys:** each attempt has its own Stripe idempotency key. The SDK reuses it only for network retries of that one call, so switching plans and retrying never collides.
+- **Abandoned first payments:** an abandoned payment (`incomplete`) no longer blocks buying again. It's cancelled in Stripe first (its unpaid invoice is voided), so it can never be paid alongside the new subscription. This is audited as `billing.checkout.incomplete_cancelled`.
+- **Nothing granted:** opening Checkout grants nothing.
 
 **Customer portal.** Handles payment methods, invoices, cancel at period end, and switching between the two company tiers.
 
@@ -184,7 +230,7 @@ Retired connections are handled as follows:
 | `POST /api/workspaces/:w/billing/checkout`, `…/portal`, `…/sync` | Owner |
 | `/api/company/:c/billing…` (same routes) | Company Owner manages; Admin views |
 | `POST /api/webhooks/billing/stripe` | Stripe, authenticated by signature |
-| `GET /api/platform/billing/readiness`, `GET /api/platform/billing/workspaces/:w` | EmailGenZ staff (`PLATFORM_ADMIN_USER_IDS`), read-only |
+| `GET /api/platform/billing/readiness`, `GET /api/platform/billing/activation-check`, `GET /api/platform/billing/workspaces/:w` | EmailGenZ staff (`PLATFORM_ADMIN_USER_IDS`), read-only |
 
 ## Configuration
 
@@ -192,6 +238,7 @@ Values are never committed or shared in chat.
 
 | Where | Variable | Notes |
 |---|---|---|
+| Railway | `BILLING_SENDING_ACTIVATED` | Unset (default): billed campaign sending is off and every send is refused. `true` only after the activation check passes and the owner approves. |
 | Railway | `BILLING_ENABLED` | `true` shows Checkout and the portal. |
 | Railway | `STRIPE_SECRET_KEY` | `sk_test_…` (or a restricted `rk_test_…`). A live key is refused unless `BILLING_LIVE_MODE=true`, which is not approved. |
 | Railway | `STRIPE_WEBHOOK_SECRET` | `whsec_…` of the endpoint below. |
@@ -201,7 +248,7 @@ Values are never committed or shared in chat.
 | Railway | `RESEND_DOMAIN_CAPACITY` | The domain limit of the existing Resend account's tier. Unset means new domains are refused. |
 | Railway | `COMPANY_PLAN_MAX_DOMAINS` | Optional (default 3). |
 | Railway | `MANAGED_SENDING_ENABLED` | Must stay `false` until PR3 is approved. |
-| Railway (non-production only) | `BILLING_ENFORCEMENT=off` | Local and staging override only. Ignored in production. |
+| Never on Railway | `BILLING_ENFORCEMENT=off` | Development-only. Ignored on any Railway deployment and with `NODE_ENV=production`. |
 | Vercel | None | Checkout is a server-side redirect, so no publishable key is used. |
 
 ### Stripe Dashboard (test mode)
@@ -213,7 +260,7 @@ Values are never committed or shared in chat.
    - allow viewing invoices;
    - set cancellation to **at period end**;
    - allow switching only between the two Company prices.
-4. Call `GET /api/platform/billing/readiness` as staff. It must report `ready: true`. The check is read-only and creates nothing.
+4. Call `GET /api/platform/billing/readiness` as staff. It must report `ready: true`. Then follow the [activation procedure](#activating-billed-sending). Both checks are read-only and create nothing.
 
 ## Database
 
@@ -225,36 +272,119 @@ Migration `20261217120000_billing_core` only adds; nothing is deleted.
   - `planId` becomes optional, since the legacy `Plan` table is unused;
   - `billingCustomerId` is no longer unique (the unique index is dropped and the values are kept), so one customer can hold several subscriptions.
 
-## Rollback
+## Runbook
 
-1. Set `BILLING_ENABLED=false`. Checkout and the portal close, and no data changes.
-2. If the code is rolled back, keep the tables. They are unused by the previous code.
-3. Sending suspension controls are independent of billing and stay as they are.
+### Activating billed sending
+
+Every step needs the owner's approval. Changing Railway variables is a production change.
+
+1. Configure Stripe test mode and the variables in [Configuration](#configuration), leaving `BILLING_SENDING_ACTIVATED` **unset**. Campaign sending stays refused (`BILLING_NOT_ACTIVATED`), and the global suspension stays on.
+2. Call `GET /api/platform/billing/activation-check` as staff. It runs every static check plus the live checks (Stripe prices, webhook endpoint and events, customer portal, Resend capacity, caps, safety settings). It changes nothing and returns no secrets.
+3. Continue only if `readyToActivate` is `true`. Each failing item is listed in `checks`.
+4. With approval, set `BILLING_SENDING_ACTIVATED=true` and redeploy. Run the activation check again: `activation.state` must be `ACTIVE`.
+5. Campaign sending still needs the global suspension lifted (`CAMPAIGN_SENDING_SUSPENDED` and the database hold). That is a separate decision.
+
+**To stop billed sending**, unset `BILLING_SENDING_ACTIVATED` (or set it to anything other than `true`). Every send is then refused at the next check: queued jobs pause at their next claim, and nothing resumes automatically. Subscriptions and billing data are unchanged.
+
+### A misconfigured Stripe price removes access (L4)
+
+**Symptom:** subscribers lose access after a Stripe event. Staff see `billing.subscription.ignored` with reason `UNKNOWN_PRICE`, followed by `billing.subscription.revoked`, in `GET /api/platform/billing/workspaces/:w`.
+
+**Cause:** a `STRIPE_PRICE_*` value doesn't match the price on the subscriptions. For example, it was mistyped, or a price was replaced in Stripe. The mismatch fails closed: an unrecognised price never grants anything, and an existing row stops counting.
+
+**Recovery:**
+
+1. Correct the variable so it is the subscriptions' actual price ID, and redeploy. Never point it at a different price to "make it match".
+2. Confirm with the activation check that every price matches.
+3. Restore each affected workspace by re-reading Stripe. The workspace Owner presses **Refresh from Stripe** (`POST …/billing/sync`), or the next Stripe event for the subscription does it. A valid state clears `endedAt` and access returns at once.
+4. Queued jobs that paused meanwhile stay paused until someone resumes them. Nothing resends automatically.
+
+To change a plan's price in Stripe: add the new price, move subscriptions in Stripe, then update the variable. Until then, keep the old price ID configured.
+
+### The migration times out on a lock
+
+Migration `20261217120000_billing_core` runs as one atomic block with a 5-second lock timeout. If a long transaction holds `Subscription` or `Workspace`, the migration stops and **nothing is applied**, but Prisma records the attempt as failed and refuses later deploys. To recover:
+
+1. Find and end the blocking transaction, or wait for it.
+2. Run `npx prisma migrate resolve --rolled-back 20261217120000_billing_core`.
+3. Redeploy.
+
+Don't re-create the old unique index on `Subscription.billingCustomerId` once any Stripe customer has more than one subscription; it would fail.
+
+### A domain onboarding stuck "in flight"
+
+A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLIGHT`, and the reservation keeps counting as used. The next check moves it to `SUPPORT_REQUIRED`. Support reconciles it with the existing read-only-by-default reconciliation tool. The reservation is released when the domain is recorded or the binding leaves `DOMAIN_IN_FLIGHT`.
+
+### Rollback
+
+1. Unset `BILLING_SENDING_ACTIVATED`: every campaign send is refused, and no data changes.
+2. Set `BILLING_ENABLED=false`: Checkout and the portal close, and no data changes.
+3. If the code is rolled back, keep the tables. They are unused by the previous code.
+4. Sending suspension controls are independent of billing and stay as they are.
 
 ## Tests
 
 | Suite | Coverage |
 |---|---|
-| `backend/test/billing-entitlements.test.cjs` (unit) | The plan matrix, every Google-source case, the paid/PAST_DUE rules, company tiers, the enforcement switch (refused in production), method detection, the price mapping, caps, Stripe key modes and webhook signatures. |
+| `backend/test/billing-entitlements.test.cjs` (unit) | See the list below. |
 | `backend/test/billing-postgres.cjs` (isolated PostgreSQL, fake Stripe, real signatures) | See the list below. |
+| `backend/test/domain-onboarding-postgres.cjs` (isolated PostgreSQL, mock Resend) | See the list below. |
+
+`billing-entitlements.test.cjs` covers:
+
+- the plan matrix and every Google-source case;
+- the paid/PAST_DUE rules and renewal grace (normal, delayed, bounded, failed payment, cancellation, ended);
+- company tiers;
+- the development-only override (refused on any Railway deployment and with `NODE_ENV=production`);
+- every activation state, including that no state allows legacy or subscription-free sending;
+- method detection, the price mapping and caps;
+- Stripe key modes and webhook signatures.
 
 `billing-postgres.cjs` covers:
 
 - **Access:** Owner, Admin, other-role and outsider access, plus cross-workspace and cross-origin refusals.
-- **Checkout:** it grants nothing, and creates exactly one customer.
+- **Checkout:**
+  - it grants nothing and creates exactly one customer;
+  - a double click opens one session;
+  - unique attempt keys;
+  - retry after switching plans;
+  - Stripe-side duplicates refused before the webhook;
+  - abandoned payments cancelled;
+  - no checkout without the webhook secret.
 - **Webhooks:**
   - invalid or missing signatures, and duplicates;
-  - out-of-order events;
+  - out-of-order and stale events;
   - payment failure and recovery;
-  - renewal, cancel at period end, and expiry;
-  - unknown prices, foreign customers, workspace mismatches and extra items.
+  - renewal, renewal grace, cancel at period end, and expiry;
+  - unknown prices, foreign customers, workspace mismatches and extra items;
+  - refused updates revoking access.
 - **Billing management:** the portal, invoices (unsafe links dropped) and sync.
-- **Dispatch:** the check, the per-recipient claim and the final provider check for Domain jobs; legacy connections; one method never unlocking another; capture never blocked.
+- **Dispatch:**
+  - start, claim and the final provider check for Domain and Google jobs;
+  - each activation state;
+  - legacy connections;
+  - one method never unlocking another;
+  - capture never blocked;
+  - the override refused on Railway and with `NODE_ENV=production`.
 - **Caps:** fail closed when unset; a full daily bucket blocks.
-- **The off switch:** ignored in production.
-- **Company plans:**
-  - Owner-only purchase;
-  - Company Standard seats, including suspended members, reactivation and downgrade;
-  - a company plan lapse blocking company sending.
+- **Company plans:** Owner-only purchase; Company Standard seats, including suspended members, reactivation and downgrade; a company plan lapse blocking company sending.
 - **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement.
-- **Staff readiness:** staff-only and read-only.
+- **Connections:**
+  - Domain Sending connections can be renamed and disabled;
+  - managed settings are refused;
+  - customer connections stay retired;
+  - mailbox confirmation needs the plan.
+- **Staff checks:** readiness and the activation check are staff-only, read-only, report what's missing, and include no secrets.
+
+`domain-onboarding-postgres.cjs` (billing tests) covers:
+
+- **The full job processor flow:**
+  - not activated: refused at start;
+  - no plan: refused;
+  - plan: one message submitted;
+  - activation withdrawn: paused at claim;
+  - payment failure: paused at claim;
+  - renewal 1 hour late: sent;
+  - renewal 25 hours late: paused.
+- **Adoption:** adopting an existing provider domain needs the plan, with no provider write or connection without it.
+- **Concurrency:** concurrent onboardings with one free slot create exactly one domain, the other is refused with `DOMAIN_CAPACITY_REACHED`, and in-flight reservations hold their slot. The test fails if the capacity lock is removed.

@@ -1,4 +1,5 @@
 import { HttpException, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type Stripe from 'stripe';
 import { Database } from '../database';
 import { SendingSetupService } from '../sending/sending-setup.service';
@@ -7,6 +8,7 @@ import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, 
 import { calculateEntitlements, enforcementState, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
 import { appPublicUrl, billingEnabled, createStripe, liveModeAllowed, stripeKeyMode, STRIPE_WEBHOOK_EVENTS, verifyWebhook, webhookSecret } from './stripe-client';
 import { domainCapacity } from './domain-capacity';
+import { activationConfig, activationState } from './activation';
 
 export type BillingActor = { userId: string; workspaceId: string; kind: 'INDIVIDUAL' | 'COMPANY'; role: string; canView: boolean; canManage: boolean };
 
@@ -21,7 +23,8 @@ export function mapStatus(s: string): 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANC
     default: return 'INCOMPLETE';
   }
 }
-const LIVE_STATUSES = ['ACTIVE', 'TRIALING', 'PAST_DUE', 'UNPAID', 'INCOMPLETE'];
+/** Statuses that block buying the same plan again. INCOMPLETE does not: Stripe is consulted and such a subscription is cancelled first (L3). */
+const BLOCKING_STATUSES = ['ACTIVE', 'TRIALING', 'PAST_DUE', 'UNPAID'];
 const date = (v: unknown) => typeof v === 'number' && v > 0 ? new Date(v * 1000) : null;
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v : (v && typeof (v as any).id === 'string' ? (v as any).id : null);
 const refuse = (code: string, message: string, status = 409): never => { throw new HttpException({ code, message }, status); };
@@ -159,32 +162,54 @@ export class BillingService {
     if (!price) refuse('PLAN_PRICE_NOT_CONFIGURED', 'This plan is not available yet. Please try again later.', 503);
     const base = appPublicUrl();
     if (!base) refuse('BILLING_RETURN_URL_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    if (!webhookSecret()) refuse('BILLING_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    this.stripe();
     await this.setup.limit('billing-checkout:' + a.workspaceId, 10, 3600000);
     // One live subscription per product (and one company tier at a time). Switching tiers uses the Stripe portal.
-    const conflict = a.kind === 'COMPANY' ? COMPANY_PRODUCTS : [product];
-    const live = await this.db.subscription.findFirst({ where: { workspaceId: a.workspaceId, product: { in: conflict as BillingProduct[] }, status: { in: LIVE_STATUSES as any }, endedAt: null } });
-    if (live) refuse('ALREADY_SUBSCRIBED', a.kind === 'COMPANY' ? 'This company already has a Company plan. Use Manage billing to change or cancel it.' : 'You already have ' + plan.name + '. Use Manage billing to change or cancel it.');
-    const customer = await this.customer(a);
-    const returnTo = base + (a.kind === 'COMPANY' ? '/#company' : '/#billing');
-    const metadata = { workspaceId: a.workspaceId, product, purchasedBy: a.userId };
-    const window = Math.floor(Date.now() / 600000);
-    // At most one open Checkout per workspace, so two tabs (or two company tiers) cannot both be paid:
-    // an open session for the same plan is reused, any other open session is expired first.
-    const open = await this.stripe().checkout.sessions.list({ customer, status: 'open', limit: 10 });
-    for (const s of open.data) {
-      if ((s.metadata as any)?.workspaceId === a.workspaceId && (s.metadata as any)?.product === product && typeof s.url === 'string' && s.url.startsWith('https://checkout.stripe.com/')) return { url: s.url };
-      await this.stripe().checkout.sessions.expire(s.id);
-    }
-    const session = await this.stripe().checkout.sessions.create({
-      mode: 'subscription', customer, client_reference_id: a.workspaceId,
-      line_items: [{ price: price!, quantity: 1 }],
-      success_url: returnTo + '?checkout=success', cancel_url: returnTo + '?checkout=cancelled',
-      metadata, subscription_data: { metadata }, expires_at: Math.floor(Date.now() / 1000) + 1800,
-    }, { idempotencyKey: `emailgenz-checkout-${a.workspaceId}-${a.kind === 'COMPANY' ? 'company' : product}-${product}-${a.userId}-${window}` });
-    if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) refuse('CHECKOUT_UNAVAILABLE', 'Checkout could not be started. Please try again.', 502);
-    await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.started', metadata: { product, checkoutSessionId: session.id } });
-    // Opening Checkout grants nothing: access starts only when Stripe reports a paid subscription.
-    return { url: session.url };
+    const conflict = (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : [product]) as BillingProduct[];
+    const alreadyMessage = a.kind === 'COMPANY' ? 'This company already has a Company plan. Use Manage billing to change or cancel it.' : 'You already have ' + plan.name + '. Use Manage billing to change or cancel it.';
+    // Duplicate-payment protection: one checkout attempt per workspace at a time (a per-workspace lock held while
+    // Stripe is read and the session is created), Stripe's own subscription list consulted (a payment can complete
+    // before its webhook arrives), one open Checkout per workspace, and a short session lifetime.
+    return this.db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'billing-checkout:' + a.workspaceId}))`;
+      const live = await tx.subscription.findFirst({ where: { workspaceId: a.workspaceId, product: { in: conflict }, status: { in: BLOCKING_STATUSES as any }, endedAt: null } });
+      if (live) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
+      const customer = await this.customer(a);
+      const existing = await this.stripe().subscriptions.list({ customer, status: 'all', limit: 100 });
+      for (const sub of existing.data) {
+        const items = sub.items?.data ?? [];
+        const owned = items.length === 1 ? productForPrice(idOf(items[0].price)) : null;
+        if (!owned || !conflict.includes(owned)) continue;
+        if (['active', 'trialing', 'past_due', 'unpaid', 'paused'].includes(sub.status)) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
+        // L3: an abandoned first payment (incomplete) no longer blocks a new attempt for about a day. It is cancelled
+        // in Stripe first (its unpaid invoice is voided), so it can never be paid alongside the new subscription.
+        if (sub.status === 'incomplete') {
+          await this.stripe().subscriptions.cancel(sub.id);
+          await this.audit(tx, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.incomplete_cancelled', metadata: { stripeSubscriptionId: sub.id, product: owned } });
+        }
+      }
+      // At most one open Checkout per workspace, so two tabs (or two company tiers) cannot both be paid:
+      // an open session for the same plan is reused, any other open session is expired first.
+      const open = await this.stripe().checkout.sessions.list({ customer, status: 'open', limit: 10 });
+      for (const s of open.data) {
+        if ((s.metadata as any)?.workspaceId === a.workspaceId && (s.metadata as any)?.product === product && typeof s.url === 'string' && s.url.startsWith('https://checkout.stripe.com/')) return { url: s.url };
+        await this.stripe().checkout.sessions.expire(s.id);
+      }
+      const returnTo = base + (a.kind === 'COMPANY' ? '/#company' : '/#billing');
+      const metadata = { workspaceId: a.workspaceId, product, purchasedBy: a.userId };
+      // L1: each attempt has its own idempotency key; the SDK reuses it only for its own network retries of this call.
+      const session = await this.stripe().checkout.sessions.create({
+        mode: 'subscription', customer, client_reference_id: a.workspaceId,
+        line_items: [{ price: price!, quantity: 1 }],
+        success_url: returnTo + '?checkout=success', cancel_url: returnTo + '?checkout=cancelled',
+        metadata, subscription_data: { metadata }, expires_at: Math.floor(Date.now() / 1000) + 1800,
+      }, { idempotencyKey: `emailgenz-checkout-${a.workspaceId}-${randomUUID()}` });
+      if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) refuse('CHECKOUT_UNAVAILABLE', 'Checkout could not be started. Please try again.', 502);
+      await this.audit(tx, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.started', metadata: { product, checkoutSessionId: session.id } });
+      // Opening Checkout grants nothing: access starts only when Stripe reports a paid subscription.
+      return { url: session.url };
+    }, { timeout: 60000, maxWait: 30000 });
   }
 
   async portal(a: BillingActor) {
@@ -368,7 +393,7 @@ export class BillingService {
     if (!portal.configured) blockers.push('The Stripe customer portal is not configured.');
     // Resend (Domain Sending): the existing campaign account, read only.
     let capacity: any = { state: 'UNVERIFIED', configuredCapacity: null, domainsInAccount: null, available: null };
-    if (managedOnboardingEnabled()) { try { capacity = await domainCapacity(this.setup.onboarding.provider, () => this.setup.onboarding.pauseProvider()); } catch { /* unverified */ } }
+    if (managedOnboardingEnabled()) { try { capacity = await domainCapacity(this.setup.onboarding.provider, () => this.setup.onboarding.pauseProvider(), this.db); } catch { /* unverified */ } }
     if (capacity.state === 'UNVERIFIED') blockers.push('Resend domain capacity could not be verified (set RESEND_DOMAIN_CAPACITY to the confirmed tier limit; the domain count must be readable).');
     if (capacity.state === 'FULL') blockers.push('The Resend campaign account has no free domain slots; new customer domains are refused.');
     const caps = { DOMAIN: sendingCaps('DOMAIN'), MANAGED: sendingCaps('MANAGED'), COMPANY: sendingCaps('COMPANY') };
@@ -385,6 +410,29 @@ export class BillingService {
       resend: { onboardingEnabled: managedOnboardingEnabled(), capacity },
       caps, managedSending: { enabled: managedEnabled },
       safety: { campaignSendingSuspended: process.env.CAMPAIGN_SENDING_SUSPENDED === 'true', platformSuspended: !!platform?.suspended, enforcement },
+      activation: activationState(),
+    };
+  }
+
+  /** H1: the explicit check to run before BILLING_SENDING_ACTIVATED is turned on. Read-only (nothing is created in
+   *  Stripe or Resend). readyToActivate is true only when the static configuration is complete AND every live
+   *  readiness check passes (Stripe prices, webhook, portal, Resend capacity, caps, safety settings). */
+  async activationCheck() {
+    const config = activationConfig();
+    const readiness = await this.readiness();
+    const checks = [
+      ...config.checks,
+      ...(readiness.blockers.length ? readiness.blockers.map(b => ({ name: b, ok: false })) : [{ name: 'Stripe prices, webhook endpoint, customer portal and Resend capacity verified', ok: true }]),
+    ];
+    const readyToActivate = config.complete && readiness.ready;
+    return {
+      readyToActivate,
+      activation: readiness.activation,
+      checks,
+      consequence: readiness.activation.activated
+        ? (readyToActivate ? 'Billed sending is active: each campaign send needs a paid, applicable plan.' : 'Billed sending is switched on but not ready: every campaign send is refused (BILLING_ACTIVATION_INCOMPLETE or failing live checks).')
+        : 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), whatever subscriptions exist.',
+      safety: readiness.safety,
     };
   }
 

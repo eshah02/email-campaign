@@ -12,7 +12,7 @@ import { absoluteRecordName, classifySpf, dnsTxt } from './domain-dns';
 import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
 import { resendEvents } from './resend-campaign';
 import { confirmationSuspension } from './sender-confirmation';
-import { assertNewProviderDomainAllowed } from '../billing/domain-capacity';
+import { requireDomainEntitlement, reserveNewProviderDomain } from '../billing/domain-capacity';
 
 export class DomainOnboardingService {
   discover=discoverDnsProvider;
@@ -149,14 +149,19 @@ export class DomainOnboardingService {
       // A process may have stopped after a provider accepted a resource-create.
       // Never create another key/webhook blindly; support must reconcile it.
       if(binding.phase.endsWith('_IN_FLIGHT')){await update({phase:'SUPPORT_REQUIRED',lastError:'PROVISIONING_RECONCILIATION_REQUIRED'});return await this.status(w,id)}
+      // Billing (M3): until this domain has its connection, every step creates something for the workspace in
+      // EmailGenZ's campaign Resend account (a new or adopted domain, a sending key, a connection). Each needs a paid
+      // Domain Sending entitlement; nothing is created or adopted without one.
+      if(!binding.relayId)await requireDomainEntitlement(this.db,w);
       if(!binding.providerDomainId){
         let created:any=await this.existingProviderDomain(binding);
         await ownershipCurrent();
         if(!created){
-          // Billing core (PR1): a new domain in EmailGenZ's campaign Resend account needs a Domain Sending entitlement
-          // and free, verified account capacity. Checked before anything is submitted; existing domains are unaffected.
-          await assertNewProviderDomainAllowed(this.db,this.provider,w,()=>this.pauseProvider());
-          await update({phase:'DOMAIN_IN_FLIGHT',lastError:null});
+          // Billing (M2): a new domain in EmailGenZ's campaign Resend account needs free, verified account capacity.
+          // The count and this binding's DOMAIN_IN_FLIGHT reservation are one serialized step, so concurrent onboardings
+          // cannot take the same final slot. Checked before anything is submitted; existing domains are unaffected.
+          await reserveNewProviderDomain(this.db,this.provider,{domain:d.domain,workspaceId:w,leaseToken:token},()=>this.pauseProvider());
+          binding={...binding,phase:'DOMAIN_IN_FLIGHT',lastError:null};
           await this.pauseProvider();
           try{created=await this.provider.request('/domains','POST',{name:d.domain,capabilities:{sending:'enabled',receiving:'disabled'}})}catch(e){
             if(!(e instanceof ManagedProviderError)||!['PROVIDER_DOMAIN_REQUIRES_SUPPORT','PROVIDER_CONFIGURATION_REQUIRED'].includes(e.code))throw e;

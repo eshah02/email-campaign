@@ -62,7 +62,12 @@ test('early-access company grant counts as a Domain and Google source, labelled 
 test('enforcement is on by default and the off switch is refused in production',()=>{
   assert.equal(E.billingEnforced({}),true);
   assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',NODE_ENV:'test'}),false);
-  assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'staging',NODE_ENV:'production'}),false);
+  // The development-only override is refused on every Railway deployment (staging too) and whenever NODE_ENV=production.
+  assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'staging',NODE_ENV:'production'}),true,'Railway staging');
+  assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'prod'}),true,'a Railway environment with any name');
+  for(const k of ['RAILWAY_ENVIRONMENT_ID','RAILWAY_PROJECT_ID','RAILWAY_SERVICE_ID','RAILWAY_DEPLOYMENT_ID','RAILWAY_ENVIRONMENT'])assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',[k]:'x'}),true,k);
+  assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',NODE_ENV:'development'}),false,'developer machine');
+  assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off'}),false,'isolated test process');
   assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'production',NODE_ENV:'production'}),true);
   assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'off',NODE_ENV:'production'}),true,'cannot prove non-production');
   assert.deepEqual(E.enforcementState({BILLING_ENFORCEMENT:'OFF',RAILWAY_ENVIRONMENT_NAME:'production'}),{enforced:true,overrideRequested:true,overrideRefused:true});
@@ -113,4 +118,66 @@ test('webhook signatures: valid accepted, tampered or wrong-secret rejected',()=
   assert.equal(S.verifyWebhook(Buffer.from(payload),header,secret).id,'evt_1');
   assert.throws(()=>S.verifyWebhook(Buffer.from(payload.replace('evt_1','evt_2')),header,secret));
   assert.throws(()=>S.verifyWebhook(Buffer.from(payload),header,'whsec_'+Buffer.from('b'.repeat(32)).toString('base64')));
+});
+
+const DAY=86400000,at=new Date('2027-03-01T12:00:00Z');
+test('renewal grace: 24 hours only for ACTIVE/TRIALING subscriptions set to renew; failures and cancellations get none',()=>{
+  const ended=h=>new Date(at.getTime()-h*3600000);
+  assert.equal(E.RENEWAL_GRACE_MS,DAY);
+  assert.equal(E.isPaid(sub('DOMAIN',{currentPeriodEnd:new Date(at.getTime()+DAY)}),at),true,'normal: period ahead');
+  assert.equal(E.isPaid(sub('DOMAIN',{currentPeriodEnd:ended(1)}),at),true,'renewal webhook 1 h late');
+  assert.equal(E.isPaid(sub('DOMAIN',{status:'TRIALING',currentPeriodEnd:ended(23)}),at),true,'trial renewal 23 h late');
+  assert.equal(E.isPaid(sub('DOMAIN',{currentPeriodEnd:ended(24)}),at),false,'grace is bounded: 24 h');
+  assert.equal(E.isPaid(sub('DOMAIN',{currentPeriodEnd:ended(24*40)}),at),false,'expired long ago');
+  for(const status of ['PAST_DUE','UNPAID','INCOMPLETE','CANCELED'])assert.equal(E.isPaid(sub('DOMAIN',{status,currentPeriodEnd:new Date(at.getTime()+DAY)}),at),false,status+' blocks immediately');
+  assert.equal(E.isPaid(sub('DOMAIN',{status:'PAST_DUE',currentPeriodEnd:ended(1)}),at),false,'failed payment: no grace');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAtPeriodEnd:true,currentPeriodEnd:ended(1)}),at),false,'cancelling at period end: no grace');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:ended(1),currentPeriodEnd:ended(1)}),at),false,'scheduled cancellation: no grace');
+  assert.equal(E.isPaid(sub('DOMAIN',{endedAt:ended(2),currentPeriodEnd:ended(1)}),at),false,'ended: no grace');
+});
+
+const A=require('../dist/billing/activation.js');
+const READY={BILLING_ENABLED:'true',STRIPE_SECRET_KEY:'sk_test_abcdefghijkl',STRIPE_WEBHOOK_SECRET:'whsec_'+Buffer.alloc(32,1).toString('base64'),APP_PUBLIC_URL:'https://app.example.test',STRIPE_PRICE_GOOGLE:'price_qaGoogle00000001',STRIPE_PRICE_DOMAIN:'price_qaDomain00000001',STRIPE_PRICE_COMPANY_STANDARD:'price_qaCompanyStd0001',STRIPE_PRICE_COMPANY_UNLIMITED:'price_qaCompanyUnl0001',DOMAIN_DAILY_SEND_LIMIT:'100',DOMAIN_MONTHLY_SEND_LIMIT:'1000',COMPANY_DAILY_SEND_LIMIT:'100',COMPANY_MONTHLY_SEND_LIMIT:'1000'};
+test('activation switch: off and incomplete states block; only a complete configuration with the switch on is ACTIVE',()=>{
+  assert.deepEqual(A.activationState({}),{activated:false,configComplete:false,state:'NOT_ACTIVATED',blockCode:'BILLING_NOT_ACTIVATED'});
+  assert.equal(A.activationState(READY).state,'NOT_ACTIVATED','complete configuration alone does not activate');
+  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'yes'}).state,'NOT_ACTIVATED','only "true" activates');
+  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true'}).state,'ACTIVE');
+  for(const k of Object.keys(READY)){const env={...READY,BILLING_SENDING_ACTIVATED:'true'};delete env[k];assert.equal(A.activationState(env).blockCode,'BILLING_ACTIVATION_INCOMPLETE',k);}
+  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',MANAGED_SENDING_ENABLED:'true'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','Managed must stay off');
+  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',STRIPE_SECRET_KEY:'sk_live_abcdefghijkl'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','live key without approval');
+  assert.ok(!JSON.stringify(A.activationConfig(READY)).includes('sk_test_abcdefghijkl'),'no secret in the report');
+});
+
+test('dispatch check: no switch state allows legacy or subscription-free sending; capture is never blocked',async()=>{
+  const saved={...process.env};
+  const tx=({binding=null,subs=[],kind='INDIVIDUAL'}={})=>({managedSendingDomain:{findFirst:async()=>binding},subscription:{findMany:async()=>subs},companyEntitlementGrant:{findFirst:async()=>null},workspace:{findUnique:async()=>({kind})},sendRateBucket:{findUnique:async()=>null}});
+  const job=mode=>({workspaceId:'w',mode,relayId:'r',relay:{mode}});
+  const paid=[sub('DOMAIN',{currentPeriodEnd:new Date(Date.now()+DAY)})];
+  try{
+    for(const k of Object.keys(process.env))if(/^(BILLING_|STRIPE_|DOMAIN_|COMPANY_|MANAGED_|RAILWAY_|NODE_ENV|APP_PUBLIC_URL)/.test(k))delete process.env[k];
+    Object.assign(process.env,READY);
+    const states=[{},{BILLING_SENDING_ACTIVATED:'true'},{BILLING_SENDING_ACTIVATED:'true',STRIPE_WEBHOOK_SECRET:''}];
+    for(const extra of states){
+      Object.assign(process.env,extra);
+      const t=JSON.stringify(extra);
+      assert.deepEqual((await E.billingDispatchCheck(tx(),job('SMTP'))).errors,['LEGACY_CONNECTION_RETIRED'],t);
+      assert.deepEqual((await E.billingDispatchCheck(tx(),job('RESEND'))).errors,['LEGACY_CONNECTION_RETIRED'],t+' own key');
+      assert.ok((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'}}),job('RESEND'))).errors.length,t+' domain without plan');
+      assert.ok((await E.billingDispatchCheck(tx(),job('GMAIL'))).errors.length,t+' google without plan');
+      assert.deepEqual((await E.billingDispatchCheck(tx(),job('CAPTURE'))).errors,[],t+' capture');
+    }
+    delete process.env.BILLING_SENDING_ACTIVATED;process.env.STRIPE_WEBHOOK_SECRET=READY.STRIPE_WEBHOOK_SECRET;
+    assert.deepEqual((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'},subs:paid}),job('RESEND'))).errors,['BILLING_NOT_ACTIVATED'],'a paid plan cannot send before activation');
+    process.env.BILLING_SENDING_ACTIVATED='true';process.env.STRIPE_WEBHOOK_SECRET='';
+    assert.deepEqual((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'},subs:paid}),job('RESEND'))).errors,['BILLING_ACTIVATION_INCOMPLETE']);
+    process.env.STRIPE_WEBHOOK_SECRET=READY.STRIPE_WEBHOOK_SECRET;
+    assert.deepEqual((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'},subs:paid}),job('RESEND'))).errors,[],'activated + paid Domain');
+    assert.deepEqual((await E.billingDispatchCheck(tx({subs:paid}),job('GMAIL'))).errors,[],'Google included with Domain');
+    assert.deepEqual((await E.billingDispatchCheck(tx(),job('GMAIL'))).errors,['GOOGLE_SENDING_SUBSCRIPTION_REQUIRED']);
+    // The development-only override is refused on Railway, so it cannot open any of this there.
+    Object.assign(process.env,{BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'staging'});delete process.env.BILLING_SENDING_ACTIVATED;
+    assert.deepEqual((await E.billingDispatchCheck(tx(),job('SMTP'))).errors,['LEGACY_CONNECTION_RETIRED']);
+    assert.deepEqual((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'},subs:paid}),job('RESEND'))).errors,['BILLING_NOT_ACTIVATED']);
+  }finally{for(const k of Object.keys(process.env))if(!(k in saved))delete process.env[k];Object.assign(process.env,saved);}
 });

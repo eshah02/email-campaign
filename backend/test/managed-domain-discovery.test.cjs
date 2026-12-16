@@ -1,3 +1,5 @@
+// Pre-billing onboarding behaviour; billing gates on onboarding are covered in billing-postgres and domain-onboarding-postgres.
+process.env.BILLING_ENFORCEMENT='off';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto');
 const {discoverManagedDomain}=require('../dist/sending/managed-domain-discovery');
 const {DomainOnboardingService}=require('../dist/sending/domain-onboarding.service');

@@ -1,4 +1,4 @@
-import { productionLike } from '../staging-only';
+import { activationState, developmentProcess } from './activation';
 import { BILLING_PRODUCTS, COMPANY_PRODUCTS, METHOD_PLAN, PLANS, SENDING_METHODS, sendingCaps, type BillingProduct, type SendingMethod } from './catalog';
 
 // Entitlements are calculated from subscription rows at every check and are never stored. Each sending method
@@ -25,10 +25,20 @@ export type BillingEntitlements = {
   company: { active: boolean; tier: BillingProduct | null; memberLimit: number | null; subscriptionId: string | null };
 };
 
-/** Paid = ACTIVE or TRIALING, not ended, and the paid-through date is still ahead. PAST_DUE, UNPAID,
- *  INCOMPLETE and CANCELED are never paid, so a failed payment blocks that source immediately. */
+/** Renewal grace (M1): Stripe renews a subscription at its period end and reports it by webhook moments later.
+ *  An ACTIVE or TRIALING subscription that is set to renew keeps access for at most this long after its stored
+ *  period end, so a delayed webhook does not pause running campaigns. It never applies to anything else. */
+export const RENEWAL_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/** Paid = ACTIVE or TRIALING, not ended, and the paid-through date is still ahead (or, for a subscription that is
+ *  set to renew, less than 24 hours behind). PAST_DUE, UNPAID, INCOMPLETE and CANCELED are never paid, so a
+ *  failed payment blocks that source immediately. A subscription scheduled to cancel gets no grace. */
 export function isPaid(s: SubscriptionRow, now = new Date()): boolean {
-  return (PAID_STATUSES as readonly string[]).includes(s.status) && !s.endedAt && !!s.currentPeriodEnd && s.currentPeriodEnd.getTime() > now.getTime();
+  if (!(PAID_STATUSES as readonly string[]).includes(s.status) || s.endedAt || !s.currentPeriodEnd) return false;
+  const end = s.currentPeriodEnd.getTime();
+  if (end > now.getTime()) return true;
+  const renewing = !s.cancelAtPeriodEnd && !s.cancelAt;
+  return renewing && end + RENEWAL_GRACE_MS > now.getTime();
 }
 
 export function calculateEntitlements(subs: SubscriptionRow[], now = new Date(), earlyAccess: { companySending: boolean } = { companySending: false }): BillingEntitlements {
@@ -77,20 +87,22 @@ export async function resolveBillingEntitlements(db: any, workspaceId: string, n
 
 /** Paid company plan for a company workspace, if any (used by the Company & Team entitlement). */
 export async function companyPlan(db: any, workspaceId: string, now = new Date()) {
-  const subs = await db.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true } });
+  const subs = await db.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true } });
   return calculateEntitlements(subs, now).company;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Enforcement switch. Enforcement is ON by default everywhere. BILLING_ENFORCEMENT=off is honoured only when the
-// process positively identifies a non-production environment (local, test or a Railway environment not named
-// production). In production the setting is ignored, so it can never be used to bypass billing there.
+// Enforcement switch. Enforcement is ON by default everywhere. BILLING_ENFORCEMENT=off is a development-only
+// override, honoured only on a developer machine or isolated test process (see activation.ts developmentProcess):
+// it is ignored on every Railway deployment and whenever NODE_ENV=production, so it can never bypass billing there.
 // ---------------------------------------------------------------------------------------------
 export type EnforcementState = { enforced: boolean; overrideRequested: boolean; overrideRefused: boolean };
 export function enforcementState(env: NodeJS.ProcessEnv = process.env): EnforcementState {
   const requested = (env.BILLING_ENFORCEMENT || '').trim().toLowerCase() === 'off';
   if (!requested) return { enforced: true, overrideRequested: false, overrideRefused: false };
-  const refused = productionLike(env);
+  // Honoured only on a developer machine or isolated test process: never on Railway (production or staging),
+  // never with NODE_ENV=production.
+  const refused = !developmentProcess(env);
   return { enforced: refused, overrideRequested: true, overrideRefused: refused };
 }
 export function billingEnforced(env: NodeJS.ProcessEnv = process.env) { return enforcementState(env).enforced; }
@@ -142,6 +154,9 @@ export async function billingDispatchCheck(tx: any, job: any, checkQuota = true)
   const method = await jobSendingMethod(tx, job);
   if (method === null || !billingEnforced()) return { errors: [], method, buckets: [] };
   if (method === 'LEGACY') return { errors: ['LEGACY_CONNECTION_RETIRED'], method, buckets: [] };
+  // H1: until the owner activates billed sending (and its configuration is complete) nothing real is sent.
+  const activation = activationState();
+  if (activation.blockCode) return { errors: [activation.blockCode], method, buckets: [] };
   const ent = await resolveBillingEntitlements(tx, job.workspaceId);
   if (!ent.methods[method].active) return { errors: [SUBSCRIPTION_REQUIRED_CODES[method]], method, buckets: [] };
   const errors: string[] = [];

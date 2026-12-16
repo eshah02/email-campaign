@@ -60,5 +60,7 @@ export class BillingController {
 
   // Staff diagnostics (read only)
   @Get('platform/billing/readiness') async readiness(@Req() req: Request) { await this.staff(req); return this.billing.readiness(); }
+  /** H1: the explicit pre-activation check. Read-only; says whether BILLING_SENDING_ACTIVATED may be turned on. */
+  @Get('platform/billing/activation-check') async activationCheck(@Req() req: Request) { await this.staff(req); return this.billing.activationCheck(); }
   @Get('platform/billing/workspaces/:w') async staffWorkspace(@Req() req: Request, @Param('w') w: string) { await this.staff(req); if (!UUID.test(w)) throw notFound(); return this.billing.staffWorkspace(w); }
 }

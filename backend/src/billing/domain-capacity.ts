@@ -1,3 +1,4 @@
+import { fail } from '../sending/security';
 import { configuredLimit } from './catalog';
 import { billingEnforced, resolveBillingEntitlements } from './entitlements';
 import { ManagedProvider, ManagedProviderError, providerUuid } from '../sending/managed-provider';
@@ -28,21 +29,51 @@ export async function countProviderDomains(provider: ManagedProvider, pause: () 
   return null;
 }
 
-export type CapacityReport = { configuredCapacity: number | null; domainsInAccount: number | null; available: number | null; state: 'OK' | 'FULL' | 'UNVERIFIED' };
-export async function domainCapacity(provider: ManagedProvider, pause: () => Promise<void>): Promise<CapacityReport> {
+export type CapacityReport = { configuredCapacity: number | null; domainsInAccount: number | null; reservedInFlight: number; available: number | null; state: 'OK' | 'FULL' | 'UNVERIFIED' };
+
+/** Onboardings that reserved a slot and may be creating their provider domain right now. They count as used:
+ *  a reservation is released only when its domain is recorded (then counted in the account) or support resolves it. */
+export async function reservedDomainSlots(db: any, exceptDomain?: string): Promise<number> {
+  return db.managedSendingDomain.count({ where: { phase: 'DOMAIN_IN_FLIGHT', providerDomainId: null, ...(exceptDomain ? { NOT: { domain: exceptDomain } } : {}) } });
+}
+
+export async function domainCapacity(provider: ManagedProvider, pause: () => Promise<void>, db?: any, exceptDomain?: string): Promise<CapacityReport> {
   const configuredCapacity = configuredLimit('RESEND_DOMAIN_CAPACITY');
+  const reservedInFlight = db ? await reservedDomainSlots(db, exceptDomain) : 0;
   let domainsInAccount: number | null = null;
   try { domainsInAccount = await countProviderDomains(provider, pause); } catch (e) { if (!(e instanceof ManagedProviderError)) throw e; }
-  if (configuredCapacity === null || domainsInAccount === null) return { configuredCapacity, domainsInAccount, available: null, state: 'UNVERIFIED' };
-  const available = Math.max(0, configuredCapacity - domainsInAccount);
-  return { configuredCapacity, domainsInAccount, available, state: available > 0 ? 'OK' : 'FULL' };
+  if (configuredCapacity === null || domainsInAccount === null) return { configuredCapacity, domainsInAccount, reservedInFlight, available: null, state: 'UNVERIFIED' };
+  const available = Math.max(0, configuredCapacity - domainsInAccount - reservedInFlight);
+  return { configuredCapacity, domainsInAccount, reservedInFlight, available, state: available > 0 ? 'OK' : 'FULL' };
+}
+
+/** M3: creating anything for a workspace in the campaign Resend account (a new domain, an adopted domain's sending
+ *  key, a connection) needs a paid Domain Sending entitlement. Only the development-only override skips this. */
+export async function requireDomainEntitlement(db: any, workspaceId: string) {
+  if (billingEnforced() && !(await resolveBillingEntitlements(db, workspaceId)).methods.DOMAIN.active) throw new ManagedProviderError('DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');
+}
+
+/** M2: the capacity check and the slot reservation are one serialized step. Under a global advisory lock the account
+ *  is counted, in-flight reservations are added, and only if a slot is free is this binding moved to DOMAIN_IN_FLIGHT
+ *  (under its own lease). A concurrent onboarding waits for the lock and then sees this reservation, so two requests
+ *  can never take the same final slot. Nothing is submitted to the provider here. */
+export async function reserveNewProviderDomain(db: any, provider: ManagedProvider, binding: { domain: string; workspaceId: string; leaseToken: string }, pause: () => Promise<void>) {
+  await requireDomainEntitlement(db, binding.workspaceId);
+  await db.$transaction(async (tx: any) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;
+    const report = await domainCapacity(provider, pause, tx, binding.domain);
+    if (report.state === 'UNVERIFIED') throw new ManagedProviderError('DOMAIN_CAPACITY_UNVERIFIED');
+    if (report.state === 'FULL') throw new ManagedProviderError('DOMAIN_CAPACITY_REACHED');
+    const changed = await tx.managedSendingDomain.updateMany({ where: { domain: binding.domain, workspaceId: binding.workspaceId, leaseToken: binding.leaseToken }, data: { phase: 'DOMAIN_IN_FLIGHT', lastError: null } });
+    if (!changed.count) fail('Setup changed. Refresh before continuing.', 409);
+  }, { timeout: 120000, maxWait: 120000 });
 }
 
 /** Runs immediately before a new provider domain is created. Throws a non-uncertain provider error (nothing was
  *  submitted), so onboarding keeps its current phase and shows the reason. */
 export async function assertNewProviderDomainAllowed(db: any, provider: ManagedProvider, workspaceId: string, pause: () => Promise<void>) {
-  if (billingEnforced() && !(await resolveBillingEntitlements(db, workspaceId)).methods.DOMAIN.active) throw new ManagedProviderError('DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');
-  const report = await domainCapacity(provider, pause);
+  await requireDomainEntitlement(db, workspaceId);
+  const report = await domainCapacity(provider, pause, db);
   if (report.state === 'UNVERIFIED') throw new ManagedProviderError('DOMAIN_CAPACITY_UNVERIFIED');
   if (report.state === 'FULL') throw new ManagedProviderError('DOMAIN_CAPACITY_REACHED');
   return report;

@@ -45,6 +45,8 @@ const guidance:Record<string,string>={
   DOMAIN_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Domain Sending. Subscribe to the Domain Sending plan (or a Company plan for company workspaces) to send campaigns using this method.',
   MANAGED_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Managed Sending. Subscribe to the Managed Sending plan to send campaigns using this method.',
   GOOGLE_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Google Sending. Subscribe to the Google Sending plan, or to Domain Sending, Managed Sending or a Company plan, which include it.',
+  BILLING_NOT_ACTIVATED:'Campaign sending with plans has not started yet on EmailGenZ. You can keep preparing your campaign; it can be sent once sending opens.',
+  BILLING_ACTIVATION_INCOMPLETE:'Campaign sending is temporarily unavailable while EmailGenZ finishes its billing setup. Please try again later.',
   LEGACY_CONNECTION_RETIRED:'This sender uses your own mail server or email-provider key, which EmailGenZ no longer supports for sending. Choose a sender on a domain connected through Domain Sending, or a Google mailbox.',
   PLAN_SENDING_LIMITS_NOT_CONFIGURED:'Sending limits for your plan have not been configured by EmailGenZ yet, so nothing can be sent. Nothing was sent.',
   PLAN_DAILY_LIMIT_REACHED:'Your plan has reached its daily sending limit. Resume after the limit resets.',
