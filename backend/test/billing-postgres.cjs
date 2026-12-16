@@ -560,7 +560,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
      }else if(expect==='ALREADY'){status(r,409,'ALREADY_SUBSCRIBED',name);assert.equal(cancelled,false);}
      else if(expect==='UNREADABLE'){assert.ok(r.status>=500,name+' '+r.status);assert.equal(cancelled,false,name+': never cancelled');assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates0);}
      else if(expect==='CANCEL_THEN_FAIL'){status(r,502,'CHECKOUT_UNAVAILABLE',name);assert.equal(cancelled,true,name+': cancelled');}
-     else{status(r,201,undefined,name);assert.equal(cancelled,true,name+': cancelled');if(invoice==='open'){const vi=calls.findIndex(c=>c[0]==='invoices.void'&&c[1]==='in_'+id),ci=calls.findIndex(c=>c[0]==='subscriptions.cancel'&&c[1]===id);assert.ok(vi>=0,name+': open invoice voided');assert.ok(vi<ci,name+': voided before the subscription is cancelled');assert.equal(calls[vi][2].idempotencyKey,'emailgenz-abandoned-invoice-in_'+id);assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_invoice_voided',metadata:{path:['stripeSubscriptionId'],equals:id}}}),name+': void audited');}assert.equal(calls.find(c=>c[0]==='subscriptions.cancel'&&c[1]===id)[2].idempotencyKey,'emailgenz-abandoned-'+id);}
+     else{status(r,201,undefined,name);assert.equal(cancelled,true,name+': cancelled');if(invoice==='open'||invoice==='uncollectible'){const vi=calls.findIndex(c=>c[0]==='invoices.void'&&c[1]==='in_'+id),ci=calls.findIndex(c=>c[0]==='subscriptions.cancel'&&c[1]===id);assert.ok(vi>=0,name+': open invoice voided');assert.ok(vi<ci,name+': voided before the subscription is cancelled');assert.equal(calls[vi][2].idempotencyKey,'emailgenz-abandoned-invoice-in_'+id);assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_invoice_voided',metadata:{path:['stripeSubscriptionId'],equals:id}}}),name+': void audited');}assert.equal(calls.find(c=>c[0]==='subscriptions.cancel'&&c[1]===id)[2].idempotencyKey,'emailgenz-abandoned-'+id);}
     }finally{stripeSubs.delete(id);billing.stripeClient.subscriptions.retrieve=realRetrieve;}
     return r;
    }
@@ -586,6 +586,8 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    // Genuinely abandoned: every attempt declined or cancelled, older than 90 minutes.
    await scenario('abandoned: declined and cancelled attempts',{payments:[{intent:'requires_payment_method'},{intent:'canceled'}]},'CANCEL');
    await scenario('abandoned: invoice voided',{invoice:'void',payments:[]},'CANCEL');
+   // An uncollectible invoice could still be paid on its hosted page: it is voided before the cancel, like an open one.
+   await scenario('abandoned: invoice marked uncollectible',{invoice:'uncollectible',payments:[{intent:'requires_payment_method'}]},'CANCEL');
    // Re-checked immediately before anything changes: a payment that started after the first read blocks the cancel.
    {let n=0;const target='pi_sub_l3_'+(seq+1)+'_';stripeHook.onIntent=pi=>{if(pi.startsWith(target)&&++n===2)intents.get(pi).status='processing';};
     try{await scenario('payment started between the check and the cancel',{payments:[{intent:'requires_payment_method',method:'sepa_debit'}]},'IN_PROGRESS');}finally{stripeHook.onIntent=null;}

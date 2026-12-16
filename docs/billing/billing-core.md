@@ -145,7 +145,7 @@ No new Resend account, key or integration is created.
 
 Domain onboarding is gated in two places.
 
-**1. The plan check.** Every onboarding step that would create something for the workspace in the account needs a paid Domain entitlement (Domain plan, Company plan or early access), refused with `DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`. That covers:
+**1. The plan check.** Every onboarding step that would create something for the workspace in the account needs a paid Domain entitlement (a Domain plan or a Company plan; early access is not enough), refused with `DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`. That covers:
 
 - registering a new domain;
 - adopting a domain that is already in the account;
@@ -198,7 +198,7 @@ The mailbox confirmation email is real email, so it needs the method's paid plan
   - its invoice isn't paid and nothing has been paid on it;
   - every payment on it is a PaymentIntent in `requires_payment_method` (declined or never completed) or `canceled`.
 
-  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is **re-assessed immediately before anything changes**; then its open invoice is **voided first** and only then is the subscription cancelled, both with fixed idempotency keys. Stripe refuses to void an invoice with a payment under way, so a payment that begins in this window stops the cancellation (`PAYMENT_IN_PROGRESS`, audited as `billing.checkout.abandoned_void_refused`) instead of being orphaned by it. The void and the cancel are each audited as soon as they happen (`billing.checkout.abandoned_invoice_voided`, `billing.checkout.incomplete_cancelled`).
+  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is **re-assessed immediately before anything changes**; then its invoice, if still open or marked uncollectible (both can still be paid), is **voided first** and only then is the subscription cancelled, both with fixed idempotency keys. Stripe refuses to void an invoice with a payment under way, so a payment that begins in this window stops the cancellation (`PAYMENT_IN_PROGRESS`, audited as `billing.checkout.abandoned_void_refused`) instead of being orphaned by it. The void and the cancel are each audited as soon as they happen (`billing.checkout.abandoned_invoice_voided`, `billing.checkout.incomplete_cancelled`).
 - **Audit records are kept.** Each step is recorded as it happens, outside any transaction, so a later refusal or failure doesn't erase it.
 - **Nothing granted:** opening Checkout grants nothing.
 
@@ -319,7 +319,9 @@ Every step needs the owner's approval. Changing Railway variables is a productio
 3. Restore each affected workspace by re-reading Stripe. The workspace Owner presses **Refresh from Stripe** (`POST …/billing/sync`), or the next Stripe event for the subscription does it. A valid state clears `endedAt` and access returns at once.
 4. Queued jobs that paused meanwhile stay paused until someone resumes them. Nothing resends automatically.
 
-To change a plan's price in Stripe: add the new price, move subscriptions in Stripe, then update the variable. Until then, keep the old price ID configured.
+**Never change a `STRIPE_PRICE_*` value while any subscriber is on the old price.** Every subscription on the old price would stop counting at its next Stripe event (`UNKNOWN_PRICE`, sending stops), and the customer couldn't buy again either: the old subscription still blocks a duplicate purchase through its EmailGenZ product metadata.
+
+To change a plan's price in Stripe: add the new price, move every subscription to it in Stripe, confirm none remain on the old price, and only then update the variable. Until then, keep the old price ID configured.
 
 ### The migration times out on a lock
 

@@ -121,7 +121,7 @@ export class BillingService {
     return {
       methods: Object.fromEntries(SENDING_METHODS.map(m => [m, {
         name: METHOD_NAMES[m], active: e.methods[m].active,
-        sources: e.methods[m].sources.map(s => ({ kind: s.kind, product: s.product, plan: s.product ? PLANS[s.product].name : 'Early access' })),
+        sources: e.methods[m].sources.map(s => ({ kind: s.kind, product: s.product, plan: s.product ? PLANS[s.product].name : null })),
       }])),
       company: e.company,
     };
@@ -257,7 +257,8 @@ export class BillingService {
         // as it has happened; both use fixed idempotency keys, so a retry repeats nothing.
         if (d.invoiceId) {
           const inv: any = await this.stripe().invoices.retrieve(d.invoiceId);
-          if (inv?.status === 'open') {
+          // An uncollectible invoice can still be paid on its hosted page, so it is voided as well.
+          if (inv?.status === 'open' || inv?.status === 'uncollectible') {
             try {
               await this.stripe().invoices.voidInvoice(d.invoiceId, {}, { idempotencyKey: 'emailgenz-abandoned-invoice-' + d.invoiceId });
             } catch (e: any) {
@@ -562,8 +563,8 @@ export class BillingService {
     let portal: any = { configured: false };
     if (stripe) {
       try {
-        const endpoints = await stripe.webhookEndpoints.list({ limit: 100 });
-        const hit: any = endpoints.data.find((e: any) => e.url === webhook.expectedUrl);
+        const endpoints = await listAll<any>(after => stripe.webhookEndpoints.list({ limit: 100, ...(after ? { starting_after: after } : {}) }) as any);
+        const hit: any = endpoints.find((e: any) => e.url === webhook.expectedUrl);
         if (hit) webhook = { ...webhook, found: true, enabled: hit.status === 'enabled', missingEvents: hit.enabled_events.includes('*') ? [] : STRIPE_WEBHOOK_EVENTS.filter(e => !hit.enabled_events.includes(e)) };
       } catch { webhook.error = 'UNAVAILABLE'; }
       try { portal.configured = (await stripe.billingPortal.configurations.list({ limit: 10, active: true })).data.length > 0; } catch { portal.error = 'UNAVAILABLE'; }

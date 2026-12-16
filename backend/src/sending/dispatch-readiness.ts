@@ -41,7 +41,7 @@ const guidance:Record<string,string>={
   COMPANY_PRIVATE_CONTACTS_NOT_SHARED:'This company campaign uses a member’s private contacts. Only that member can send it, unless they have given the sender permission to use this list.',
   COMPANY_PRIVATE_SEND_EDITED:'This company campaign uses a member’s private contacts and was last saved by someone else. Ask that member to save it again before you send it, or to send it themselves.',
   COMPANY_MODULE_DISABLED:'Company Campaign Sending is turned off on this platform, so company campaigns cannot be sent.',
-  COMPANY_PLAN_REQUIRED:'This company needs an active Company plan (Company Standard or Company Unlimited) or early access with sending included before it can send campaigns.',
+  COMPANY_PLAN_REQUIRED:'This company needs an active Company plan (Company Standard or Company Unlimited) before it can send campaigns.',
   DOMAIN_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Domain Sending. Subscribe to the Domain Sending plan (or a Company plan for company workspaces) to send campaigns using this method.',
   MANAGED_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Managed Sending. Subscribe to the Managed Sending plan to send campaigns using this method.',
   GOOGLE_SENDING_SUBSCRIPTION_REQUIRED:'Your current subscription does not include Google Sending. Subscribe to the Google Sending plan, or to Domain Sending, Managed Sending or a Company plan, which include it.',

@@ -189,7 +189,7 @@ export const DISPATCH_TEXT: Record<string, string> = {
   COMPANY_SCHEDULE_NOT_ALLOWED: 'The person who scheduled this campaign is no longer allowed to schedule campaigns, so it was paused. A company admin can allow scheduling again.',
   COMPANY_AUDIENCE_CHANGED: 'Contacts were moved to the owner of this campaign’s recipient list after it was approved. Check the recipients and ask for approval again.',
   COMPANY_LIST_UNSCOPED: 'This campaign’s recipient list cannot be used. Choose one of your recipient lists and save again.',
-  COMPANY_PLAN_REQUIRED: 'Sending needs an active Company plan (Company Standard or Company Unlimited) or early access that includes sending.',
+  COMPANY_PLAN_REQUIRED: 'Sending needs an active Company plan (Company Standard or Company Unlimited).',
   DOMAIN_SENDING_SUBSCRIPTION_REQUIRED: 'Your company plan does not include sending from company domains right now. The company Owner can subscribe in Billing.',
   MANAGED_SENDING_SUBSCRIPTION_REQUIRED: 'Managed Sending is a separate plan and is not part of Company plans.',
   GOOGLE_SENDING_SUBSCRIPTION_REQUIRED: 'Sending from Google mailboxes needs an active Company plan. The company Owner can subscribe in Billing.',
