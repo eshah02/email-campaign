@@ -547,7 +547,7 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
    const saved={key:process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY,flag:process.env.STAGING_PROVIDER_SIMULATOR,railway:process.env.RAILWAY_ENVIRONMENT_NAME,provider:setup.onboarding.provider.fetcher,resend:setup.resend.fetcher,spf:setup.onboarding.recordSpfHosts};
    Object.assign(process.env,{STAGING_PROVIDER_SIMULATOR:'true',RAILWAY_ENVIRONMENT_NAME:'production'});
    assert.equal(managementKey(),saved.key,'production: the simulator placeholder key is never used');
-   const published=new Map(),lookups=[];
+   const published=new Map(),lookups=[];let simPlan=null;
    try{
     // Staging: no provider key at all; every provider call is answered in process.
     process.env.RAILWAY_ENVIRONMENT_NAME='staging';delete process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY;
@@ -558,6 +558,9 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     setup.onboarding.recordSpfHosts=async()=>{}; // SPF-merge advice does its own public DNS lookups; not needed here.
     assert.equal((await s.fetch('https://example.com/emails',{method:'POST',body:'{}'})).status,400,'any other host is refused, never forwarded');
     assert.equal((await s.fetch('https://api.resend.com/audiences',{method:'GET'})).status,404,'unknown provider operations are refused');
+    // On a Railway host billing is enforced (the development override is refused), so domain setup needs a paid plan:
+    // an early-access grant is not one. A paid Company plan row is present for this check only.
+    simPlan=await db.subscription.create({data:{workspaceId:company.id,product:'COMPANY_STANDARD',status:'ACTIVE',billingSubscriptionId:'sub_sim_'+randomUUID().slice(0,8),currentPeriodEnd:new Date(Date.now()+30*86400000)}});
     owned=true;const dp=cp+'/domains',name='sim.pb.example.test';
     let d=await good('owner',dp,'POST',{domain:name});
     const check=async()=>{await resetLimits();d=await good('owner',dp+'/'+d.id+'/check','POST');return d};
@@ -588,6 +591,7 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     // A removed record is noticed on the next check (state is not cached in memory).
     published.delete('send.'+name);assert.equal((await (await s.fetch('https://api.resend.com/domains/'+b.providerDomainId)).json()).status,'pending');
    }finally{
+    if(simPlan)await db.subscription.delete({where:{id:simPlan.id}});
     setup.onboarding.provider.fetcher=saved.provider;setup.resend.fetcher=saved.resend;setup.onboarding.recordSpfHosts=saved.spf;
     process.env.CAMPAIGN_RESEND_MANAGEMENT_KEY=saved.key;
     for(const [k,v] of [['STAGING_PROVIDER_SIMULATOR',saved.flag],['RAILWAY_ENVIRONMENT_NAME',saved.railway]])if(v===undefined)delete process.env[k];else process.env[k]=v;

@@ -732,7 +732,7 @@ export const copy = {
 
   staff: {
     title: 'Early access (staff only)',
-    intro: 'Give a company early access to sending features for testing or a pilot. Early access lasts at most 90 days and is never a paid plan.',
+    intro: 'Give a company early access to sending features for testing or a pilot. Early access lasts at most 90 days and is never a paid plan: campaign sending still needs a paid Company plan while billing is enforced.',
     companyId: 'Company ID',
     reason: 'Reason',
     reasonHelp: 'Required. For example: named pilot customer.',

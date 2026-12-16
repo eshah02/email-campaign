@@ -128,9 +128,7 @@ export class BillingService {
   }
 
   async entitlements(workspaceId: string) {
-    const ws = await this.db.workspace.findUnique({ where: { id: workspaceId }, select: { kind: true } });
-    const early = ws?.kind === 'COMPANY' ? !!(await this.db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: new Date() }, expiresAt: { gt: new Date() } }, select: { features: true } }))?.features?.includes('company.sending') : false;
-    return calculateEntitlements(await workspaceSubscriptions(this.db, workspaceId), new Date(), { companySending: early });
+    return calculateEntitlements(await workspaceSubscriptions(this.db, workspaceId), new Date());
   }
 
   async summary(a: BillingActor) {
@@ -201,6 +199,7 @@ export class BillingService {
     if (activationState().state !== 'ACTIVE') refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
     this.stripe();
     await this.setup.limit('billing-checkout:' + a.workspaceId, 10, 3600000);
+    await this.requireCheckoutReady(product as BillingProduct);
     // One live subscription per product (and one company tier at a time). Switching tiers uses the Stripe portal.
     const conflict = (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : [product]) as BillingProduct[];
     const alreadyMessage = a.kind === 'COMPANY' ? 'This company already has a Company plan. Use Manage billing to change or cancel it.' : 'You already have ' + plan.name + '. Use Manage billing to change or cancel it.';
@@ -214,52 +213,89 @@ export class BillingService {
       if (live) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
       await lease.renew();
       const customer = await this.customer(a);
-      await lease.renew();
-      const existing = await listAll<Stripe.Subscription>(after => this.stripe().subscriptions.list({ customer, status: 'all', limit: 100, ...(after ? { starting_after: after } : {}) }));
-      const unfinished: { sub: Stripe.Subscription; owned: BillingProduct }[] = [];
-      for (const sub of existing) {
-        const items = sub.items?.data ?? [];
-        const owned = items.length === 1 ? productForPrice(idOf(items[0].price)) : null;
-        if (!owned || !conflict.includes(owned)) continue;
-        if (STRIPE_LIVE_STATUSES.includes(sub.status)) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
-        if (sub.status === 'incomplete') unfinished.push({ sub, owned });
-      }
-      // L3: an unfinished first payment is assessed from its current Stripe state. Anything that is, or could still
-      // become, a real payment blocks the new attempt; nothing is cancelled unless every one is provably abandoned.
-      const cancellable: (typeof unfinished[number] & { invoiceId?: string })[] = [];
+      // Stripe's own view of this customer's subscriptions for the conflicting products (a payment can complete
+      // before its webhook arrives). L5: a subscription is matched by its price, or by the product EmailGenZ wrote
+      // into its metadata, so a misconfigured price never hides an existing subscription from this check.
+      const conflicting = async () => {
+        await lease.renew();
+        const all = await listAll<Stripe.Subscription>(after => this.stripe().subscriptions.list({ customer, status: 'all', limit: 100, ...(after ? { starting_after: after } : {}) }));
+        const found: { sub: Stripe.Subscription; owned: BillingProduct }[] = [];
+        for (const sub of all) {
+          const items = sub.items?.data ?? [];
+          const meta = (sub.metadata as any)?.product;
+          const owned = (items.length === 1 ? productForPrice(idOf(items[0].price)) : null) ?? (isBillingProduct(meta) ? meta as BillingProduct : null);
+          if (owned && conflict.includes(owned)) found.push({ sub, owned });
+        }
+        return found;
+      };
+      const inProgress = async (u: { sub: { id: string }; owned: BillingProduct }, reason: string): Promise<never> => {
+        await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.payment_in_progress', metadata: { stripeSubscriptionId: u.sub.id, product: u.owned, reason } });
+        return refuse('PAYMENT_IN_PROGRESS', PAYMENT_IN_PROGRESS_MESSAGE);
+      };
+      // L3: each unfinished first payment is assessed from its current Stripe state. Anything that is, or could still
+      // become, a real payment blocks the new attempt; nothing is changed unless every one is provably abandoned.
+      const existing = await conflicting();
+      for (const u of existing) if (STRIPE_LIVE_STATUSES.includes(u.sub.status)) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
+      const unfinished = existing.filter(u => u.sub.status === 'incomplete');
+      const cancellable: typeof unfinished = [];
       for (const u of unfinished) {
         await lease.renew();
         const d = await this.abandonedDecision(u.sub.id);
         if (d.decision === 'LIVE') refuse('ALREADY_SUBSCRIBED', alreadyMessage);
-        if (d.decision === 'IN_PROGRESS') {
-          await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.payment_in_progress', metadata: { stripeSubscriptionId: u.sub.id, product: u.owned, reason: d.reason } });
-          refuse('PAYMENT_IN_PROGRESS', PAYMENT_IN_PROGRESS_MESSAGE);
-        }
-        if (d.decision === 'CANCEL') cancellable.push({ ...u, invoiceId: d.invoiceId });
+        if (d.decision === 'IN_PROGRESS') await inProgress(u, d.reason);
+        if (d.decision === 'CANCEL') cancellable.push(u);
       }
       for (const u of cancellable) {
+        // Re-assessed immediately before anything is changed, so a payment that began since the first read blocks.
         await lease.renew();
-        // The idempotency key makes a retried cancel of the same subscription a no-op.
-        await this.stripe().subscriptions.cancel(u.sub.id, {}, { idempotencyKey: 'emailgenz-abandoned-' + u.sub.id });
-        // Its unpaid invoice is voided explicitly if Stripe left it open, so it can never be paid later.
-        let voided = false;
-        if (u.invoiceId) {
-          const inv: any = await this.stripe().invoices.retrieve(u.invoiceId);
-          if (inv?.status === 'open') { await this.stripe().invoices.voidInvoice(u.invoiceId, {}, { idempotencyKey: 'emailgenz-abandoned-invoice-' + u.invoiceId }); voided = true; }
+        const d = await this.abandonedDecision(u.sub.id);
+        if (d.decision === 'LIVE') refuse('ALREADY_SUBSCRIBED', alreadyMessage);
+        if (d.decision === 'IN_PROGRESS') await inProgress(u, d.reason);
+        if (d.decision !== 'CANCEL') continue;
+        // The invoice is voided FIRST: Stripe refuses to void an invoice with a payment under way, so a payment that
+        // starts in this window stops the cancellation instead of being orphaned by it. Each step is audited as soon
+        // as it has happened; both use fixed idempotency keys, so a retry repeats nothing.
+        if (d.invoiceId) {
+          const inv: any = await this.stripe().invoices.retrieve(d.invoiceId);
+          if (inv?.status === 'open') {
+            try {
+              await this.stripe().invoices.voidInvoice(d.invoiceId, {}, { idempotencyKey: 'emailgenz-abandoned-invoice-' + d.invoiceId });
+            } catch (e: any) {
+              await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_void_refused', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned, error: String(e?.code ?? e?.type ?? 'unknown').slice(0, 100) } });
+              return inProgress(u, 'INVOICE_VOID_REFUSED');
+            }
+            await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_invoice_voided', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned } });
+          }
         }
-        await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.incomplete_cancelled', metadata: { stripeSubscriptionId: u.sub.id, product: u.owned, invoiceId: u.invoiceId ?? null, invoiceVoided: voided } });
+        await lease.renew();
+        await this.stripe().subscriptions.cancel(u.sub.id, {}, { idempotencyKey: 'emailgenz-abandoned-' + u.sub.id });
+        await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.incomplete_cancelled', metadata: { stripeSubscriptionId: u.sub.id, product: u.owned, invoiceId: d.invoiceId ?? null } });
       }
-      // At most one open Checkout per workspace, so two tabs (or two company tiers) cannot both be paid:
-      // an open session for the same plan is reused, any other open session is expired first.
+      // One open Checkout per conflicting plan, so two tabs (or two company tiers) cannot both be paid: an open session
+      // for the same plan is reused; an open session for a conflicting plan (the other company tier) is expired first.
+      // Sessions for unrelated plans (e.g. Google while buying Domain) are left alone.
       await lease.renew();
       const open = await listAll<Stripe.Checkout.Session>(after => this.stripe().checkout.sessions.list({ customer, status: 'open', limit: 100, ...(after ? { starting_after: after } : {}) }));
       for (const s of open) {
         if ((s.metadata as any)?.workspaceId === a.workspaceId && (s.metadata as any)?.product === product && typeof s.url === 'string' && s.url.startsWith('https://checkout.stripe.com/')) return { url: s.url };
       }
+      let expired = 0;
       for (const s of open) {
+        const other = (s.metadata as any)?.product;
+        if (isBillingProduct(other) && !conflict.includes(other as BillingProduct)) continue;
         await lease.renew();
         await this.stripe().checkout.sessions.expire(s.id);
-        await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.session_expired', metadata: { checkoutSessionId: s.id, product: (s.metadata as any)?.product ?? null } });
+        expired++;
+        await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.session_expired', metadata: { checkoutSessionId: s.id, product: other ?? null } });
+      }
+      // L-1: a session expired just now may have been completing a payment (for example a 3D Secure confirmation in
+      // another tab). Stripe is read again: any conflicting subscription that appeared blocks this attempt.
+      if (expired) {
+        const known = new Set(existing.map(u => u.sub.id));
+        for (const u of await conflicting()) {
+          if (STRIPE_LIVE_STATUSES.includes(u.sub.status)) refuse('ALREADY_SUBSCRIBED', alreadyMessage);
+          if (u.sub.status === 'incomplete' && !known.has(u.sub.id)) await inProgress(u, 'NEW_DURING_CHECKOUT');
+        }
       }
       const returnTo = base + (a.kind === 'COMPANY' ? '/#company' : '/#billing');
       const metadata = { workspaceId: a.workspaceId, product, purchasedBy: a.userId };
@@ -279,6 +315,26 @@ export class BillingService {
     } finally {
       await lease.release();
     }
+  }
+
+  /** L-4: a purchase must be able to grant access. Besides the static configuration, Checkout needs this plan's
+   *  Stripe price to match the approved monthly USD amount, and the webhook endpoint to exist, be enabled and receive
+   *  every required event. Read-only; a passing result is reused for 5 minutes per plan, a failure is re-checked. */
+  checkoutReadyUntil = new Map<BillingProduct, number>();
+  private async requireCheckoutReady(product: BillingProduct) {
+    if ((this.checkoutReadyUntil.get(product) ?? 0) > Date.now()) return;
+    const notReady = (): never => refuse('BILLING_NOT_READY', 'Plans are not on sale yet. Please check back soon.', 503);
+    const stripe = this.stripe(), plan = PLANS[product], url = appPublicUrl() + '/api/webhooks/billing/stripe';
+    let price: any = null, endpoints: any[] = [];
+    try {
+      price = await stripe.prices.retrieve(priceId(product)!);
+      endpoints = await listAll<any>(after => stripe.webhookEndpoints.list({ limit: 100, ...(after ? { starting_after: after } : {}) }) as any);
+    } catch { notReady(); }
+    const priceOk = price?.active && price.currency === 'usd' && price.unit_amount === plan.expectedMonthlyCents && price.recurring?.interval === 'month' && price.recurring?.interval_count === 1;
+    const hook = endpoints.find((e: any) => e.url === url);
+    const hookOk = hook && hook.status === 'enabled' && (hook.enabled_events?.includes('*') || STRIPE_WEBHOOK_EVENTS.every(e => hook.enabled_events?.includes(e)));
+    if (!priceOk || !hookOk) notReady();
+    this.checkoutReadyUntil.set(product, Date.now() + 300000);
   }
 
   /** Claims the per-workspace checkout lease (stored as a SendRateBucket row: count holds a random token, resetAt the

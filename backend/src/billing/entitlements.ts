@@ -46,7 +46,7 @@ export function isPaid(s: SubscriptionRow, now = new Date()): boolean {
   return Math.min(end + RENEWAL_GRACE_MS, cancelAt ?? Infinity) > now.getTime();
 }
 
-export function calculateEntitlements(subs: SubscriptionRow[], now = new Date(), earlyAccess: { companySending: boolean } = { companySending: false }): BillingEntitlements {
+export function calculateEntitlements(subs: SubscriptionRow[], now = new Date()): BillingEntitlements {
   const products = Object.fromEntries(BILLING_PRODUCTS.map(p => [p, { active: false, subscriptionIds: [] as string[] }])) as BillingEntitlements['products'];
   for (const s of subs) {
     if (!s.product || !(BILLING_PRODUCTS as readonly string[]).includes(s.product) || !isPaid(s, now)) continue;
@@ -61,10 +61,8 @@ export function calculateEntitlements(subs: SubscriptionRow[], now = new Date(),
     for (const m of plan.includes) methods[m].sources.push({ kind: METHOD_PLAN[m] === product ? 'STANDALONE' : 'INCLUDED', product, subscriptionId: p.subscriptionIds[0] });
     for (const m of plan.bonus) methods[m].sources.push({ kind: 'INCLUDED', product, subscriptionId: p.subscriptionIds[0] });
   }
-  // A staff-issued early-access grant with company sending lets that company send through its company domains.
-  if (earlyAccess.companySending) {
-    for (const m of ['DOMAIN', 'GOOGLE'] as SendingMethod[]) methods[m].sources.push({ kind: 'EARLY_ACCESS', product: null, subscriptionId: null });
-  }
+  // No other source grants a sending method: a staff early-access grant is never a paid plan, so it cannot send while
+  // billing is enforced (H1: no subscription-free sending). It still unlocks company features in the Company module.
   for (const m of SENDING_METHODS) methods[m].active = methods[m].sources.length > 0;
   // Both company tiers at once (for example during a portal switch) give the larger one.
   const tier: BillingProduct | null = products.COMPANY_UNLIMITED.active ? 'COMPANY_UNLIMITED' : products.COMPANY_STANDARD.active ? 'COMPANY_STANDARD' : null;
@@ -78,16 +76,8 @@ export async function workspaceSubscriptions(db: any, workspaceId: string): Prom
   return db.subscription.findMany({ where: { workspaceId, product: { not: null } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true } });
 }
 
-async function earlyAccessCompanySending(db: any, workspaceId: string, now: Date) {
-  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { kind: true } });
-  if (ws?.kind !== 'COMPANY') return false;
-  const grant = await db.companyEntitlementGrant.findFirst({ where: { workspaceId, revokedAt: null, startsAt: { lte: now }, expiresAt: { gt: now } }, orderBy: { expiresAt: 'desc' }, select: { features: true } });
-  return !!grant?.features?.includes('company.sending');
-}
-
 export async function resolveBillingEntitlements(db: any, workspaceId: string, now = new Date()): Promise<BillingEntitlements> {
-  const [subs, early] = await Promise.all([workspaceSubscriptions(db, workspaceId), earlyAccessCompanySending(db, workspaceId, now)]);
-  return calculateEntitlements(subs, now, { companySending: early });
+  return calculateEntitlements(await workspaceSubscriptions(db, workspaceId), now);
 }
 
 /** Paid company plan for a company workspace, if any (used by the Company & Team entitlement). */

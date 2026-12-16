@@ -318,9 +318,13 @@ assert.deepEqual(requests.slice(0,3).map(r=>r.method),['GET','GET','POST']);asse
     await reset();const p1=posts();
     await envWith({...BILLED,RESEND_DOMAIN_CAPACITY:String(domains.size+1)},async()=>{
      // Another check holds the capacity step for a moment: this one waits for it (its setup lease was renewed first) and then proceeds.
-     let release;const held=db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;await new Promise(r=>{release=r;});},{timeout:20000});
-     await new Promise(r=>setTimeout(r,200));const pending=req('owner',sp+'/onboarding/'+c.id+'/check','POST',{});
-     await new Promise(r=>setTimeout(r,1500));assert.equal(posts(),p1,'nothing submitted while the capacity step is held');release();await held;
+     const {CAPACITY_LEASE_KEY}=require('../dist/billing/domain-capacity');
+     await db.sendRateBucket.create({data:{key:CAPACITY_LEASE_KEY,count:4242,resetAt:new Date(Date.now()+60000)}});
+     const pending=req('owner',sp+'/onboarding/'+c.id+'/check','POST',{});
+     await new Promise(r=>setTimeout(r,1500));assert.equal(posts(),p1,'nothing submitted while the capacity step is held');
+     const open=Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND xact_start IS NOT NULL AND now()-xact_start > interval '500 milliseconds' AND pid<>pg_backend_pid()`)[0].n);
+     assert.equal(open,0,'waiting holds no database transaction');
+     await db.sendRateBucket.deleteMany({where:{key:CAPACITY_LEASE_KEY,count:4242}});
      assert.equal((await pending).status,201);
      const row=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'race-c.example.test'}});
      assert.ok(row.providerDomainId,'created once the expired reservation stopped counting: '+row.lastError);assert.equal(posts(),p1+1);

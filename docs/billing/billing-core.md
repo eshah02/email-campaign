@@ -23,7 +23,7 @@ Entitlements are calculated from the subscription rows at every check. They are 
 - **Domain** is granted by a Domain plan or a Company plan. **Managed** is granted only by a Managed plan. **Google** is granted by a Google plan, or included with Domain, Managed or a Company plan.
 - Each method lists every source that grants it, for example "Google: Standalone + Included with Domain Sending". Cancelling, failing or expiring one source removes only that source. Google stays available while any valid source remains.
 - Included Google access is never a Stripe subscription or a charge.
-- A staff-issued Company early-access grant that includes `company.sending` counts as an EARLY_ACCESS source for Domain and Google. This keeps staff pilots working.
+- A staff-issued Company early-access grant is **not** a paid plan and never grants a sending method. It still unlocks company features in the Company module, but campaign sending needs a paid plan while billing is enforced (no subscription-free sending).
 - If a company holds both tiers at once (for example during a portal switch), the larger tier applies.
 
 ## Where sending is enforced
@@ -85,7 +85,7 @@ Billed campaign sending starts only when the owner turns it on with `BILLING_SEN
 |---|---|---|---|---|
 | `BILLING_SENDING_ACTIVATED` unset or not exactly `true` (**default, and production today**) | Refused for everyone: `BILLING_NOT_ACTIVATED`, even with a paid plan | Refused: `LEGACY_CONNECTION_RETIRED` | Works | **Closed** (`BILLING_NOT_ACTIVATED`, 503); no plan is shown as available. Existing customers keep the portal and invoices. |
 | `true`, configuration incomplete | Refused for everyone: `BILLING_ACTIVATION_INCOMPLETE` | Refused | Works | Closed |
-| `true`, configuration complete | Needs a paid, applicable plan (or a staff early-access grant for a company) | Refused | Works | Open, if Stripe is fully configured (below) |
+| `true`, configuration complete | Needs a paid, applicable plan (an early-access grant is not enough) | Refused | Works | Open, if Stripe is fully configured (below) |
 
 Plans go on sale only together with billed sending, so nobody can pay for a plan that can't send yet.
 
@@ -103,12 +103,12 @@ The **configuration** checked at every send, without network calls:
 These rules hold in every state:
 
 - **The global suspension still comes first.** `CAMPAIGN_SENDING_SUSPENDED` and the database platform suspension still block everything, whatever the switch says.
-- **Checkout needs activation and the full Stripe configuration.** It refuses with 503 unless billed sending is `ACTIVE` and `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
+- **Checkout needs activation and the full Stripe configuration.** It refuses with 503 unless billed sending is `ACTIVE`, the plan's Stripe price matches the approved monthly USD amount and the webhook endpoint exists, is enabled and receives every required event (`BILLING_NOT_READY`; read-only, a pass is reused for 5 minutes), and `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
 - **No state allows retired connections or sending without a plan.**
 
 ### Development-only override
 
-`BILLING_ENFORCEMENT=off` disables billing checks so the older isolated test suites can exercise retired SMTP connections. It is honoured **only** on a developer machine or an isolated test process, and it is ignored when:
+`BILLING_ENFORCEMENT=off` disables billing checks so the older isolated test suites can exercise retired SMTP connections (so, on a developer machine with the override, retired connections can send; this is the override's purpose and is why it is refused everywhere else). It is honoured **only** on a developer machine or an isolated test process, and it is ignored when:
 
 - `NODE_ENV=production`; or
 - any Railway variable is present (`RAILWAY_ENVIRONMENT_NAME`, `RAILWAY_ENVIRONMENT_ID`, `RAILWAY_PROJECT_ID`, `RAILWAY_SERVICE_ID`, `RAILWAY_DEPLOYMENT_ID` or `RAILWAY_ENVIRONMENT`). This covers production and staging alike.
@@ -159,8 +159,8 @@ Nothing is created or adopted without the plan.
 - The account must have free, verified capacity. Resend's API doesn't report the tier or its domain limit, so the limit is `RESEND_DOMAIN_CAPACITY`, confirmed by the owner from the Resend dashboard.
 - The domains in the account are counted live through the existing key (read-only, up to 1,000). Onboardings that have reserved a slot and may be creating their domain right now count as used: `DOMAIN_IN_FLIGHT`, not yet recorded, **and** the setup lease that made the reservation is still live (2 minutes, renewed when the slot is reserved).
 - **Abandoned reservations expire.** Once that lease has lapsed (for example after a crash), the attempt is over: the domain either exists in the account and is counted there, or was never created. Either way the reservation stops counting, so a slot is never held indefinitely.
-- The count and the slot reservation are **one serialized step**, under a global database advisory lock. A concurrent onboarding waits, then sees the reservation, so two requests can never take the same final slot. The provider is contacted only after the reservation is committed.
-- The setup lease is **renewed before waiting** for that lock, and the wait is bounded to 30 seconds. After that the customer sees `PROVIDER_SETUP_BUSY` ("wait a little, then check again") and nothing is submitted. The reservation itself only succeeds while the lease is still held (compare-and-set on its token and expiry).
+- The count and the slot reservation are **one serialized step**, under a global capacity lease (a `SendRateBucket` row `resend-domain-capacity-lease` with a random token and a 150-second expiry). No database transaction or connection is held while waiting or while Resend is counted. The reservation is committed only if the capacity lease and the setup lease are both still held (compare-and-set), so a concurrent onboarding claims the lease afterwards, sees the reservation, and two requests can never take the same final slot. A crashed holder's lease expires. The provider is contacted only after the reservation is committed.
+- The setup lease is **renewed before waiting** for the capacity lease, and the wait is bounded to 30 seconds (polling, no connection held). If Resend's shared pacing refuses the count, the result is also `PROVIDER_SETUP_BUSY`, not `DOMAIN_CAPACITY_UNVERIFIED`. After that the customer sees `PROVIDER_SETUP_BUSY` ("wait a little, then check again") and nothing is submitted. The reservation itself only succeeds while the lease is still held (compare-and-set on its token and expiry).
 - If the limit isn't set, the count can't be completed, or the account is full, the new domain is refused with `DOMAIN_CAPACITY_UNVERIFIED` or `DOMAIN_CAPACITY_REACHED`. Nothing is submitted, and domains already registered keep working.
 
 Domains already in the account, such as the owner's three verified domains, count towards the limit. Nothing in the account (domains, keys, DNS, webhook) is changed by these checks.
@@ -189,7 +189,8 @@ The mailbox confirmation email is real email, so it needs the method's paid plan
 
 - **One attempt at a time:** checkout attempts for a workspace are serialized with a short per-workspace lease (a row in `SendRateBucket` keyed `billing-checkout-lease:<workspace>`, holding a random token and an expiry). **No database transaction is held open during Stripe requests.** The lease lasts 3 minutes and is renewed before every Stripe call; each call is bounded (15 seconds, two retries), so it can't lapse mid-call. It's confirmed immediately before the session is created. A second tab waits up to 25 seconds, then reuses the first tab's session; after that it gets `CHECKOUT_IN_PROGRESS`. A crashed attempt's lease simply expires.
 - **Already subscribed:** a product the workspace already holds is refused with `ALREADY_SUBSCRIBED` (one company tier at a time). This uses both the stored rows and **Stripe's own subscription list**, read page by page in full, so a payment that completed before its webhook arrived still counts. A list that can't be read completely refuses with 503 (`BILLING_STRIPE_UNREADABLE`) and changes nothing.
-- **One open session:** a workspace has at most one open Checkout. An open session for the same plan is reused (a double click opens one session). Any other open session is expired before a new one is created (audited as `billing.checkout.session_expired`). Sessions expire after 30 minutes.
+- **One open session per conflicting plan:** an open session for the same plan is reused (a double click opens one session). An open session for a conflicting plan (the other company tier) is expired before a new one is created (audited as `billing.checkout.session_expired`); sessions for unrelated plans, such as Google while buying Domain, are left alone. If a session was expired, Stripe's subscriptions are read again before the new session is created: a payment that completed in the expired session's tab gives `ALREADY_SUBSCRIBED`, and a new unfinished one gives `PAYMENT_IN_PROGRESS`. Sessions expire after 30 minutes.
+- **Mispriced subscriptions still count:** a subscription is matched to a plan by its price or by the product EmailGenZ wrote into its metadata, so a misconfigured price (see L4 below) never hides it from the duplicate check.
 - **Unique attempt keys:** each attempt has its own Stripe idempotency key. The SDK reuses it only for network retries of that one call, so switching plans and retrying never collides.
 - **Unfinished first payments (`incomplete`) are never cancelled while money could move.** Before buying again, each one is re-read from Stripe: the subscription, its latest invoice, every payment on that invoice, and each PaymentIntent. It's cancelled only if **all** of these hold:
   - it's still `incomplete`;
@@ -197,11 +198,11 @@ The mailbox confirmation email is real email, so it needs the method's paid plan
   - its invoice isn't paid and nothing has been paid on it;
   - every payment on it is a PaymentIntent in `requires_payment_method` (declined or never completed) or `canceled`.
 
-  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is cancelled with a fixed idempotency key. If its invoice is still open afterwards, it's voided explicitly (also with a fixed key), so it can never be paid later. This is audited as `billing.checkout.incomplete_cancelled`, recording whether the invoice was voided.
+  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is **re-assessed immediately before anything changes**; then its open invoice is **voided first** and only then is the subscription cancelled, both with fixed idempotency keys. Stripe refuses to void an invoice with a payment under way, so a payment that begins in this window stops the cancellation (`PAYMENT_IN_PROGRESS`, audited as `billing.checkout.abandoned_void_refused`) instead of being orphaned by it. The void and the cancel are each audited as soon as they happen (`billing.checkout.abandoned_invoice_voided`, `billing.checkout.incomplete_cancelled`).
 - **Audit records are kept.** Each step is recorded as it happens, outside any transaction, so a later refusal or failure doesn't erase it.
 - **Nothing granted:** opening Checkout grants nothing.
 
-**Residual risk:** a payment could only start on an abandoned subscription between the final Stripe read and the cancel if the customer acted on a subscription whose Checkout closed at least an hour earlier. A voided invoice can't be paid afterwards.
+**Residual risk:** a payment would have to start between the final re-assessment and the void, on a subscription whose Checkout closed at least an hour earlier; the void would then be refused and nothing cancelled. A voided invoice can't be paid afterwards. Stripe's refusal to void an invoice with a payment in progress should be confirmed once in Stripe test mode before activation.
 
 **Customer portal.** Handles payment methods, invoices, cancel at period end, and switching between the two company tiers.
 
@@ -394,6 +395,11 @@ With `BILLING_SENDING_ACTIVATED` unset, a deploy is fail-closed. The global susp
   - three simultaneous tabs: one Checkout, and no database transaction open while Stripe is called;
   - a held lease gives `CHECKOUT_IN_PROGRESS`, a crashed attempt's lease expires;
   - an active subscription on the second page of Stripe's list is still found.
+  - a payment that starts between the check and the cancel blocks it (nothing voided or cancelled); a refused void cancels nothing and is audited; the invoice is voided before the subscription is cancelled;
+  - the other company tier's session is expired, Stripe is read again, and a payment completing in that tab blocks the new tier (in progress, then already subscribed);
+  - Checkout refuses (`BILLING_NOT_READY`, nothing created) without a matching webhook endpoint (missing, missing events, disabled, elsewhere) or with a price amount that differs;
+  - a subscription on a misconfigured price still blocks buying the same plan;
+  - a company with only an early-access grant can't send.
 - **Webhooks:**
   - invalid or missing signatures, and duplicates;
   - out-of-order and stale events;
@@ -411,7 +417,7 @@ With `BILLING_SENDING_ACTIVATED` unset, a deploy is fail-closed. The global susp
   - the override refused on Railway and with `NODE_ENV=production`.
 - **Caps:** fail closed when unset; a full daily bucket blocks.
 - **Company plans:** Owner-only purchase; Company Standard seats, including suspended members, reactivation and downgrade; a company plan lapse blocking company sending.
-- **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement; a live reservation counts and an expired one doesn't; a lapsed setup lease can't reserve; the wait for the capacity lock is bounded (`PROVIDER_SETUP_BUSY`, nothing reserved).
+- **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement; a live reservation counts and an expired one doesn't; a lapsed setup lease can't reserve; the capacity lease wait is bounded and holds no transaction, a lapsed capacity lease no longer blocks, a capacity lease lost during the count reserves nothing, and a rate-limited count reports busy (`PROVIDER_SETUP_BUSY`, nothing reserved).
 - **Connections:**
   - Domain Sending connections can be renamed and disabled;
   - managed settings are refused;

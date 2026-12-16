@@ -55,9 +55,10 @@ test('company tier: member limit 10 for Standard, none for Unlimited; both at on
   assert.equal(E.calculateEntitlements([sub('COMPANY_STANDARD'),sub('COMPANY_UNLIMITED')],now).company.tier,'COMPANY_UNLIMITED');
   assert.equal(E.calculateEntitlements([sub('DOMAIN')],now).company.active,false);
 });
-test('early-access company grant counts as a Domain and Google source, labelled EARLY_ACCESS',()=>{
+test('no subscription-free sending source: without a paid subscription no method is active (early access is not a plan)',()=>{
   const e=E.calculateEntitlements([],now,{companySending:true});
-  assert.equal(e.methods.DOMAIN.active,true);assert.equal(e.methods.DOMAIN.sources[0].kind,'EARLY_ACCESS');assert.equal(e.methods.MANAGED.active,false);
+  for(const m of ['DOMAIN','GOOGLE','MANAGED'])assert.equal(e.methods[m].active,false,m);
+  assert.ok(!JSON.stringify(e).includes('EARLY_ACCESS'));
 });
 test('enforcement is on by default and the off switch is refused in production',()=>{
   assert.equal(E.billingEnforced({}),true);

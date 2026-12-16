@@ -40,14 +40,14 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   customers:{create:async(p,o)=>{calls.push(['customers.create',p,o]);if(customersByKey.has(o.idempotencyKey))return customersByKey.get(o.idempotencyKey);const c={id:'cus_qa'+(++customerSeq)};customersByKey.set(o.idempotencyKey,c);return c;}},
   checkout:{sessions:{create:async(p,o)=>{calls.push(['checkout.create',p,o]);if(stripeHook.beforeCreate)await stripeHook.beforeCreate();if(stripeHook.badUrl)return {id:'cs_bad',url:'http://evil.example'};const id='cs_test_'+randomUUID().slice(0,8),s={id,url:'https://checkout.stripe.com/c/pay/'+id,customer:p.customer,metadata:p.metadata,status:'open'};sessions.push(s);return {id,url:s.url};},
    list:async p=>{calls.push(['checkout.list',p]);return page(sessions.filter(s=>s.customer===p.customer&&s.status===p.status),p);},
-   expire:async id=>{calls.push(['checkout.expire',id]);const s=sessions.find(x=>x.id===id);s.status='expired';return structuredClone(s);}}},
+   expire:async id=>{calls.push(['checkout.expire',id]);const s=sessions.find(x=>x.id===id);s.status='expired';if(stripeHook.onExpire)await stripeHook.onExpire(s);return structuredClone(s);}}},
   billingPortal:{sessions:{create:async p=>{calls.push(['portal.create',p]);return {url:'https://billing.stripe.com/p/session/test_qa'};}},configurations:{list:async()=>({data:[{id:'bpc_1'}]})}},
-  invoices:{retrieve:async id=>{calls.push(['invoices.retrieve',id]);const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);return structuredClone(s?.latest_invoice??{id,status:'void'});},voidInvoice:async(id,p,o)=>{calls.push(['invoices.void',id,o]);const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);if(s)s.latest_invoice.status='void';return {id,status:'void'};},list:async p=>{calls.push(['invoices.list',p]);return {data:[{id:'in_1',number:'QA-0001',status:'paid',created:now(),amount_due:2000,amount_paid:2000,currency:'usd',period_end:now(),hosted_invoice_url:'https://invoice.stripe.com/i/qa',invoice_pdf:'https://pay.stripe.com/invoice/qa/pdf',lines:{data:[{description:'Domain Sending'}]}},{id:'in_2',hosted_invoice_url:'javascript:alert(1)',invoice_pdf:'http://insecure.example'}]};}},
+  invoices:{retrieve:async id=>{calls.push(['invoices.retrieve',id]);const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);return structuredClone(s?.latest_invoice??{id,status:'void'});},voidInvoice:async(id,p,o)=>{calls.push(['invoices.void',id,o]);if(stripeHook.voidFails)throw Object.assign(new Error('This invoice can no longer be voided'),{type:'StripeInvalidRequestError',code:'invoice_not_voidable'});const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);if(s)s.latest_invoice.status='void';return {id,status:'void'};},list:async p=>{calls.push(['invoices.list',p]);return {data:[{id:'in_1',number:'QA-0001',status:'paid',created:now(),amount_due:2000,amount_paid:2000,currency:'usd',period_end:now(),hosted_invoice_url:'https://invoice.stripe.com/i/qa',invoice_pdf:'https://pay.stripe.com/invoice/qa/pdf',lines:{data:[{description:'Domain Sending'}]}},{id:'in_2',hosted_invoice_url:'javascript:alert(1)',invoice_pdf:'http://insecure.example'}]};}},
   subscriptions:{cancel:async(id,p,o)=>{calls.push(['subscriptions.cancel',id,o]);const s=stripeSubs.get(id);s.status='canceled';s.ended_at=now();return structuredClone(s);},retrieve:async id=>{calls.push(['subscriptions.retrieve',id]);const s=stripeSubs.get(id);if(!s)throw Object.assign(new Error('No such subscription'),{type:'StripeInvalidRequestError'});return structuredClone(s);},list:async p=>{calls.push(['subscriptions.list',p]);return page([...stripeSubs.values()].filter(s=>s.customer===p.customer),p);}},
   invoicePayments:{list:async p=>{calls.push(['invoicePayments.list',p]);if(stripeHook.paymentsUnreadable)throw Object.assign(new Error('Stripe unavailable'),{type:'StripeConnectionError'});return page(invoicePayments.get(p.invoice)||[],p);}},
-  paymentIntents:{retrieve:async id=>{calls.push(['paymentIntents.retrieve',id]);const pi=intents.get(id);if(!pi)throw Object.assign(new Error('No such payment_intent'),{type:'StripeInvalidRequestError'});return structuredClone(pi);}},
+  paymentIntents:{retrieve:async id=>{calls.push(['paymentIntents.retrieve',id]);if(stripeHook.onIntent)stripeHook.onIntent(id);const pi=intents.get(id);if(!pi)throw Object.assign(new Error('No such payment_intent'),{type:'StripeInvalidRequestError'});return structuredClone(pi);}},
   prices:{retrieve:async id=>{const product=Object.keys(PRICES).find(k=>PRICES[k]===id);const cents={GOOGLE:1000,DOMAIN:2000,MANAGED:3000,COMPANY_STANDARD:5000,COMPANY_UNLIMITED:10000}[product];return {id,active:true,currency:'usd',unit_amount:cents,recurring:{interval:'month',interval_count:1},livemode:false};}},
-  webhookEndpoints:{list:async()=>({data:[{url:'https://app.example.test/api/webhooks/billing/stripe',status:'enabled',enabled_events:['*']}]})},
+  webhookEndpoints:{list:async()=>stripeHook.endpoints?{data:stripeHook.endpoints}:({data:[{url:'https://app.example.test/api/webhooks/billing/stripe',status:'enabled',enabled_events:['*']}]})},
  };
 
  const cookies={};
@@ -314,7 +314,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   });
 
   await t.test('B15 domain capacity: new Resend domains need a Domain entitlement and verified free capacity',async()=>{
-   const {reserveNewProviderDomain,reservedDomainSlots,capacityTiming}=require('../dist/billing/domain-capacity');
+   const {reserveNewProviderDomain,reservedDomainSlots,capacityTiming,CAPACITY_LEASE_KEY}=require('../dist/billing/domain-capacity');const {ManagedProviderError}=require('../dist/sending/managed-provider');
    const fakeProvider=count=>({request:async()=>({data:Array.from({length:count},()=>({id:randomUUID()})),has_more:false})});
    const pause=async()=>{},made=[];
    // A binding under a setup lease, as onboarding holds one while it checks a domain.
@@ -335,19 +335,29 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
     // A lapsed lease cannot reserve: another check may own the domain now.
     const c=await leased(ws.id,-1000);await assert.rejects(reserve(0,c),setupChanged,'lapsed lease');
     // Waiting for another reservation is bounded; the customer is asked to check again (nothing is submitted).
-    const d=await leased(ws.id);capacityTiming.lockWait='500ms';
-    let release;const held=db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;await new Promise(r=>{release=r;});},{timeout:20000});
-    await new Promise(r=>setTimeout(r,200));
-    await assert.rejects(reserve(0,d),e=>e.code==='PROVIDER_SETUP_BUSY','capacity lock wait is bounded');
+    // Another reservation holds the capacity lease: the wait is bounded and holds no database connection.
+    const d=await leased(ws.id);capacityTiming.leaseWaitMs=500;
+    await db.sendRateBucket.create({data:{key:CAPACITY_LEASE_KEY,count:99,resetAt:new Date(Date.now()+60000)}});
+    const idle=Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND xact_start IS NOT NULL AND pid<>pg_backend_pid()`)[0].n);
+    await assert.rejects(reserve(0,d),e=>e.code==='PROVIDER_SETUP_BUSY','capacity wait is bounded');assert.equal(idle,0);
     assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}})).phase,'OWNERSHIP_REQUIRED','nothing reserved');
-    release();await held;capacityTiming.lockWait='30s';
+    // A lapsed capacity lease (crashed holder) no longer blocks.
+    await db.sendRateBucket.update({where:{key:CAPACITY_LEASE_KEY},data:{resetAt:new Date(Date.now()-1000)}});await reserve(0,d);
+    assert.equal(await db.sendRateBucket.count({where:{key:CAPACITY_LEASE_KEY}}),0,'the lease is released');
+    await db.managedSendingDomain.update({where:{domain:d.domain},data:{phase:'OWNERSHIP_REQUIRED',leaseUntil:new Date(Date.now()+120000)}});
+    // Losing the capacity lease while counting (it lapsed and another check took it) reserves nothing.
+    const stolen={request:async()=>{await db.sendRateBucket.updateMany({where:{key:CAPACITY_LEASE_KEY},data:{count:12345}});return {data:[],has_more:false};}};
+    await assert.rejects(reserve(stolen,d),e=>e.code==='PROVIDER_SETUP_BUSY','lease lost during the count');
+    assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}})).phase,'OWNERSHIP_REQUIRED');await db.sendRateBucket.deleteMany({where:{key:CAPACITY_LEASE_KEY}});
+    // Provider pacing during the count asks the customer to check again; capacity is not reported unknown.
+    await assert.rejects(reserve({request:async()=>{throw new ManagedProviderError('PROVIDER_RATE_LIMITED');}},d),e=>e.code==='PROVIDER_SETUP_BUSY','rate limited count');capacityTiming.leaseWaitMs=30000;
     const cap=process.env.RESEND_DOMAIN_CAPACITY;delete process.env.RESEND_DOMAIN_CAPACITY;
     await assert.rejects(reserve(0,d),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unknown tier');
     process.env.RESEND_DOMAIN_CAPACITY=cap;
     await assert.rejects(reserve({request:async()=>({data:'x'})},d),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unreadable count');
     const gws=await db.workspace.findFirstOrThrow({where:{name:'Google only'}});
     const g=await leased(gws.id);await assert.rejects(reserve(0,g),e=>e.code==='DOMAIN_SENDING_SUBSCRIPTION_REQUIRED','Google-only workspace');
-   }finally{capacityTiming.lockWait='30s';await db.managedSendingDomain.deleteMany({where:{domain:{in:made}}});}
+   }finally{capacityTiming.leaseWaitMs=30000;await db.managedSendingDomain.deleteMany({where:{domain:{in:made}}});}
   });
 
   await t.test('B16 staff readiness is staff-only and read-only, and reports the open safety state',async()=>{
@@ -372,7 +382,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    assert.equal(again.url,first.url,'the open session is reused');assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates,'no second session');
    await resetLimits();
    const google=await good('outsider',xp+'/billing/checkout','POST',{product:'GOOGLE'});
-   assert.notEqual(google.url,first.url);assert.equal(sessions.find(s=>first.url.endsWith(s.id)).status,'expired','the other open session was expired');
+   assert.notEqual(google.url,first.url);assert.equal(sessions.find(s=>first.url.endsWith(s.id)).status,'open','the open session of an unrelated plan is left alone (only conflicting plans are expired)');
    assert.ok(calls.filter(c=>c[0]==='checkout.create').at(-1)[1].expires_at<=now()+1800,'sessions expire within 30 minutes');
    // M1: a paid row whose subscription moves to an unknown or unavailable price stops counting immediately.
    const customer=await cust(x.id);
@@ -485,7 +495,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    await good('outsider',yp+'/billing/checkout','POST',{product:'GOOGLE'});
    const again=await good('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'});assert.match(again.url,/^https:\/\/checkout\.stripe\.com\//,'retry after switching plans works');
    const keys=calls.filter(c=>c[0]==='checkout.create').slice(createsBefore).map(c=>c[2].idempotencyKey);
-   assert.equal(new Set(keys).size,keys.length,'each attempt has its own key');assert.equal(sessions.filter(x=>x.customer===calls.filter(c=>c[0]==='checkout.create').at(-1)[1].customer&&x.status==='open').length,1,'one open session');
+   assert.equal(new Set(keys).size,keys.length,'each attempt has its own key');assert.equal(sessions.filter(x=>x.customer===calls.filter(c=>c[0]==='checkout.create').at(-1)[1].customer&&x.status==='open'&&x.metadata.product==='DOMAIN').length,1,'one open Domain session');
    // Paid in Stripe, webhook not yet received: buying again is refused.
    const customer=await cust(y.id);stripeSub('sub_paid_pending',customer,'DOMAIN',{metadata:{workspaceId:y.id}});
    status(await request('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'}),409,'ALREADY_SUBSCRIBED','Stripe is consulted before the webhook arrives');
@@ -550,7 +560,7 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
      }else if(expect==='ALREADY'){status(r,409,'ALREADY_SUBSCRIBED',name);assert.equal(cancelled,false);}
      else if(expect==='UNREADABLE'){assert.ok(r.status>=500,name+' '+r.status);assert.equal(cancelled,false,name+': never cancelled');assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates0);}
      else if(expect==='CANCEL_THEN_FAIL'){status(r,502,'CHECKOUT_UNAVAILABLE',name);assert.equal(cancelled,true,name+': cancelled');}
-     else{status(r,201,undefined,name);assert.equal(cancelled,true,name+': cancelled');if(invoice==='open'){const v=calls.find(c=>c[0]==='invoices.void'&&c[1]==='in_'+id);assert.ok(v,name+': open invoice voided');assert.equal(v[2].idempotencyKey,'emailgenz-abandoned-invoice-in_'+id);}assert.equal(calls.find(c=>c[0]==='subscriptions.cancel'&&c[1]===id)[2].idempotencyKey,'emailgenz-abandoned-'+id);}
+     else{status(r,201,undefined,name);assert.equal(cancelled,true,name+': cancelled');if(invoice==='open'){const vi=calls.findIndex(c=>c[0]==='invoices.void'&&c[1]==='in_'+id),ci=calls.findIndex(c=>c[0]==='subscriptions.cancel'&&c[1]===id);assert.ok(vi>=0,name+': open invoice voided');assert.ok(vi<ci,name+': voided before the subscription is cancelled');assert.equal(calls[vi][2].idempotencyKey,'emailgenz-abandoned-invoice-in_'+id);assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_invoice_voided',metadata:{path:['stripeSubscriptionId'],equals:id}}}),name+': void audited');}assert.equal(calls.find(c=>c[0]==='subscriptions.cancel'&&c[1]===id)[2].idempotencyKey,'emailgenz-abandoned-'+id);}
     }finally{stripeSubs.delete(id);billing.stripeClient.subscriptions.retrieve=realRetrieve;}
     return r;
    }
@@ -576,6 +586,14 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    // Genuinely abandoned: every attempt declined or cancelled, older than 90 minutes.
    await scenario('abandoned: declined and cancelled attempts',{payments:[{intent:'requires_payment_method'},{intent:'canceled'}]},'CANCEL');
    await scenario('abandoned: invoice voided',{invoice:'void',payments:[]},'CANCEL');
+   // Re-checked immediately before anything changes: a payment that started after the first read blocks the cancel.
+   {let n=0;const target='pi_sub_l3_'+(seq+1)+'_';stripeHook.onIntent=pi=>{if(pi.startsWith(target)&&++n===2)intents.get(pi).status='processing';};
+    try{await scenario('payment started between the check and the cancel',{payments:[{intent:'requires_payment_method',method:'sepa_debit'}]},'IN_PROGRESS');}finally{stripeHook.onIntent=null;}
+    assert.ok(!calls.some(c=>c[0]==='invoices.void'&&c[1]==='in_sub_l3_'+seq),'nothing voided either');}
+   // Stripe refuses to void (for example a payment got under way): nothing is cancelled, and the refusal is recorded.
+   stripeHook.voidFails=true;
+   try{await scenario('void refused by Stripe',{payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');}finally{stripeHook.voidFails=false;}
+   assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_void_refused',metadata:{path:['stripeSubscriptionId'],equals:'sub_l3_'+seq}}}),'void refusal audited');
    // A cancellation stays recorded even when the checkout then fails.
    for(const s of sessions)if(s.customer===customer)s.status='expired';stripeHook.badUrl=true;
    try{await scenario('abandoned, then Checkout fails',{payments:[{intent:'requires_payment_method'}]},'CANCEL_THEN_FAIL');}finally{stripeHook.badUrl=false;}
@@ -613,6 +631,47 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
     await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED');
     assert.ok((await good('outsider','/billing/plans')).plans.every(p=>p.available===false),'no plan shown as available');
    });
+   await resetLimits();
+  });
+  // ---- Review round 4 ----
+
+  await t.test('B26 company tiers re-checked after expiry; live Stripe readiness gates checkout; mispriced subscriptions still block; early access never sends',async()=>{
+   // L-1: tab A is paying Company Standard (3D Secure step completing) while tab B asks for Company Unlimited.
+   const co=await db.workspace.create({data:{name:'Tier race Co',slug:'tier-race-'+randomUUID().slice(0,8),kind:'COMPANY'}});
+   const actor={userId:ids.cowner,workspaceId:co.id,kind:'COMPANY',role:'OWNER',canView:true,canManage:true};
+   await resetLimits();const std=await billing.checkout(actor,{product:'COMPANY_STANDARD'});const ccust=await cust(co.id);
+   stripeHook.onExpire=async s=>{if(s.metadata?.product==='COMPANY_STANDARD')stripeSub('sub_tier_race',ccust,'COMPANY_STANDARD',{status:'incomplete',invoice:'open',created:now(),metadata:{workspaceId:co.id,product:'COMPANY_STANDARD'}});};
+   const creates0=calls.filter(c=>c[0]==='checkout.create').length;
+   try{await assert.rejects(billing.checkout(actor,{product:'COMPANY_UNLIMITED'}),e=>e.getResponse?.().code==='PAYMENT_IN_PROGRESS');}finally{stripeHook.onExpire=null;}
+   assert.equal(sessions.find(s=>std.url.endsWith(s.id)).status,'expired','the conflicting tier session was expired');
+   assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates0,'no second tier opened while the first may still be paid');
+   assert.ok(!calls.some(c=>c[0]==='subscriptions.cancel'&&c[1]==='sub_tier_race'),'the new payment is not cancelled');
+   // Once tab A's payment has completed, the other tier is refused as already subscribed.
+   stripeSubs.get('sub_tier_race').status='active';await resetLimits();
+   await assert.rejects(billing.checkout(actor,{product:'COMPANY_UNLIMITED'}),e=>e.getResponse?.().code==='ALREADY_SUBSCRIBED');
+   stripeSubs.delete('sub_tier_race');
+   // L-4: Checkout needs the live Stripe setup that lets a purchase grant access, not only the variables.
+   billing.checkoutReadyUntil.clear();
+   const w=(await good('outsider','/workspaces','POST',{name:'Readiness QA'})).workspace,wp='/workspaces/'+w.id,buy=()=>request('outsider',wp+'/billing/checkout','POST',{product:'DOMAIN'});
+   const hookUrl='https://app.example.test/api/webhooks/billing/stripe';
+   try{
+    for(const [endpoints,why] of [[[],'no webhook endpoint'],[[{url:hookUrl,status:'enabled',enabled_events:['invoice.paid']}],'endpoint missing events'],[[{url:hookUrl,status:'disabled',enabled_events:['*']}],'endpoint disabled'],[[{url:'https://other.example.test/hook',status:'enabled',enabled_events:['*']}],'endpoint elsewhere']]){
+     stripeHook.endpoints=endpoints;await resetLimits();status(await buy(),503,'BILLING_NOT_READY',why);
+    }
+   }finally{stripeHook.endpoints=null;}
+   const realPrice=billing.stripeClient.prices.retrieve;
+   billing.stripeClient.prices.retrieve=async id=>({...(await realPrice(id)),unit_amount:1});
+   try{await resetLimits();status(await buy(),503,'BILLING_NOT_READY','price amount differs');}finally{billing.stripeClient.prices.retrieve=realPrice;}
+   assert.equal(await db.billingCustomer.count({where:{workspaceId:w.id}}),0,'nothing created in Stripe while not ready');
+   await resetLimits();assert.equal((await buy()).status,201,'ready: Checkout opens');
+   // L-5: a subscription whose price no longer matches the configuration still blocks buying the same plan again.
+   const wc=await cust(w.id),mis=stripeSub('sub_misprice',wc,'DOMAIN',{metadata:{workspaceId:w.id,product:'DOMAIN'}});mis.items.data[0].price={id:'price_rotated_unknown2'};
+   try{await resetLimits();status(await buy(),409,'ALREADY_SUBSCRIBED','matched through its EmailGenZ product metadata');}finally{stripeSubs.delete('sub_misprice');}
+   // M-C: a staff early-access grant is not a paid plan, so it never sends while billing is enforced.
+   const job=await fixture(co.id,ids.cowner);
+   await db.companyEntitlementGrant.create({data:{workspaceId:co.id,features:['company.sending'],grantedBy:ids.staff,reason:'QA early access',expiresAt:new Date(Date.now()+DAYMS)}});
+   assert.ok(billingCodes(await errorsFor(job.job.id)).includes('DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'),'early access alone cannot send');
+   assert.deepEqual(await methodsOf(co.id),{DOMAIN:false,MANAGED:false,GOOGLE:false});
    await resetLimits();
   });
  }finally{await app.close();}
