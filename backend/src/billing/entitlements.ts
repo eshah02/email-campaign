@@ -32,13 +32,18 @@ export const RENEWAL_GRACE_MS = 24 * 60 * 60 * 1000;
 
 /** Paid = ACTIVE or TRIALING, not ended, and the paid-through date is still ahead (or, for a subscription that is
  *  set to renew, less than 24 hours behind). PAST_DUE, UNPAID, INCOMPLETE and CANCELED are never paid, so a
- *  failed payment blocks that source immediately. A subscription scheduled to cancel gets no grace. */
+ *  failed payment blocks that source immediately. A subscription whose cancellation takes effect in the current
+ *  period gets no grace. */
 export function isPaid(s: SubscriptionRow, now = new Date()): boolean {
   if (!(PAID_STATUSES as readonly string[]).includes(s.status) || s.endedAt || !s.currentPeriodEnd) return false;
   const end = s.currentPeriodEnd.getTime();
   if (end > now.getTime()) return true;
-  const renewing = !s.cancelAtPeriodEnd && !s.cancelAt;
-  return renewing && end + RENEWAL_GRACE_MS > now.getTime();
+  // Grace applies only to a renewal that is due: a cancellation taking effect at or before the end of this period
+  // gets none. A cancellation scheduled for a later period keeps grace, but never beyond its own date.
+  const cancelAt = s.cancelAt ? s.cancelAt.getTime() : null;
+  const endsThisPeriod = cancelAt !== null ? cancelAt <= end : !!s.cancelAtPeriodEnd;
+  if (endsThisPeriod) return false;
+  return Math.min(end + RENEWAL_GRACE_MS, cancelAt ?? Infinity) > now.getTime();
 }
 
 export function calculateEntitlements(subs: SubscriptionRow[], now = new Date(), earlyAccess: { companySending: boolean } = { companySending: false }): BillingEntitlements {

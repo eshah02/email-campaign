@@ -134,6 +134,15 @@ test('renewal grace: 24 hours only for ACTIVE/TRIALING subscriptions set to rene
   assert.equal(E.isPaid(sub('DOMAIN',{cancelAtPeriodEnd:true,currentPeriodEnd:ended(1)}),at),false,'cancelling at period end: no grace');
   assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:ended(1),currentPeriodEnd:ended(1)}),at),false,'scheduled cancellation: no grace');
   assert.equal(E.isPaid(sub('DOMAIN',{endedAt:ended(2),currentPeriodEnd:ended(1)}),at),false,'ended: no grace');
+  // A cancellation in a later period does not remove grace for the renewal that is due now (stored rows mark any
+  // scheduled cancel_at with cancelAtPeriodEnd as well), but grace never runs past the cancellation date.
+  const later=h=>new Date(at.getTime()+h*3600000);
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAtPeriodEnd:true,cancelAt:later(24*60),currentPeriodEnd:ended(1)}),at),true,'cancellation months away: grace kept');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAtPeriodEnd:true,cancelAt:ended(1),currentPeriodEnd:ended(1)}),at),false,'cancellation at this period end: none');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:ended(3),currentPeriodEnd:ended(1)}),at),false,'cancellation inside this period: none');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:ended(0.5),currentPeriodEnd:ended(1)}),at),false,'grace capped at the cancellation date');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:later(2),currentPeriodEnd:ended(1)}),at),true,'cancellation just after the period: grace until it');
+  assert.equal(E.isPaid(sub('DOMAIN',{cancelAt:later(48),currentPeriodEnd:ended(25)}),at),false,'still bounded to 24 h');
 });
 
 const A=require('../dist/billing/activation.js');
@@ -147,6 +156,9 @@ test('activation switch: off and incomplete states block; only a complete config
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',MANAGED_SENDING_ENABLED:'true'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','Managed must stay off');
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',STRIPE_SECRET_KEY:'sk_live_abcdefghijkl'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','live key without approval');
   assert.ok(!JSON.stringify(A.activationConfig(READY)).includes('sk_test_abcdefghijkl'),'no secret in the report');
+  // The readiness check confirms the development-only override is not in effect.
+  const dev=A.activationConfig({...READY,BILLING_ENFORCEMENT:'off'});assert.equal(dev.complete,false);assert.equal(dev.checks.find(c=>/development override/.test(c.name)).ok,false);
+  assert.equal(A.activationConfig({...READY,BILLING_ENFORCEMENT:'off',RAILWAY_ENVIRONMENT_NAME:'production'}).checks.find(c=>/development override/.test(c.name)).ok,true,'refused on Railway, so enforcement is in effect');
 });
 
 test('dispatch check: no switch state allows legacy or subscription-free sending; capture is never blocked',async()=>{

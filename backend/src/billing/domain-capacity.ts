@@ -31,10 +31,15 @@ export async function countProviderDomains(provider: ManagedProvider, pause: () 
 
 export type CapacityReport = { configuredCapacity: number | null; domainsInAccount: number | null; reservedInFlight: number; available: number | null; state: 'OK' | 'FULL' | 'UNVERIFIED' };
 
-/** Onboardings that reserved a slot and may be creating their provider domain right now. They count as used:
- *  a reservation is released only when its domain is recorded (then counted in the account) or support resolves it. */
-export async function reservedDomainSlots(db: any, exceptDomain?: string): Promise<number> {
-  return db.managedSendingDomain.count({ where: { phase: 'DOMAIN_IN_FLIGHT', providerDomainId: null, ...(exceptDomain ? { NOT: { domain: exceptDomain } } : {}) } });
+/** A reservation is held under the onboarding lease that made it. It counts as used while that lease is live (the
+ *  domain may be being created right now). Once the lease has lapsed the attempt is over: the domain either exists in
+ *  the account (and is counted there) or was never created, so a crashed or abandoned setup frees its slot. */
+export const RESERVATION_LEASE_MS = 120000;
+/** How long a reservation waits for another one to finish before asking the customer to check again (tests shorten it). */
+export const capacityTiming = { lockWait: '30s' };
+
+export async function reservedDomainSlots(db: any, exceptDomain?: string, now = new Date()): Promise<number> {
+  return db.managedSendingDomain.count({ where: { phase: 'DOMAIN_IN_FLIGHT', providerDomainId: null, leaseUntil: { gt: now }, ...(exceptDomain ? { NOT: { domain: exceptDomain } } : {}) } });
 }
 
 export async function domainCapacity(provider: ManagedProvider, pause: () => Promise<void>, db?: any, exceptDomain?: string): Promise<CapacityReport> {
@@ -54,27 +59,26 @@ export async function requireDomainEntitlement(db: any, workspaceId: string) {
 }
 
 /** M2: the capacity check and the slot reservation are one serialized step. Under a global advisory lock the account
- *  is counted, in-flight reservations are added, and only if a slot is free is this binding moved to DOMAIN_IN_FLIGHT
- *  (under its own lease). A concurrent onboarding waits for the lock and then sees this reservation, so two requests
- *  can never take the same final slot. Nothing is submitted to the provider here. */
+ *  is counted, live reservations are added, and only if a slot is free is this binding moved to DOMAIN_IN_FLIGHT with
+ *  a fresh lease (compare-and-set on its live lease token). A concurrent onboarding waits for the lock (at most 30 s,
+ *  then PROVIDER_SETUP_BUSY) and then sees this reservation, so two requests can never take the same final slot.
+ *  Nothing is submitted to the provider here. The caller renews its lease first, so waiting cannot outlast it. */
 export async function reserveNewProviderDomain(db: any, provider: ManagedProvider, binding: { domain: string; workspaceId: string; leaseToken: string }, pause: () => Promise<void>) {
   await requireDomainEntitlement(db, binding.workspaceId);
   await db.$transaction(async (tx: any) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;
+    await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${/^\d{1,3}(ms|s)$/.test(capacityTiming.lockWait) ? capacityTiming.lockWait : '30s'}'`);
+    try { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`; } catch (e: any) {
+      if (e?.meta?.code === '55P03' || /lock timeout/i.test(String(e?.message))) throw new ManagedProviderError('PROVIDER_SETUP_BUSY');
+      throw e;
+    }
+    await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = 0`);
     const report = await domainCapacity(provider, pause, tx, binding.domain);
     if (report.state === 'UNVERIFIED') throw new ManagedProviderError('DOMAIN_CAPACITY_UNVERIFIED');
     if (report.state === 'FULL') throw new ManagedProviderError('DOMAIN_CAPACITY_REACHED');
-    const changed = await tx.managedSendingDomain.updateMany({ where: { domain: binding.domain, workspaceId: binding.workspaceId, leaseToken: binding.leaseToken }, data: { phase: 'DOMAIN_IN_FLIGHT', lastError: null } });
+    const changed = await tx.managedSendingDomain.updateMany({
+      where: { domain: binding.domain, workspaceId: binding.workspaceId, leaseToken: binding.leaseToken, leaseUntil: { gt: new Date() } },
+      data: { phase: 'DOMAIN_IN_FLIGHT', lastError: null, leaseUntil: new Date(Date.now() + RESERVATION_LEASE_MS) },
+    });
     if (!changed.count) fail('Setup changed. Refresh before continuing.', 409);
-  }, { timeout: 120000, maxWait: 120000 });
-}
-
-/** Runs immediately before a new provider domain is created. Throws a non-uncertain provider error (nothing was
- *  submitted), so onboarding keeps its current phase and shows the reason. */
-export async function assertNewProviderDomainAllowed(db: any, provider: ManagedProvider, workspaceId: string, pause: () => Promise<void>) {
-  await requireDomainEntitlement(db, workspaceId);
-  const report = await domainCapacity(provider, pause, db);
-  if (report.state === 'UNVERIFIED') throw new ManagedProviderError('DOMAIN_CAPACITY_UNVERIFIED');
-  if (report.state === 'FULL') throw new ManagedProviderError('DOMAIN_CAPACITY_REACHED');
-  return report;
+  }, { timeout: 90000, maxWait: 10000 });
 }

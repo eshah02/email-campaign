@@ -27,19 +27,25 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
  // ---- Local Stripe fake: records every call; subscriptions are mutable test state. No request leaves the process. ----
  const calls=[],stripeSubs=new Map();let customerSeq=0;const customersByKey=new Map();
  const now=()=>Math.floor(Date.now()/1000),DAY=86400;
- function stripeSub(id,customer,product,{status='active',end=now()+30*DAY,cancelAtPeriodEnd=false,endedAt=null,invoice='paid',metadata={}}={}){
-  const s={id,object:'subscription',customer,status,cancel_at_period_end:cancelAtPeriodEnd,cancel_at:cancelAtPeriodEnd?end:null,canceled_at:endedAt,ended_at:endedAt,metadata,latest_invoice:{id:'in_'+id,status:invoice},items:{data:[{id:'si_'+id,price:{id:PRICES[product]||product},current_period_start:end-30*DAY,current_period_end:end}]}};
+ function stripeSub(id,customer,product,{status='active',end=now()+30*DAY,cancelAtPeriodEnd=false,endedAt=null,invoice='paid',metadata={},created=now()-3*3600}={}){
+  const s={id,object:'subscription',customer,status,created,cancel_at_period_end:cancelAtPeriodEnd,cancel_at:cancelAtPeriodEnd?end:null,canceled_at:endedAt,ended_at:endedAt,metadata,latest_invoice:{id:'in_'+id,status:invoice,amount_paid:0},items:{data:[{id:'si_'+id,price:{id:PRICES[product]||product},current_period_start:end-30*DAY,current_period_end:end}]}};
   stripeSubs.set(id,s);return s;
  }
  const sessions=[];
+ // Stripe-style cursor pagination over a list (limit, starting_after, has_more).
+ const page=(rows,p={})=>{const start=p.starting_after?rows.findIndex(r=>r.id===p.starting_after)+1:0,limit=p.limit||10,data=rows.slice(start,start+limit);return {data:data.map(x=>structuredClone(x)),has_more:start+limit<rows.length};};
+ // Invoice payments and PaymentIntents of unfinished first payments (L3), keyed by invoice and intent id.
+ const invoicePayments=new Map(),intents=new Map();let stripeHook={};
  billing.stripeClient={
   customers:{create:async(p,o)=>{calls.push(['customers.create',p,o]);if(customersByKey.has(o.idempotencyKey))return customersByKey.get(o.idempotencyKey);const c={id:'cus_qa'+(++customerSeq)};customersByKey.set(o.idempotencyKey,c);return c;}},
-  checkout:{sessions:{create:async(p,o)=>{calls.push(['checkout.create',p,o]);const id='cs_test_'+randomUUID().slice(0,8),s={id,url:'https://checkout.stripe.com/c/pay/'+id,customer:p.customer,metadata:p.metadata,status:'open'};sessions.push(s);return {id,url:s.url};},
-   list:async p=>{calls.push(['checkout.list',p]);return {data:sessions.filter(s=>s.customer===p.customer&&s.status===p.status).map(s=>structuredClone(s))};},
+  checkout:{sessions:{create:async(p,o)=>{calls.push(['checkout.create',p,o]);if(stripeHook.beforeCreate)await stripeHook.beforeCreate();if(stripeHook.badUrl)return {id:'cs_bad',url:'http://evil.example'};const id='cs_test_'+randomUUID().slice(0,8),s={id,url:'https://checkout.stripe.com/c/pay/'+id,customer:p.customer,metadata:p.metadata,status:'open'};sessions.push(s);return {id,url:s.url};},
+   list:async p=>{calls.push(['checkout.list',p]);return page(sessions.filter(s=>s.customer===p.customer&&s.status===p.status),p);},
    expire:async id=>{calls.push(['checkout.expire',id]);const s=sessions.find(x=>x.id===id);s.status='expired';return structuredClone(s);}}},
   billingPortal:{sessions:{create:async p=>{calls.push(['portal.create',p]);return {url:'https://billing.stripe.com/p/session/test_qa'};}},configurations:{list:async()=>({data:[{id:'bpc_1'}]})}},
-  invoices:{list:async p=>{calls.push(['invoices.list',p]);return {data:[{id:'in_1',number:'QA-0001',status:'paid',created:now(),amount_due:2000,amount_paid:2000,currency:'usd',period_end:now(),hosted_invoice_url:'https://invoice.stripe.com/i/qa',invoice_pdf:'https://pay.stripe.com/invoice/qa/pdf',lines:{data:[{description:'Domain Sending'}]}},{id:'in_2',hosted_invoice_url:'javascript:alert(1)',invoice_pdf:'http://insecure.example'}]};}},
-  subscriptions:{cancel:async id=>{calls.push(['subscriptions.cancel',id]);const s=stripeSubs.get(id);s.status='canceled';s.ended_at=now();return structuredClone(s);},retrieve:async id=>{calls.push(['subscriptions.retrieve',id]);const s=stripeSubs.get(id);if(!s)throw Object.assign(new Error('No such subscription'),{type:'StripeInvalidRequestError'});return structuredClone(s);},list:async p=>({data:[...stripeSubs.values()].filter(s=>s.customer===p.customer).map(s=>structuredClone(s))})},
+  invoices:{retrieve:async id=>{calls.push(['invoices.retrieve',id]);const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);return structuredClone(s?.latest_invoice??{id,status:'void'});},voidInvoice:async(id,p,o)=>{calls.push(['invoices.void',id,o]);const s=[...stripeSubs.values()].find(x=>x.latest_invoice?.id===id);if(s)s.latest_invoice.status='void';return {id,status:'void'};},list:async p=>{calls.push(['invoices.list',p]);return {data:[{id:'in_1',number:'QA-0001',status:'paid',created:now(),amount_due:2000,amount_paid:2000,currency:'usd',period_end:now(),hosted_invoice_url:'https://invoice.stripe.com/i/qa',invoice_pdf:'https://pay.stripe.com/invoice/qa/pdf',lines:{data:[{description:'Domain Sending'}]}},{id:'in_2',hosted_invoice_url:'javascript:alert(1)',invoice_pdf:'http://insecure.example'}]};}},
+  subscriptions:{cancel:async(id,p,o)=>{calls.push(['subscriptions.cancel',id,o]);const s=stripeSubs.get(id);s.status='canceled';s.ended_at=now();return structuredClone(s);},retrieve:async id=>{calls.push(['subscriptions.retrieve',id]);const s=stripeSubs.get(id);if(!s)throw Object.assign(new Error('No such subscription'),{type:'StripeInvalidRequestError'});return structuredClone(s);},list:async p=>{calls.push(['subscriptions.list',p]);return page([...stripeSubs.values()].filter(s=>s.customer===p.customer),p);}},
+  invoicePayments:{list:async p=>{calls.push(['invoicePayments.list',p]);if(stripeHook.paymentsUnreadable)throw Object.assign(new Error('Stripe unavailable'),{type:'StripeConnectionError'});return page(invoicePayments.get(p.invoice)||[],p);}},
+  paymentIntents:{retrieve:async id=>{calls.push(['paymentIntents.retrieve',id]);const pi=intents.get(id);if(!pi)throw Object.assign(new Error('No such payment_intent'),{type:'StripeInvalidRequestError'});return structuredClone(pi);}},
   prices:{retrieve:async id=>{const product=Object.keys(PRICES).find(k=>PRICES[k]===id);const cents={GOOGLE:1000,DOMAIN:2000,MANAGED:3000,COMPANY_STANDARD:5000,COMPANY_UNLIMITED:10000}[product];return {id,active:true,currency:'usd',unit_amount:cents,recurring:{interval:'month',interval_count:1},livemode:false};}},
   webhookEndpoints:{list:async()=>({data:[{url:'https://app.example.test/api/webhooks/billing/stripe',status:'enabled',enabled_events:['*']}]})},
  };
@@ -308,17 +314,40 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   });
 
   await t.test('B15 domain capacity: new Resend domains need a Domain entitlement and verified free capacity',async()=>{
-   const {assertNewProviderDomainAllowed}=require('../dist/billing/domain-capacity');
+   const {reserveNewProviderDomain,reservedDomainSlots,capacityTiming}=require('../dist/billing/domain-capacity');
    const fakeProvider=count=>({request:async()=>({data:Array.from({length:count},()=>({id:randomUUID()})),has_more:false})});
-   const pause=async()=>{};
-   await assertNewProviderDomainAllowed(db,fakeProvider(2),ws.id,pause);
-   await assert.rejects(assertNewProviderDomainAllowed(db,fakeProvider(5),ws.id,pause),e=>e.code==='DOMAIN_CAPACITY_REACHED');
-   const cap=process.env.RESEND_DOMAIN_CAPACITY;delete process.env.RESEND_DOMAIN_CAPACITY;
-   await assert.rejects(assertNewProviderDomainAllowed(db,fakeProvider(0),ws.id,pause),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unknown tier');
-   process.env.RESEND_DOMAIN_CAPACITY=cap;
-   await assert.rejects(assertNewProviderDomainAllowed(db,{request:async()=>({data:'x'})},ws.id,pause),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unreadable count');
-   const gws=await db.workspace.findFirstOrThrow({where:{name:'Google only'}});
-   await assert.rejects(assertNewProviderDomainAllowed(db,fakeProvider(0),gws.id,pause),e=>e.code==='DOMAIN_SENDING_SUBSCRIPTION_REQUIRED','Google-only workspace');
+   const pause=async()=>{},made=[];
+   // A binding under a setup lease, as onboarding holds one while it checks a domain.
+   async function leased(w,leaseMs=120000){const d=await db.sendingDomain.create({data:{workspaceId:w,domain:'cap'+randomUUID().slice(0,8)+'.example.test',status:'VERIFIED',dnsVerifiedAt:new Date(),lastCheckedAt:new Date(),challengeHash:'h',ownershipToken:'t'}});const leaseToken=randomUUID();await db.managedSendingDomain.create({data:{domain:d.domain,workspaceId:w,sendingDomainId:d.id,leaseToken,leaseUntil:new Date(Date.now()+leaseMs)}});made.push(d.domain);return {domain:d.domain,workspaceId:w,leaseToken};}
+   const reserve=(count,b)=>reserveNewProviderDomain(db,typeof count==='number'?fakeProvider(count):count,b,pause);
+   const setupChanged=e=>/Setup changed/.test(JSON.stringify(e.getResponse?.()??e.message));
+   try{
+    const a=await leased(ws.id);await reserve(2,a);
+    const row=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:a.domain}});
+    assert.equal(row.phase,'DOMAIN_IN_FLIGHT');assert.ok(row.leaseUntil>new Date(Date.now()+100000),'the reservation carries a fresh lease');
+    assert.equal(await reservedDomainSlots(db),1,'a live reservation counts as used');
+    const b=await leased(ws.id);
+    await assert.rejects(reserve(4,b),e=>e.code==='DOMAIN_CAPACITY_REACHED','4 in the account + 1 live reservation fill a capacity of 5');
+    // A crashed or abandoned setup frees its slot once its lease lapses (the domain is then counted in the account, or was never created).
+    await db.managedSendingDomain.update({where:{domain:a.domain},data:{leaseUntil:new Date(Date.now()-1000)}});
+    assert.equal(await reservedDomainSlots(db),0,'an expired reservation no longer counts');
+    await reserve(4,b);
+    // A lapsed lease cannot reserve: another check may own the domain now.
+    const c=await leased(ws.id,-1000);await assert.rejects(reserve(0,c),setupChanged,'lapsed lease');
+    // Waiting for another reservation is bounded; the customer is asked to check again (nothing is submitted).
+    const d=await leased(ws.id);capacityTiming.lockWait='500ms';
+    let release;const held=db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;await new Promise(r=>{release=r;});},{timeout:20000});
+    await new Promise(r=>setTimeout(r,200));
+    await assert.rejects(reserve(0,d),e=>e.code==='PROVIDER_SETUP_BUSY','capacity lock wait is bounded');
+    assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}})).phase,'OWNERSHIP_REQUIRED','nothing reserved');
+    release();await held;capacityTiming.lockWait='30s';
+    const cap=process.env.RESEND_DOMAIN_CAPACITY;delete process.env.RESEND_DOMAIN_CAPACITY;
+    await assert.rejects(reserve(0,d),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unknown tier');
+    process.env.RESEND_DOMAIN_CAPACITY=cap;
+    await assert.rejects(reserve({request:async()=>({data:'x'})},d),e=>e.code==='DOMAIN_CAPACITY_UNVERIFIED','unreadable count');
+    const gws=await db.workspace.findFirstOrThrow({where:{name:'Google only'}});
+    const g=await leased(gws.id);await assert.rejects(reserve(0,g),e=>e.code==='DOMAIN_SENDING_SUBSCRIPTION_REQUIRED','Google-only workspace');
+   }finally{capacityTiming.lockWait='30s';await db.managedSendingDomain.deleteMany({where:{domain:{in:made}}});}
   });
 
   await t.test('B16 staff readiness is staff-only and read-only, and reports the open safety state',async()=>{
@@ -460,8 +489,9 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    // Paid in Stripe, webhook not yet received: buying again is refused.
    const customer=await cust(y.id);stripeSub('sub_paid_pending',customer,'DOMAIN',{metadata:{workspaceId:y.id}});
    status(await request('outsider',yp+'/billing/checkout','POST',{product:'DOMAIN'}),409,'ALREADY_SUBSCRIBED','Stripe is consulted before the webhook arrives');
-   // An abandoned first payment (incomplete) is cancelled in Stripe, then a new attempt is allowed.
-   stripeSub('sub_incomplete',customer,'GOOGLE',{status:'incomplete',metadata:{workspaceId:y.id}});
+   // A provably abandoned first payment (incomplete for 3 h, its only card payment declined) is cancelled, then a new attempt is allowed.
+   stripeSub('sub_incomplete',customer,'GOOGLE',{status:'incomplete',invoice:'open',metadata:{workspaceId:y.id}});
+   invoicePayments.set('in_sub_incomplete',[{id:'inpay_inc',status:'open',payment:{type:'payment_intent',payment_intent:'pi_inc'}}]);intents.set('pi_inc',{id:'pi_inc',status:'requires_payment_method'});
    await db.subscription.create({data:{workspaceId:y.id,product:'GOOGLE',status:'INCOMPLETE',billingSubscriptionId:'sub_incomplete',currentPeriodEnd:new Date(Date.now()+DAYMS)}});
    await resetLimits();
    const g=await good('outsider',yp+'/billing/checkout','POST',{product:'GOOGLE'});assert.match(g.url,/^https:\/\/checkout\.stripe\.com\//);
@@ -490,8 +520,100 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    // Mailbox confirmation through a Domain Sending connection needs the Domain plan.
    await db.smtpRelayConnection.update({where:{id:relay.id},data:{enabled:true}});
    await assert.rejects(billing.setup.requestConfirmation(z.id,managed.job.senderId,ids.outsider),e=>e.getResponse?.().code==='DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');
-   await paidRow(z.id,'DOMAIN');await resetLimits();
-   await assert.rejects(billing.setup.requestConfirmation(z.id,managed.job.senderId,ids.outsider),e=>!/SUBSCRIPTION_REQUIRED|LEGACY/.test(String(e.getResponse?.().code)),'with the plan, billing no longer blocks it (other setup gates may)');
+   // With the plan the confirmation is really submitted: proven end to end (mock provider receives the email) in
+   // domain-onboarding-postgres, "a Domain Sending mailbox confirmation needs the Domain plan".
+  });
+
+  // ---- Review round 3 ----
+
+  await t.test('B24 unfinished first payments: nothing being paid is ever cancelled; only a provably abandoned one is',async()=>{
+   const v=(await good('outsider','/workspaces','POST',{name:'Payment safety QA'})).workspace,vp='/workspaces/'+v.id;await resetLimits();
+   await good('outsider',vp+'/billing/checkout','POST',{product:'DOMAIN'});const customer=await cust(v.id);
+   const {ABANDONED_AFTER_MS}=require('../dist/billing/billing.service');
+   assert.equal(ABANDONED_AFTER_MS,(1800+3600)*1000,'Checkout lifetime (30 min) plus a 60-minute margin');
+   const OLD=now()-Math.ceil(ABANDONED_AFTER_MS/1000)-60;
+   let seq=0;const realRetrieve=billing.stripeClient.subscriptions.retrieve;
+   // One unfinished Google first payment per scenario; each scenario is removed afterwards.
+   async function scenario(name,{created=OLD,invoice='open',amountPaid=0,payments,retrieveAs},expect){
+    const id='sub_l3_'+(++seq);const s=stripeSub(id,customer,'GOOGLE',{status:'incomplete',invoice,created,metadata:{workspaceId:v.id}});s.latest_invoice.amount_paid=amountPaid;
+    invoicePayments.set('in_'+id,(payments||[]).map((p,i)=>{const pi='pi_'+id+'_'+i;if(p.intent)intents.set(pi,{id:pi,status:p.intent,payment_method_types:[p.method||'card']});return {id:'inpay_'+id+'_'+i,status:p.status||'open',payment:p.type?{type:p.type}:{type:'payment_intent',payment_intent:pi}};}));
+    if(retrieveAs){const real=stripeSubs.get(id);const fn=billing.stripeClient.subscriptions.retrieve;billing.stripeClient.subscriptions.retrieve=async(x,o)=>x===id?{...structuredClone(real),status:retrieveAs}:fn(x,o);}
+    const audits0=await db.billingAuditEvent.count({where:{workspaceId:v.id,action:'billing.checkout.payment_in_progress'}}),creates0=calls.filter(c=>c[0]==='checkout.create').length;
+    await resetLimits();const r=await request('outsider',vp+'/billing/checkout','POST',{product:'GOOGLE'});
+    try{
+     const cancelled=calls.some(c=>c[0]==='subscriptions.cancel'&&c[1]===id);
+     if(expect==='IN_PROGRESS'){
+      status(r,409,'PAYMENT_IN_PROGRESS',name);assert.match(r.data.message,/still being processed or is waiting for you/);
+      assert.equal(cancelled,false,name+': never cancelled');assert.equal(stripeSubs.get(id).status,'incomplete');
+      assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates0,name+': no new checkout');
+      assert.equal(await db.billingAuditEvent.count({where:{workspaceId:v.id,action:'billing.checkout.payment_in_progress'}}),audits0+1,name+': recorded');
+     }else if(expect==='ALREADY'){status(r,409,'ALREADY_SUBSCRIBED',name);assert.equal(cancelled,false);}
+     else if(expect==='UNREADABLE'){assert.ok(r.status>=500,name+' '+r.status);assert.equal(cancelled,false,name+': never cancelled');assert.equal(calls.filter(c=>c[0]==='checkout.create').length,creates0);}
+     else if(expect==='CANCEL_THEN_FAIL'){status(r,502,'CHECKOUT_UNAVAILABLE',name);assert.equal(cancelled,true,name+': cancelled');}
+     else{status(r,201,undefined,name);assert.equal(cancelled,true,name+': cancelled');if(invoice==='open'){const v=calls.find(c=>c[0]==='invoices.void'&&c[1]==='in_'+id);assert.ok(v,name+': open invoice voided');assert.equal(v[2].idempotencyKey,'emailgenz-abandoned-invoice-in_'+id);}assert.equal(calls.find(c=>c[0]==='subscriptions.cancel'&&c[1]===id)[2].idempotencyKey,'emailgenz-abandoned-'+id);}
+    }finally{stripeSubs.delete(id);billing.stripeClient.subscriptions.retrieve=realRetrieve;}
+    return r;
+   }
+   await scenario('recent: the 30-minute Checkout may still be open, even after a decline',{created:now()-600,payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');
+   await scenario('just inside the 90-minute window',{created:now()-Math.floor(ABANDONED_AFTER_MS/1000)+120,payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');
+   await scenario('3D Secure authentication pending',{payments:[{intent:'requires_action'}]},'IN_PROGRESS');
+   await scenario('ACH bank account awaiting microdeposit verification',{payments:[{intent:'requires_action',method:'us_bank_account'}]},'IN_PROGRESS');
+   await scenario('ACH debit processing',{payments:[{intent:'processing',method:'us_bank_account'}]},'IN_PROGRESS');
+   await scenario('SEPA debit processing',{payments:[{intent:'processing',method:'sepa_debit'}]},'IN_PROGRESS');
+   await scenario('awaiting confirmation',{payments:[{intent:'requires_confirmation'}]},'IN_PROGRESS');
+   await scenario('authorised, awaiting capture',{payments:[{intent:'requires_capture'}]},'IN_PROGRESS');
+   await scenario('payment succeeded, webhook not yet applied',{payments:[{intent:'succeeded'}]},'IN_PROGRESS');
+   await scenario('a declined attempt then a processing retry',{payments:[{intent:'requires_payment_method'},{intent:'processing',method:'sepa_debit'}]},'IN_PROGRESS');
+   await scenario('invoice already paid',{invoice:'paid',payments:[{intent:'succeeded',status:'paid'}]},'IN_PROGRESS');
+   await scenario('invoice partly paid',{amountPaid:500,payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');
+   await scenario('a payment of an unrecognised kind',{payments:[{type:'payment_record'}]},'IN_PROGRESS');
+   await scenario('a payment marked paid',{payments:[{intent:'requires_payment_method',status:'paid'}]},'IN_PROGRESS');
+   await scenario('Stripe now reports it active',{payments:[],retrieveAs:'active'},'ALREADY');
+   stripeHook.paymentsUnreadable=true;await scenario('payments cannot be read',{payments:[{intent:'requires_payment_method'}]},'UNREADABLE');stripeHook.paymentsUnreadable=false;
+   // Pagination of invoice payments: a processing payment on the second page still blocks.
+   await scenario('processing payment on page 2',{payments:[...Array.from({length:100},()=>({intent:'canceled'})),{intent:'processing',method:'sepa_debit'}]},'IN_PROGRESS');
+   assert.ok(calls.some(c=>c[0]==='invoicePayments.list'&&c[1].starting_after),'the second page was read');
+   // Genuinely abandoned: every attempt declined or cancelled, older than 90 minutes.
+   await scenario('abandoned: declined and cancelled attempts',{payments:[{intent:'requires_payment_method'},{intent:'canceled'}]},'CANCEL');
+   await scenario('abandoned: invoice voided',{invoice:'void',payments:[]},'CANCEL');
+   // A cancellation stays recorded even when the checkout then fails.
+   for(const s of sessions)if(s.customer===customer)s.status='expired';stripeHook.badUrl=true;
+   try{await scenario('abandoned, then Checkout fails',{payments:[{intent:'requires_payment_method'}]},'CANCEL_THEN_FAIL');}finally{stripeHook.badUrl=false;}
+   assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.incomplete_cancelled',metadata:{path:['stripeSubscriptionId'],equals:'sub_l3_'+seq}}}),'the cancel audit survives the later refusal');
+   await resetLimits();
+  });
+
+  await t.test('B25 checkout concurrency: one attempt at a time, no transaction held during Stripe calls, crashed attempts expire, lists are paginated',async()=>{
+   const q=(await good('outsider','/workspaces','POST',{name:'Checkout lease QA'})).workspace,qp='/workspaces/'+q.id;await resetLimits();
+   const {checkoutTiming}=require('../dist/billing/billing.service');
+   // While Stripe is being called, no database transaction is open (nothing sits "idle in transaction").
+   const idle=[];stripeHook.beforeCreate=async()=>{await new Promise(r=>setTimeout(r,800));idle.push(Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND xact_start IS NOT NULL AND now()-xact_start > interval '600 milliseconds' AND pid<>pg_backend_pid()`)[0].n));};
+   try{
+    const results=await Promise.all([0,1,2].map(()=>request('outsider',qp+'/billing/checkout','POST',{product:'DOMAIN'})));
+    assert.ok(results.every(r=>r.status===201),JSON.stringify(results.map(r=>r.status)));
+    assert.equal(new Set(results.map(r=>r.data.url)).size,1,'three tabs, one Checkout');assert.deepEqual(idle,[0],'one create, no transaction held open');
+   }finally{stripeHook.beforeCreate=null;}
+   const customer=await cust(q.id),key='billing-checkout-lease:'+q.id;
+   assert.equal(await db.sendRateBucket.count({where:{key}}),0,'the lease is released');
+   // A live lease held by another attempt: this one waits, then reports that checkout is already being opened.
+   checkoutTiming.leaseWaitMs=600;await resetLimits();await db.sendRateBucket.create({data:{key,count:7,resetAt:new Date(Date.now()+60000)}});
+   status(await request('outsider',qp+'/billing/checkout','POST',{product:'DOMAIN'}),409,'CHECKOUT_IN_PROGRESS');
+   // A crashed attempt's lease lapses and no longer blocks.
+   await db.sendRateBucket.update({where:{key},data:{resetAt:new Date(Date.now()-1000)}});
+   assert.equal((await request('outsider',qp+'/billing/checkout','POST',{product:'DOMAIN'})).status,201,'expired lease');
+   checkoutTiming.leaseWaitMs=25000;await resetLimits();
+   // Subscription pagination: an active subscription beyond the first 100 still blocks a duplicate purchase.
+   for(let i=0;i<101;i++)stripeSub('sub_pg_'+i,customer,'GOOGLE',{status:'canceled',endedAt:now()-DAY,metadata:{workspaceId:q.id}});
+   stripeSub('sub_pg_live',customer,'GOOGLE',{metadata:{workspaceId:q.id}});
+   await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),409,'ALREADY_SUBSCRIBED','found on page 2');
+   assert.ok(calls.some(c=>c[0]==='subscriptions.list'&&c[1].customer===customer&&c[1].starting_after),'the second page was read');
+   for(let i=0;i<101;i++)stripeSubs.delete('sub_pg_'+i);stripeSubs.delete('sub_pg_live');
+   // Not on sale until billed sending is activated: nobody can pay for a plan that cannot send.
+   await envWith({BILLING_SENDING_ACTIVATED:undefined},async()=>{
+    await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED');
+    assert.ok((await good('outsider','/billing/plans')).plans.every(p=>p.available===false),'no plan shown as available');
+   });
+   await resetLimits();
   });
  }finally{await app.close();}
 });

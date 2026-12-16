@@ -117,6 +117,25 @@ assert.deepEqual(requests.slice(0,3).map(r=>r.method),['GET','GET','POST']);asse
    after=await process1(job);assert.equal(after.state,'PAUSED');assert.equal(after.reason,'DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');assert.equal(submitted(),before+2);
    await db.subscription.deleteMany({where:{workspaceId:ws,billingSubscriptionId:{startsWith:'sub_onb_'}}});
   }));
+  await t.test('billing: a Domain Sending mailbox confirmation needs the Domain plan (not campaign activation) and is really submitted with it',async()=>{
+   const s=await good('owner',sp+'/identities','POST',{email:'confirm-billing@news.example.test',displayName:'QA billing',postalAddress:'Test business address',sendingDomainId:d.id,relayId:d.relayId});
+   const unlock=()=>db.sendRateBucket.updateMany({where:{key:'sender-confirm:'+s.id},data:{resetAt:new Date(0)}});
+   // Billed campaign sending is NOT activated here: verification email is independent of it, but still needs the plan.
+   await envWith({...BILLED,BILLING_SENDING_ACTIVATED:undefined,SENDER_CONFIRMATION_DURING_SUSPENSION:'true'},async()=>{
+    const before=confirmationToken;
+    const r=await req('owner',sp+'/identities/'+s.id+'/verify','POST',{});
+    assert.equal(r.status,403,JSON.stringify(r.data));assert.equal(r.data.code,'DOMAIN_SENDING_SUBSCRIPTION_REQUIRED');
+    assert.equal(confirmationToken,before,'nothing submitted without the plan');assert.equal((await db.senderAddress.findUniqueOrThrow({where:{id:s.id}})).confirmationHash,null);
+    const plan=await domainPlan(ws);
+    try{
+     await unlock();const ok=await good('owner',sp+'/identities/'+s.id+'/verify','POST',{});
+     assert.equal(ok.externallySent,true,'accepted by the (mock) provider');
+     assert.ok(confirmationToken&&confirmationToken!==before,'a confirmation email carrying a new link was submitted');
+     const row=await db.senderAddress.findUniqueOrThrow({where:{id:s.id}});assert.equal(row.verificationStatus,'PENDING');assert.match(row.confirmationHash,/^[a-f0-9]{64}$/);
+     assert.equal((await req('owner',sp+'/identities/'+s.id+'/verify','POST',{})).status,429,'still rate limited to one per minute');
+    }finally{await db.subscription.delete({where:{id:plan.id}})}
+   });
+  });
   await t.test('a second workspace reuses the signed platform webhook with its own domain-only sending key',async()=>{const osp='/workspaces/'+other+'/sending';const second=await good('other',osp+'/onboarding','POST',{domain:'tenant-b.example.test'});await reset();await good('other',osp+'/onboarding/'+second.id+'/check','POST',{});await reset();const next=await good('other',osp+'/onboarding/'+second.id+'/check','POST',{});assert.equal(next.phase,'ACTIVE');assert.equal(requests.filter(r=>r.path==='/webhooks').length,1);const a=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}}),b=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:second.domain}});assert.equal(a.providerWebhookId,b.providerWebhookId);const ca=decryptCredentials(ws,'managed-domain:'+a.domain,a.encryptedSetup),cb=decryptCredentials(other,'managed-domain:'+b.domain,b.encryptedSetup);assert.notEqual(ca.apiKey,cb.apiKey);assert.equal(ca.webhookSecret,cb.webhookSecret)});
   await t.test('two tenants sharing one signed webhook stay isolated: tags, From, To, message IDs, duplicates, order, suspension and unsubscribe',async()=>{
    const hook=[...hooks.values()][0],secret=hook.signing_secret,shared='shared-'+randomUUID()+'@example.test',onlyB='only-b-'+randomUUID()+'@example.test';
@@ -284,17 +303,29 @@ assert.deepEqual(requests.slice(0,3).map(r=>r.method),['GET','GET','POST']);asse
      assert.equal(rows.filter(x=>x.providerDomainId).length,1);
      const loser=rows.find(x=>!x.providerDomainId);assert.equal(loser.lastError,'DOMAIN_CAPACITY_REACHED');
     });
-    // A reservation in flight (created but not yet recorded) occupies its slot.
+    // A reservation in flight (created but not yet recorded, its setup lease still live) occupies its slot.
     const loser=(await db.managedSendingDomain.findMany({where:{domain:{in:['race-a.example.test','race-b.example.test']},providerDomainId:null}}))[0];
-    await db.managedSendingDomain.update({where:{domain:loser.domain},data:{phase:'DOMAIN_IN_FLIGHT'}});
+    await db.managedSendingDomain.update({where:{domain:loser.domain},data:{phase:'DOMAIN_IN_FLIGHT',leaseToken:randomUUID(),leaseUntil:new Date(Date.now()+120000)}});
     const c=await good('owner',sp+'/onboarding','POST',{domain:'race-c.example.test'});await reset();
     await envWith({...BILLED,RESEND_DOMAIN_CAPACITY:String(domains.size+1)},async()=>{
      await good('owner',sp+'/onboarding/'+c.id+'/check','POST',{});
      assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'race-c.example.test'}})).lastError,'DOMAIN_CAPACITY_REACHED','the in-flight reservation holds the last slot');
     });
-    await db.managedSendingDomain.update({where:{domain:loser.domain},data:{phase:loser.phase}});
     // Unverifiable capacity refuses as well.
     await reset();await envWith({...BILLED,RESEND_DOMAIN_CAPACITY:undefined},async()=>{await good('owner',sp+'/onboarding/'+c.id+'/check','POST',{});assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'race-c.example.test'}})).lastError,'DOMAIN_CAPACITY_UNVERIFIED');});
+    // An abandoned reservation (its setup lease lapsed, e.g. after a crash) frees its slot: the next domain is created.
+    await db.managedSendingDomain.update({where:{domain:loser.domain},data:{leaseUntil:new Date(Date.now()-1000)}});
+    await reset();const p1=posts();
+    await envWith({...BILLED,RESEND_DOMAIN_CAPACITY:String(domains.size+1)},async()=>{
+     // Another check holds the capacity step for a moment: this one waits for it (its setup lease was renewed first) and then proceeds.
+     let release;const held=db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('resend-domain-capacity'))`;await new Promise(r=>{release=r;});},{timeout:20000});
+     await new Promise(r=>setTimeout(r,200));const pending=req('owner',sp+'/onboarding/'+c.id+'/check','POST',{});
+     await new Promise(r=>setTimeout(r,1500));assert.equal(posts(),p1,'nothing submitted while the capacity step is held');release();await held;
+     assert.equal((await pending).status,201);
+     const row=await db.managedSendingDomain.findUniqueOrThrow({where:{domain:'race-c.example.test'}});
+     assert.ok(row.providerDomainId,'created once the expired reservation stopped counting: '+row.lastError);assert.equal(posts(),p1+1);
+    });
+    await db.managedSendingDomain.update({where:{domain:loser.domain},data:{phase:loser.phase,leaseToken:null,leaseUntil:null}});
    }finally{countDelay=0;setup.onboarding.pauseProvider=pacing;setup.onboarding.provider.reserve=budget;await db.subscription.delete({where:{id:plan.id}})}
   });
   await t.test('simultaneous checks create at most one provider domain',async()=>{const domain=await good('owner',sp+'/onboarding','POST',{domain:'concurrent-new.example.test'});await reset();const before=requests.filter(r=>r.path==='/domains'&&r.method==='POST').length;const results=await Promise.all([req('owner',sp+'/onboarding/'+domain.id+'/check','POST',{}),req('owner',sp+'/onboarding/'+domain.id+'/check','POST',{})]);assert.ok(results.some(r=>r.status===201));assert.ok(results.every(r=>r.status===201||r.status===429||r.status===409));assert.equal(requests.filter(r=>r.path==='/domains'&&r.method==='POST').length,before+1);assert.equal(await db.managedSendingDomain.count({where:{domain:domain.domain,providerDomainId:{not:null}}}),1)});

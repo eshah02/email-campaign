@@ -12,7 +12,7 @@ import { absoluteRecordName, classifySpf, dnsTxt } from './domain-dns';
 import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, managementKey, providerUuid, databaseUnavailable } from './managed-provider';
 import { resendEvents } from './resend-campaign';
 import { confirmationSuspension } from './sender-confirmation';
-import { requireDomainEntitlement, reserveNewProviderDomain } from '../billing/domain-capacity';
+import { requireDomainEntitlement, reserveNewProviderDomain, RESERVATION_LEASE_MS } from '../billing/domain-capacity';
 
 export class DomainOnboardingService {
   discover=discoverDnsProvider;
@@ -160,6 +160,8 @@ export class DomainOnboardingService {
           // Billing (M2): a new domain in EmailGenZ's campaign Resend account needs free, verified account capacity.
           // The count and this binding's DOMAIN_IN_FLIGHT reservation are one serialized step, so concurrent onboardings
           // cannot take the same final slot. Checked before anything is submitted; existing domains are unaffected.
+          // The setup window is renewed first, so waiting for another reservation cannot let this lease lapse.
+          await update({leaseUntil:new Date(Date.now()+RESERVATION_LEASE_MS)});
           await reserveNewProviderDomain(this.db,this.provider,{domain:d.domain,workspaceId:w,leaseToken:token},()=>this.pauseProvider());
           binding={...binding,phase:'DOMAIN_IN_FLIGHT',lastError:null};
           await this.pauseProvider();

@@ -27,7 +27,12 @@ export function developmentProcess(env: NodeJS.ProcessEnv = process.env): boolea
   return !DEPLOYMENT_MARKERS.some(k => (env[k] || '').trim() !== '');
 }
 
-export type ActivationCheck = { name: string; ok: boolean; detail?: string };
+/** True when BILLING_ENFORCEMENT=off is set and honoured (a developer machine only). */
+export function developmentOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.BILLING_ENFORCEMENT || '').trim().toLowerCase() === 'off' && developmentProcess(env);
+}
+
+export type ActivationCheck ={ name: string; ok: boolean; detail?: string };
 
 /** Static (no network) configuration that must be complete before billed sending can work. Secrets are never returned. */
 export function activationConfig(env: NodeJS.ProcessEnv = process.env): { complete: boolean; checks: ActivationCheck[] } {
@@ -41,6 +46,8 @@ export function activationConfig(env: NodeJS.ProcessEnv = process.env): { comple
     { name: 'DOMAIN_DAILY_SEND_LIMIT and DOMAIN_MONTHLY_SEND_LIMIT are set', ok: sendingCaps('DOMAIN', env).configured },
     { name: 'COMPANY_DAILY_SEND_LIMIT and COMPANY_MONTHLY_SEND_LIMIT are set', ok: sendingCaps('COMPANY', env).configured },
     { name: 'MANAGED_SENDING_ENABLED is not true', ok: env.MANAGED_SENDING_ENABLED !== 'true' },
+    // Billing enforcement is in effect: the development-only override is neither set nor honoured on this process.
+    { name: 'BILLING_ENFORCEMENT development override is not in effect', ok: !developmentOverrideActive(env) },
   ];
   return { complete: checks.every(c => c.ok), checks };
 }

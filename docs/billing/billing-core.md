@@ -19,7 +19,7 @@ Prices are never stored in the code. Each plan maps to a Stripe Price ID set in 
 Entitlements are calculated from the subscription rows at every check. They are never stored, so nothing can go stale.
 
 - A subscription counts as **paid** only if it is ACTIVE or TRIALING, has not ended, and its paid-through date is in the future. PAST_DUE, UNPAID, INCOMPLETE and CANCELED are never paid, so a failed payment blocks that source immediately.
-- **Renewal grace (24 hours).** Stripe renews a subscription at its period end and reports it by webhook moments later. An ACTIVE or TRIALING subscription that is set to renew keeps access for at most 24 hours after its stored period end, so a delayed webhook doesn't pause running campaigns. There is no grace for a failed payment (PAST_DUE), a cancellation (cancel at period end or a scheduled cancel), an ended subscription, or anything not ACTIVE/TRIALING. After 24 hours without a renewal, access stops.
+- **Renewal grace (24 hours).** Stripe renews a subscription at its period end and reports it by webhook moments later. An ACTIVE or TRIALING subscription that is set to renew keeps access for at most 24 hours after its stored period end, so a delayed webhook doesn't pause running campaigns. There is no grace for a failed payment (PAST_DUE), a cancellation that takes effect at or before the end of the current period, an ended subscription, or anything not ACTIVE/TRIALING. A cancellation scheduled for a later period doesn't remove the grace for the renewal that is due now, but the grace never runs past the cancellation date. After 24 hours without a renewal, access stops.
 - **Domain** is granted by a Domain plan or a Company plan. **Managed** is granted only by a Managed plan. **Google** is granted by a Google plan, or included with Domain, Managed or a Company plan.
 - Each method lists every source that grants it, for example "Google: Standalone + Included with Domain Sending". Cancelling, failing or expiring one source removes only that source. Google stays available while any valid source remains.
 - Included Google access is never a Stripe subscription or a charge.
@@ -83,9 +83,11 @@ Billed campaign sending starts only when the owner turns it on with `BILLING_SEN
 
 | State | Campaign sending (Domain, Google, Managed) | Customer SMTP / own Resend key | Local capture | Checkout |
 |---|---|---|---|---|
-| `BILLING_SENDING_ACTIVATED` unset or not exactly `true` (**default, and production today**) | Refused for everyone: `BILLING_NOT_ACTIVATED`, even with a paid plan | Refused: `LEGACY_CONNECTION_RETIRED` | Works | Available only if Stripe is fully configured (below); a plan bought now starts working when sending is activated |
-| `true`, configuration incomplete | Refused for everyone: `BILLING_ACTIVATION_INCOMPLETE` | Refused | Works | As above |
-| `true`, configuration complete | Needs a paid, applicable plan (or a staff early-access grant for a company) | Refused | Works | Available |
+| `BILLING_SENDING_ACTIVATED` unset or not exactly `true` (**default, and production today**) | Refused for everyone: `BILLING_NOT_ACTIVATED`, even with a paid plan | Refused: `LEGACY_CONNECTION_RETIRED` | Works | **Closed** (`BILLING_NOT_ACTIVATED`, 503); no plan is shown as available. Existing customers keep the portal and invoices. |
+| `true`, configuration incomplete | Refused for everyone: `BILLING_ACTIVATION_INCOMPLETE` | Refused | Works | Closed |
+| `true`, configuration complete | Needs a paid, applicable plan (or a staff early-access grant for a company) | Refused | Works | Open, if Stripe is fully configured (below) |
+
+Plans go on sale only together with billed sending, so nobody can pay for a plan that can't send yet.
 
 The **configuration** checked at every send, without network calls:
 
@@ -95,12 +97,13 @@ The **configuration** checked at every send, without network calls:
 - `APP_PUBLIC_URL` is a public HTTPS origin;
 - the four purchasable price IDs are set;
 - the Domain and Company daily and monthly caps are set;
-- `MANAGED_SENDING_ENABLED` isn't `true`.
+- `MANAGED_SENDING_ENABLED` isn't `true`;
+- the development-only override (`BILLING_ENFORCEMENT=off`) isn't in effect.
 
 These rules hold in every state:
 
 - **The global suspension still comes first.** `CAMPAIGN_SENDING_SUSPENDED` and the database platform suspension still block everything, whatever the switch says.
-- **Checkout needs the full Stripe configuration.** It refuses with 503 unless `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
+- **Checkout needs activation and the full Stripe configuration.** It refuses with 503 unless billed sending is `ACTIVE` and `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
 - **No state allows retired connections or sending without a plan.**
 
 ### Development-only override
@@ -154,8 +157,10 @@ Nothing is created or adopted without the plan.
 **2. The capacity check, before a new domain is registered (`POST /domains`).**
 
 - The account must have free, verified capacity. Resend's API doesn't report the tier or its domain limit, so the limit is `RESEND_DOMAIN_CAPACITY`, confirmed by the owner from the Resend dashboard.
-- The domains in the account are counted live through the existing key (read-only, up to 1,000). Onboardings that have reserved a slot and are creating their domain (`DOMAIN_IN_FLIGHT`, not yet recorded) count as used.
+- The domains in the account are counted live through the existing key (read-only, up to 1,000). Onboardings that have reserved a slot and may be creating their domain right now count as used: `DOMAIN_IN_FLIGHT`, not yet recorded, **and** the setup lease that made the reservation is still live (2 minutes, renewed when the slot is reserved).
+- **Abandoned reservations expire.** Once that lease has lapsed (for example after a crash), the attempt is over: the domain either exists in the account and is counted there, or was never created. Either way the reservation stops counting, so a slot is never held indefinitely.
 - The count and the slot reservation are **one serialized step**, under a global database advisory lock. A concurrent onboarding waits, then sees the reservation, so two requests can never take the same final slot. The provider is contacted only after the reservation is committed.
+- The setup lease is **renewed before waiting** for that lock, and the wait is bounded to 30 seconds. After that the customer sees `PROVIDER_SETUP_BUSY` ("wait a little, then check again") and nothing is submitted. The reservation itself only succeeds while the lease is still held (compare-and-set on its token and expiry).
 - If the limit isn't set, the count can't be completed, or the account is full, the new domain is refused with `DOMAIN_CAPACITY_UNVERIFIED` or `DOMAIN_CAPACITY_REACHED`. Nothing is submitted, and domains already registered keep working.
 
 Domains already in the account, such as the owner's three verified domains, count towards the limit. Nothing in the account (domains, keys, DNS, webhook) is changed by these checks.
@@ -171,18 +176,32 @@ EmailGenZ-managed Domain Sending connections are not retired:
 - Their transport, key, domain, provider reference and webhook belong to domain setup and are refused with 409.
 - A rename keeps the tested version. Any other change follows the normal connection-change rules: a new version, a retest, and running jobs paused.
 
-The mailbox confirmation email is real email, so it needs the method's paid plan (`DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`).
+The mailbox confirmation email is real email, so it needs the method's paid plan (`DOMAIN_SENDING_SUBSCRIPTION_REQUIRED`). It does **not** need billed campaign sending to be activated: verifying a sender is setup, not a campaign. It stays limited to legitimate verification:
+
+- one message, to the sender address being verified, carrying only the confirmation link;
+- at most one per sender per minute;
+- only through a tested connection on a verified owned domain;
+- still subject to the platform, workspace and environment suspensions (during `CAMPAIGN_SENDING_SUSPENDED` only if `SENDER_CONFIRMATION_DURING_SUSPENSION=true` is set for Domain Sending).
 
 ## Stripe
 
 **Checkout.** Hosted Checkout in `subscription` mode, one subscription per plan. Duplicate-payment protection:
 
-- **One attempt at a time:** checkout attempts for a workspace are serialized with a per-workspace lock, held while Stripe is read and the session is created.
-- **Already subscribed:** a product the workspace already holds is refused with `ALREADY_SUBSCRIBED` (one company tier at a time). This uses both the stored rows and **Stripe's own subscription list**, so a payment that completed before its webhook arrived still counts.
-- **One open session:** a workspace has at most one open Checkout. An open session for the same plan is reused (a double click opens one session). Any other open session is expired before a new one is created. Sessions expire after 30 minutes.
+- **One attempt at a time:** checkout attempts for a workspace are serialized with a short per-workspace lease (a row in `SendRateBucket` keyed `billing-checkout-lease:<workspace>`, holding a random token and an expiry). **No database transaction is held open during Stripe requests.** The lease lasts 3 minutes and is renewed before every Stripe call; each call is bounded (15 seconds, two retries), so it can't lapse mid-call. It's confirmed immediately before the session is created. A second tab waits up to 25 seconds, then reuses the first tab's session; after that it gets `CHECKOUT_IN_PROGRESS`. A crashed attempt's lease simply expires.
+- **Already subscribed:** a product the workspace already holds is refused with `ALREADY_SUBSCRIBED` (one company tier at a time). This uses both the stored rows and **Stripe's own subscription list**, read page by page in full, so a payment that completed before its webhook arrived still counts. A list that can't be read completely refuses with 503 (`BILLING_STRIPE_UNREADABLE`) and changes nothing.
+- **One open session:** a workspace has at most one open Checkout. An open session for the same plan is reused (a double click opens one session). Any other open session is expired before a new one is created (audited as `billing.checkout.session_expired`). Sessions expire after 30 minutes.
 - **Unique attempt keys:** each attempt has its own Stripe idempotency key. The SDK reuses it only for network retries of that one call, so switching plans and retrying never collides.
-- **Abandoned first payments:** an abandoned payment (`incomplete`) no longer blocks buying again. It's cancelled in Stripe first (its unpaid invoice is voided), so it can never be paid alongside the new subscription. This is audited as `billing.checkout.incomplete_cancelled`.
+- **Unfinished first payments (`incomplete`) are never cancelled while money could move.** Before buying again, each one is re-read from Stripe: the subscription, its latest invoice, every payment on that invoice, and each PaymentIntent. It's cancelled only if **all** of these hold:
+  - it's still `incomplete`;
+  - it's older than the Checkout lifetime plus a 60-minute margin (90 minutes in total);
+  - its invoice isn't paid and nothing has been paid on it;
+  - every payment on it is a PaymentIntent in `requires_payment_method` (declined or never completed) or `canceled`.
+
+  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is cancelled with a fixed idempotency key. If its invoice is still open afterwards, it's voided explicitly (also with a fixed key), so it can never be paid later. This is audited as `billing.checkout.incomplete_cancelled`, recording whether the invoice was voided.
+- **Audit records are kept.** Each step is recorded as it happens, outside any transaction, so a later refusal or failure doesn't erase it.
 - **Nothing granted:** opening Checkout grants nothing.
+
+**Residual risk:** a payment could only start on an abandoned subscription between the final Stripe read and the cancel if the customer acted on a subscription whose Checkout closed at least an hour earlier. A voided invoice can't be paid afterwards.
 
 **Customer portal.** Handles payment methods, invoices, cancel at period end, and switching between the two company tiers.
 
@@ -238,8 +257,8 @@ Values are never committed or shared in chat.
 
 | Where | Variable | Notes |
 |---|---|---|
-| Railway | `BILLING_SENDING_ACTIVATED` | Unset (default): billed campaign sending is off and every send is refused. `true` only after the activation check passes and the owner approves. |
-| Railway | `BILLING_ENABLED` | `true` shows Checkout and the portal. |
+| Railway | `BILLING_SENDING_ACTIVATED` | Unset (default): billed campaign sending is off, every send is refused, and Checkout is closed. `true` only after the activation check passes and the owner approves; it also opens Checkout. |
+| Railway | `BILLING_ENABLED` | `true` enables the portal and invoices. Checkout also needs `BILLING_SENDING_ACTIVATED=true`. |
 | Railway | `STRIPE_SECRET_KEY` | `sk_test_…` (or a restricted `rk_test_…`). A live key is refused unless `BILLING_LIVE_MODE=true`, which is not approved. |
 | Railway | `STRIPE_WEBHOOK_SECRET` | `whsec_…` of the endpoint below. |
 | Railway | `STRIPE_PRICE_GOOGLE`, `STRIPE_PRICE_DOMAIN`, `STRIPE_PRICE_MANAGED`, `STRIPE_PRICE_COMPANY_STANDARD`, `STRIPE_PRICE_COMPANY_UNLIMITED` | Test-mode monthly USD prices: $10, $20, $30, $50 and $100. |
@@ -281,7 +300,7 @@ Every step needs the owner's approval. Changing Railway variables is a productio
 1. Configure Stripe test mode and the variables in [Configuration](#configuration), leaving `BILLING_SENDING_ACTIVATED` **unset**. Campaign sending stays refused (`BILLING_NOT_ACTIVATED`), and the global suspension stays on.
 2. Call `GET /api/platform/billing/activation-check` as staff. It runs every static check plus the live checks (Stripe prices, webhook endpoint and events, customer portal, Resend capacity, caps, safety settings). It changes nothing and returns no secrets.
 3. Continue only if `readyToActivate` is `true`. Each failing item is listed in `checks`.
-4. With approval, set `BILLING_SENDING_ACTIVATED=true` and redeploy. Run the activation check again: `activation.state` must be `ACTIVE`.
+4. With approval, set `BILLING_SENDING_ACTIVATED=true` and redeploy. Run the activation check again: `activation.state` must be `ACTIVE`. **This also opens Checkout to customers**, so it's the public launch of paid plans.
 5. Campaign sending still needs the global suspension lifted (`CAMPAIGN_SENDING_SUSPENDED` and the database hold). That is a separate decision.
 
 **To stop billed sending**, unset `BILLING_SENDING_ACTIVATED` (or set it to anything other than `true`). Every send is then refused at the next check: queued jobs pause at their next claim, and nothing resumes automatically. Subscriptions and billing data are unchanged.
@@ -313,7 +332,25 @@ Don't re-create the old unique index on `Subscription.billingCustomerId` once an
 
 ### A domain onboarding stuck "in flight"
 
-A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLIGHT`, and the reservation keeps counting as used. The next check moves it to `SUPPORT_REQUIRED`. Support reconciles it with the existing read-only-by-default reconciliation tool. The reservation is released when the domain is recorded or the binding leaves `DOMAIN_IN_FLIGHT`.
+A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLIGHT`. The reservation counts as used only until its setup lease lapses (at most 2 minutes). After that the slot is free again: if the domain was created, it's counted in the Resend account instead. The next check of that domain moves it to `SUPPORT_REQUIRED`, and support reconciles it with the existing read-only-by-default reconciliation tool. No manual capacity release is needed.
+
+### A customer sees "payment in progress" (`PAYMENT_IN_PROGRESS`)
+
+A previous first payment for the plan is still in progress or waiting for the customer: a 3D Secure or bank verification, an ACH or SEPA debit that is still processing, or an attempt less than 90 minutes old. Staff can see the reason in `billing.checkout.payment_in_progress` (`GET /api/platform/billing/workspaces/:w`).
+
+- Ask the customer to finish the open payment, or wait. A delayed bank payment can take several business days, and when it succeeds the plan activates through the webhook.
+- If it fails, its PaymentIntent returns to `requires_payment_method`. Once the subscription is older than 90 minutes, the next checkout attempt cancels it and starts a new one.
+- Never cancel it by hand in the Stripe Dashboard while a payment is `processing`.
+
+### Deploying while billed sending is not activated
+
+With `BILLING_SENDING_ACTIVATED` unset, a deploy is fail-closed. The global suspension is a separate, independent block that applies first:
+
+- `CAMPAIGN_SENDING_SUSPENDED=true`, or the database platform hold, makes the job processor claim nothing at all (`SendingService` claim loop), and every dispatch check reports `PLATFORM_SUSPENDED` (`SendingService.problems()`). That holds regardless of billing.
+- Production was last recorded with `CAMPAIGN_SENDING_SUSPENDED=true` (2026-12-16). That record was not re-read for this change. **Confirm it before deploying.** While it holds, deploying this branch changes no sending behaviour: campaigns were already blocked, and they additionally report `BILLING_NOT_ACTIVATED`.
+- If the suspension were lifted while the switch is unset, every Domain and Google campaign send is refused with `BILLING_NOT_ACTIVATED`: queued jobs pause at their next claim and nothing is delivered. Customer SMTP and own-key connections stay retired. Nothing sends without a plan in any combination.
+- Checkout stays closed (`BILLING_NOT_ACTIVATED`) until activation, so no one can pay in the meantime.
+- **Not covered by the campaign suspension:** mailbox confirmation emails through Domain Sending, when `SENDER_CONFIRMATION_DURING_SUSPENSION=true` is set. With billing enforced they need the Domain plan, so existing workspaces without one can't send confirmations after this deploy.
 
 ### Rollback
 
@@ -333,7 +370,8 @@ A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLI
 `billing-entitlements.test.cjs` covers:
 
 - the plan matrix and every Google-source case;
-- the paid/PAST_DUE rules and renewal grace (normal, delayed, bounded, failed payment, cancellation, ended);
+- the paid/PAST_DUE rules and renewal grace (normal, delayed, bounded, failed payment, cancellation in this period or a later one, capped at the cancellation date, ended);
+- the activation check's "development override not in effect" item;
 - company tiers;
 - the development-only override (refused on any Railway deployment and with `NODE_ENV=production`);
 - every activation state, including that no state allows legacy or subscription-free sending;
@@ -349,8 +387,13 @@ A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLI
   - unique attempt keys;
   - retry after switching plans;
   - Stripe-side duplicates refused before the webhook;
-  - abandoned payments cancelled;
-  - no checkout without the webhook secret.
+  - no checkout without the webhook secret, or before billed sending is activated (and no plan shown as available);
+  - unfinished first payments: refused with `PAYMENT_IN_PROGRESS` and never cancelled when recent (inside 90 minutes), 3D Secure or ACH verification pending, ACH or SEPA processing, awaiting confirmation or capture, succeeded, invoice paid or partly paid, an unrecognised payment kind, a processing payment on the second page of payments, or Stripe unreadable (503); reported as already subscribed when Stripe now says active;
+  - genuinely abandoned payments (declined or cancelled attempts, or a void invoice, older than 90 minutes) cancelled, and their open invoice voided, with fixed idempotency keys;
+  - the cancel audit kept when Checkout then fails;
+  - three simultaneous tabs: one Checkout, and no database transaction open while Stripe is called;
+  - a held lease gives `CHECKOUT_IN_PROGRESS`, a crashed attempt's lease expires;
+  - an active subscription on the second page of Stripe's list is still found.
 - **Webhooks:**
   - invalid or missing signatures, and duplicates;
   - out-of-order and stale events;
@@ -368,12 +411,12 @@ A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLI
   - the override refused on Railway and with `NODE_ENV=production`.
 - **Caps:** fail closed when unset; a full daily bucket blocks.
 - **Company plans:** Owner-only purchase; Company Standard seats, including suspended members, reactivation and downgrade; a company plan lapse blocking company sending.
-- **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement.
+- **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement; a live reservation counts and an expired one doesn't; a lapsed setup lease can't reserve; the wait for the capacity lock is bounded (`PROVIDER_SETUP_BUSY`, nothing reserved).
 - **Connections:**
   - Domain Sending connections can be renamed and disabled;
   - managed settings are refused;
   - customer connections stay retired;
-  - mailbox confirmation needs the plan.
+  - mailbox confirmation needs the plan (the actual submission is tested in `domain-onboarding-postgres`).
 - **Staff checks:** readiness and the activation check are staff-only, read-only, report what's missing, and include no secrets.
 
 `domain-onboarding-postgres.cjs` (billing tests) covers:
@@ -387,4 +430,5 @@ A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLI
   - renewal 1 hour late: sent;
   - renewal 25 hours late: paused.
 - **Adoption:** adopting an existing provider domain needs the plan, with no provider write or connection without it.
-- **Concurrency:** concurrent onboardings with one free slot create exactly one domain, the other is refused with `DOMAIN_CAPACITY_REACHED`, and in-flight reservations hold their slot. The test fails if the capacity lock is removed.
+- **Concurrency:** concurrent onboardings with one free slot create exactly one domain, the other is refused with `DOMAIN_CAPACITY_REACHED`, and in-flight reservations with a live lease hold their slot. A reservation whose lease lapsed frees it. A check that has to wait for the capacity lock submits nothing while waiting and then proceeds. The test fails if the capacity lock is removed.
+- **Mailbox confirmation:** without the Domain plan it's refused (403) and nothing is submitted. With the plan, and billed campaign sending **not** activated, the confirmation email is really submitted to the mock provider, with a new link, and is still limited to one per minute.
