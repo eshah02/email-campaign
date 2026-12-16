@@ -3,6 +3,8 @@ import { companyCopy } from './copy';
 import { stagingOnlySwitch, type StagingSwitch } from '../staging-only';
 import { companyPlan } from '../billing/entitlements';
 import { companyPlanMaxDomains, sendingCaps } from '../billing/catalog';
+import { idList } from '../billing/activation';
+import { liveModeAllowed, stripeKeyMode } from '../billing/stripe-client';
 
 // Company Plan entitlements. Today the only source is an INTERNAL_PREVIEW grant issued by a
 // platform administrator. Phase D adds a PLAN source here; callers do not change.
@@ -25,6 +27,28 @@ export type Entitlement = {
 export const NO_ENTITLEMENT: Entitlement = { active: false, source: 'NONE', features: [], maxEmployees: null, maxDomains: null, dailySendLimit: null, monthlySendLimit: null, expiresAt: null, grantId: null };
 
 export function companyModuleEnabled(env: NodeJS.ProcessEnv = process.env) { return env.COMPANY_MODULE_ENABLED === 'true'; }
+
+// Production pilot (test accounts only). While COMPANY_MODULE_ENABLED is off, the users listed in
+// COMPANY_MODULE_PILOT_USER_IDS (UUIDs) may use Company & Team; everyone else keeps the "turned off" experience.
+// Never honoured with a live Stripe key or BILLING_LIVE_MODE=true. It does not touch any sending suspension.
+function companyPilotUsers(env: NodeJS.ProcessEnv): Set<string> {
+  if (companyModuleEnabled(env) || stripeKeyMode(env) === 'LIVE' || liveModeAllowed(env)) return new Set();
+  return idList(env.COMPANY_MODULE_PILOT_USER_IDS);
+}
+/** The module is on for this user: globally on, or the user is a listed pilot user. */
+export function companyModuleEnabledFor(userId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (companyModuleEnabled(env)) return true;
+  return !!userId && companyPilotUsers(env).has(userId.toLowerCase());
+}
+/** The module is on for a company workspace (dispatch): globally on, or every active Owner of the company and the
+ *  person who sent the job (when known) are listed pilot users. */
+export async function companyModuleEnabledForWorkspace(db: any, workspaceId: string, actorUserId?: string | null, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (companyModuleEnabled(env)) return true;
+  const pilot = companyPilotUsers(env);
+  if (!pilot.size || (actorUserId && !pilot.has(actorUserId.toLowerCase()))) return false;
+  const owners = await db.membership.findMany({ where: { workspaceId, role: 'OWNER', status: 'ACTIVE' }, select: { userId: true } });
+  return owners.length > 0 && owners.every((o: { userId: string }) => pilot.has(o.userId.toLowerCase()));
+}
 
 /** R-13 production safeguard. Staff sender confirmation (no confirmation email) is for testing only.
  *  It is refused in production even if COMPANY_STAFF_SENDER_CONFIRMATION is set there by mistake:

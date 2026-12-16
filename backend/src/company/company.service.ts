@@ -4,7 +4,7 @@ import { Database } from '../database';
 import { isPlatformAdmin } from '../sending/sending-policy';
 import { companyCopy } from './copy';
 import { companyContext, companyRole, requireAdmin, requireModule, type CompanyContext } from './company-access';
-import { COMPANY_FEATURES, PREVIEW_LIMITS, companyModuleEnabled, entitlementSummary, resolveEntitlement } from './entitlement';
+import { COMPANY_FEATURES, PREVIEW_LIMITS, companyModuleEnabledFor, entitlementSummary, resolveEntitlement } from './entitlement';
 import { bad, body, optionalEmail, text, uuid, version, website, whole } from './validate';
 
 const MAX_OWNED_COMPANIES = 5;
@@ -23,7 +23,7 @@ export class CompanyService {
   /** What the Company Campaign Sending tab shows: availability, the caller's companies and their access state. */
   async overview(userId: string) {
     const staff = isPlatformAdmin(userId);
-    if (!companyModuleEnabled()) return { enabled: false, isPlatformStaff: staff, companies: [] };
+    if (!companyModuleEnabledFor(userId)) return { enabled: false, isPlatformStaff: staff, companies: [] };
     const memberships = await this.db.membership.findMany({ where: { userId, status: 'ACTIVE', workspace: { kind: 'COMPANY' } }, select: { role: true, workspace: { select: { id: true, name: true, createdAt: true } } }, orderBy: { joinedAt: 'asc' } });
     const companies = await Promise.all(memberships.map(async (m: any) => {
       const role = companyRole(m.role);
@@ -33,7 +33,7 @@ export class CompanyService {
   }
 
   async create(userId: string, input: unknown) {
-    requireModule();
+    requireModule(userId);
     const b = body(input, ['name', 'legalName', 'website', 'postalAddress', 'defaultReplyTo']);
     const name = text(b.name, companyCopy.companyNameRequired, 80, { required: true });
     const legalName = text(b.legalName, companyCopy.legalNameInvalid, 120, { fallback: name }) || name;
@@ -110,7 +110,7 @@ export class CompanyService {
   }
 
   async grant(actor: string, input: unknown) {
-    requireModule();
+    requireModule(actor);
     const b = body(input, ['companyId', 'reason', 'days', 'features', 'maxEmployees', 'maxDomains', 'dailySendLimit', 'monthlySendLimit']);
     const workspaceId = uuid(b.companyId, companyCopy.companyNotFound);
     const reason = text(b.reason, companyCopy.grantReasonRequired, 500, { required: true });

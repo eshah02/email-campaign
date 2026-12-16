@@ -8,7 +8,7 @@ import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, 
 import { calculateEntitlements, enforcementState, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
 import { appPublicUrl, billingEnabled, createStripe, liveModeAllowed, stripeKeyMode, STRIPE_WEBHOOK_EVENTS, verifyWebhook, webhookSecret } from './stripe-client';
 import { domainCapacity } from './domain-capacity';
-import { activationConfig, activationState } from './activation';
+import { activationConfig, activationState, billingPilotAvailable, idList, onSaleFor } from './activation';
 
 export type BillingActor = { userId: string; workspaceId: string; kind: 'INDIVIDUAL' | 'COMPANY'; role: string; canView: boolean; canManage: boolean };
 
@@ -143,6 +143,7 @@ export class BillingService {
       billingEnabled: billingEnabled(),
       enforcement: { enforced: enforcement.enforced, overrideRefused: enforcement.overrideRefused },
       canManage: a.canManage, workspaceKind: a.kind, hasBillingAccount: !!customer,
+      onSale: onSaleFor(a.workspaceId),
       purchasable: (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS).filter(p => !PLANS[p].unavailable),
       subscriptions: subs.map((s: any) => ({
         id: s.id, product: s.product, name: PLANS[s.product as BillingProduct]?.name ?? s.product, status: s.status,
@@ -196,7 +197,8 @@ export class BillingService {
     if (!webhookSecret()) refuse('BILLING_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
     // Plans go on sale only once billed sending is activated with a complete configuration, so nobody can pay for a
     // plan that cannot send yet. Existing customers keep the portal and invoices.
-    if (activationState().state !== 'ACTIVE') refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
+    // Production pilot: a listed test workspace (Stripe test key only) may also buy; every other workspace is refused.
+    if (!onSaleFor(a.workspaceId)) refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
     this.stripe();
     await this.setup.limit('billing-checkout:' + a.workspaceId, 10, 3600000);
     await this.requireCheckoutReady(product as BillingProduct);
@@ -600,6 +602,7 @@ export class BillingService {
       caps, managedSending: { enabled: managedEnabled },
       safety: { campaignSendingSuspended: process.env.CAMPAIGN_SENDING_SUSPENDED === 'true', platformSuspended: !!platform?.suspended, enforcement },
       activation: activationState(),
+      pilot: { available: billingPilotAvailable(), workspaces: idList(process.env.BILLING_PILOT_WORKSPACE_IDS).size },
     };
   }
 
@@ -620,7 +623,9 @@ export class BillingService {
       checks,
       consequence: readiness.activation.activated
         ? (readyToActivate ? 'Billed sending is active: each campaign send needs a paid, applicable plan.' : 'Billed sending is switched on but not ready: every campaign send is refused (BILLING_ACTIVATION_INCOMPLETE or failing live checks).')
-        : 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), whatever subscriptions exist.',
+        : readiness.pilot.available && readiness.pilot.workspaces > 0
+          ? 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), except in the ' + readiness.pilot.workspaces + ' listed pilot workspace(s) (Stripe test mode), which follow the normal plan rules. The sending suspension still applies to them.'
+          : 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), whatever subscriptions exist.',
       safety: readiness.safety,
     };
   }

@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { companyCopy } from './copy';
-import { companyModuleEnabled, resolveEntitlement, requireFeature, type CompanyFeature, type Entitlement } from './entitlement';
+import { companyModuleEnabledFor, resolveEntitlement, requireFeature, type CompanyFeature, type Entitlement } from './entitlement';
 
 // Company roles are the existing workspace roles, so the existing engines keep working (Phase C):
 //   Owner (OWNER), Administrator (ADMIN), Campaign Manager (CAMPAIGN_MANAGER), Editor (EDITOR), Analyst (ANALYST).
@@ -56,12 +56,13 @@ export type CompanyContext = {
 };
 
 
-export function requireModule() { if (!companyModuleEnabled()) throw new HttpException({ message: companyCopy.moduleDisabled, code: 'COMPANY_MODULE_DISABLED' }, 503); }
+/** Refuses unless the module is on for this user (globally, or as a listed pilot user). */
+export function requireModule(userId: string | null | undefined) { if (!companyModuleEnabledFor(userId)) throw new HttpException({ message: companyCopy.moduleDisabled, code: 'COMPANY_MODULE_DISABLED' }, 503); }
 
 /** Loads the caller's active membership in a COMPANY workspace. Anything else looks like "not found",
  *  so the API never reveals whether a company exists to non-members. */
 export async function companyContext(db: any, workspaceId: unknown, userId: string): Promise<CompanyContext> {
-  requireModule();
+  requireModule(userId);
   if (typeof workspaceId !== 'string' || !/^[0-9a-f-]{36}$/i.test(workspaceId)) throw new HttpException({ message: companyCopy.companyNotFound }, 404);
   const membership = await db.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId } }, include: { workspace: { select: { kind: true } } } });
   if (!membership || membership.status !== 'ACTIVE' || membership.workspace?.kind !== 'COMPANY') throw new HttpException({ message: companyCopy.companyNotFound }, 404);

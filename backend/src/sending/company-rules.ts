@@ -13,7 +13,7 @@
 // Privacy:          the frozen list must be limited to one member's private contacts.
 // Limits:           employee daily and 30-day limits, company daily and 30-day limits
 //                   (each capped by the access limit). Admins have no personal limit.
-import { companyModuleEnabled, resolveEntitlement } from '../company/entitlement';
+import { companyModuleEnabledForWorkspace, resolveEntitlement } from '../company/entitlement';
 
 type Tx = any;
 export const DAY_MS = 86_400_000;
@@ -149,7 +149,7 @@ export async function companyDispatchRule(tx: Tx, job: any, checkQuota = true): 
   const entitlement = await resolveEntitlement(tx, w);
   if (!entitlement.active || !entitlement.features.includes('company.sending')) errors.push('COMPANY_PLAN_REQUIRED');
   // Turning the module off must stop company sending too, including jobs already armed or running.
-  if (!companyModuleEnabled()) errors.push('COMPANY_MODULE_DISABLED');
+  if (!await companyModuleEnabledForWorkspace(tx, w, job.actorUserId ?? null)) errors.push('COMPANY_MODULE_DISABLED');
   // Privacy: a company send may only draw from one member's private contacts (never the whole company).
   if (job.snapshot) {
     const listOwner = companyListOwner(job.snapshot.audienceFilter);

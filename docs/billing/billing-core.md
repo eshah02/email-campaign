@@ -106,6 +106,15 @@ These rules hold in every state:
 - **Checkout needs activation and the full Stripe configuration.** It refuses with 503 unless billed sending is `ACTIVE`, the plan's Stripe price matches the approved monthly USD amount and the webhook endpoint exists, is enabled and receives every required event (`BILLING_NOT_READY`; read-only, a pass is reused for 5 minutes), and `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
 - **No state allows retired connections or sending without a plan.**
 
+### Production pilot (test accounts only)
+
+To test on production without opening plans or Company & Team to every customer, leave `BILLING_SENDING_ACTIVATED` and `COMPANY_MODULE_ENABLED` unset and list the test accounts:
+
+- `BILLING_PILOT_WORKSPACE_IDS`: workspace UUIDs (comma or space separated) that may open Checkout, the portal and Refresh, and whose plans count at dispatch. Every other workspace keeps `BILLING_NOT_ACTIVATED`. Honoured only with a `sk_test_`/`rk_test_` key, `BILLING_LIVE_MODE` not `true`, and a complete activation configuration. A company workspace must be listed by its own id.
+- `COMPANY_MODULE_PILOT_USER_IDS`: user UUIDs that see and use Company & Team (create, open, join by invitation). A company dispatch also needs every active Owner of the company and the sender listed. Ignored with a live key or `BILLING_LIVE_MODE=true`.
+
+Neither list changes roles, the global sending suspension (checked first and separately), Managed Sending, or the retirement of own SMTP and provider keys. Before going live, remove both lists and delete the test-mode billing rows (`BillingCustomer`, `Subscription`) of the pilot workspaces.
+
 ### Development-only override
 
 `BILLING_ENFORCEMENT=off` disables billing checks so the older isolated test suites can exercise retired SMTP connections (so, on a developer machine with the override, retired connections can send; this is the override's purpose and is why it is refused everywhere else). It is honoured **only** on a developer machine or an isolated test process, and it is ignored when:

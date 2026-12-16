@@ -150,7 +150,7 @@ export async function billingDispatchCheck(tx: any, job: any, checkQuota = true)
   if (method === null || !billingEnforced()) return { errors: [], method, buckets: [] };
   if (method === 'LEGACY') return { errors: ['LEGACY_CONNECTION_RETIRED'], method, buckets: [] };
   // H1: until the owner activates billed sending (and its configuration is complete) nothing real is sent.
-  const activation = activationState();
+  const activation = activationState(process.env, job.workspaceId);
   if (activation.blockCode) return { errors: [activation.blockCode], method, buckets: [] };
   const ent = await resolveBillingEntitlements(tx, job.workspaceId);
   if (!ent.methods[method].active) return { errors: [SUBSCRIPTION_REQUIRED_CODES[method]], method, buckets: [] };

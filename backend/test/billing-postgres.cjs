@@ -684,5 +684,99 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    assert.deepEqual(await methodsOf(co.id),{DOMAIN:false,MANAGED:false,GOOGLE:false});
    await resetLimits();
   });
+
+  // ---------------------------------------------------------------------------------------------
+  // B27 production pilot gates. Billing and Company & Team stay off for everyone (BILLING_SENDING_ACTIVATED and
+  // COMPANY_MODULE_ENABLED unset); only listed test workspaces / users get them, only with a Stripe TEST key, and the
+  // sending suspension still applies to them.
+  // ---------------------------------------------------------------------------------------------
+  await t.test('B27 pilot gates: only listed test workspaces and users get Billing and Company; live keys and suspension are never overridden',async()=>{
+   for(const a of ['pown','padm','pemp','pout'])await register(app,good,a,{email:'bc-'+a+'@example.test',password:pw,name:'QA '+a});
+   for(const a of ['pown','padm','pemp','pout'])ids[a]=await userId('bc-'+a+'@example.test');
+   const pws=(await good('pown','/workspaces','POST',{name:'Pilot QA'})).workspace,pp='/workspaces/'+pws.id;
+   const nws=(await good('pout','/workspaces','POST',{name:'Not Pilot QA'})).workspace,np='/workspaces/'+nws.id;
+   for(const [a,role] of [['padm','ADMIN'],['pemp','EDITOR']])await db.membership.create({data:{workspaceId:pws.id,userId:ids[a],role}});
+   const LIVE={STRIPE_SECRET_KEY:'sk_live_abcdefghijkl0123',BILLING_LIVE_MODE:'true'};
+   let pilotIds=pws.id.toUpperCase()+', not-a-uuid ,';
+   const off=fn=>envWith({BILLING_SENDING_ACTIVATED:undefined,COMPANY_MODULE_ENABLED:undefined,CAMPAIGN_SENDING_SUSPENDED:'true',BILLING_PILOT_WORKSPACE_IDS:pilotIds,COMPANY_MODULE_PILOT_USER_IDS:[ids.pown,ids.padm,ids.pemp].join(' ')},fn);
+   await off(async()=>{
+    // Billing: everyone else keeps "not on sale"; the catalogue stays globally unavailable.
+    assert.ok((await good('pout','/billing/plans')).plans.every(p=>p.available===false),'plans are not on sale globally');
+    assert.equal((await good('pout',np+'/billing')).onSale,false);
+    status(await request('pout',np+'/billing/checkout','POST',{product:'DOMAIN'}),503,'BILLING_NOT_ACTIVATED','non-pilot workspace');
+    status(await request('owner',wp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED','existing customer workspace');
+    assert.equal(await db.billingCustomer.count({where:{workspaceId:nws.id}}),0,'nothing created in Stripe for a non-pilot workspace');
+    assert.equal((await good('padm',pp+'/billing')).onSale,true);
+    // Roles are unchanged inside a pilot workspace; outsiders still see nothing.
+    status(await request('padm',pp+'/billing/checkout','POST',{product:'DOMAIN'}),403,'BILLING_OWNER_REQUIRED');
+    status(await request('pemp',pp+'/billing/checkout','POST',{product:'DOMAIN'}),403,'BILLING_OWNER_REQUIRED');
+    status(await request('pemp',pp+'/billing'),403,'BILLING_VIEW_NOT_ALLOWED');
+    status(await request('pout',pp+'/billing'),404);status(await request('pout',pp+'/billing/checkout','POST',{product:'DOMAIN'}),404);
+    // A live key is never accepted for the pilot, with or without BILLING_LIVE_MODE; an incomplete configuration closes it.
+    for(const env of [LIVE,{STRIPE_SECRET_KEY:LIVE.STRIPE_SECRET_KEY},{BILLING_LIVE_MODE:'true'},{STRIPE_WEBHOOK_SECRET:undefined},{STRIPE_PRICE_DOMAIN:undefined}])
+     await envWith(env,async()=>{await resetLimits();status(await request('pown',pp+'/billing/checkout','POST',{product:'DOMAIN'}),503,undefined,JSON.stringify(env));assert.equal((await good('pown',pp+'/billing')).onSale,false);});
+    assert.equal(await db.billingCustomer.count({where:{workspaceId:pws.id}}),0);
+    await resetLimits();
+    const c=await good('pown',pp+'/billing/checkout','POST',{product:'DOMAIN'});assert.match(c.url,/^https:\/\/checkout\.stripe\.com\//);
+    stripeSub('sub_pilot_dom',await cust(pws.id),'DOMAIN',{metadata:{workspaceId:pws.id}});await deliver('checkout.session.completed',{id:'cs_pilot',mode:'subscription',subscription:'sub_pilot_dom'});
+    assert.deepEqual(await methodsOf(pws.id),{DOMAIN:true,MANAGED:false,GOOGLE:true});
+    // Dispatch: the pilot workspace follows the plan rules; every other workspace stays BILLING_NOT_ACTIVATED.
+    await paidRow(nws.id,'DOMAIN');
+    const pj=await fixture(pws.id,ids.pown),nj=await fixture(nws.id,ids.pout),nopay=(await good('pown','/workspaces','POST',{name:'Pilot unpaid'})).workspace;
+    pilotIds+=' '+nopay.id;
+    await envWith({BILLING_PILOT_WORKSPACE_IDS:pilotIds},async()=>{
+     const uj=await fixture(nopay.id,ids.pown);
+     for(const q of [true,false]){
+      assert.deepEqual(billingCodes(await errorsFor(pj.job.id,q)),[],'pilot + paid, quota='+q);
+      assert.ok((await errorsFor(pj.job.id,q)).includes('PLATFORM_SUSPENDED'),'the pilot never overrides the sending suspension');
+      assert.deepEqual(billingCodes(await errorsFor(nj.job.id,q)),['BILLING_NOT_ACTIVATED'],'non-pilot, even with a paid row');
+      assert.deepEqual(billingCodes(await errorsFor(uj.job.id,q)),['DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'],'pilot without a plan');
+     }
+     await envWith(LIVE,async()=>assert.deepEqual(billingCodes(await errorsFor(pj.job.id)),['BILLING_NOT_ACTIVATED'],'live key: pilot ignored'));
+    });
+    // The job processor submits nothing while suspended, pilot or not: it pauses the job on the suspension.
+    await db.campaignRecipient.create({data:{workspaceId:pws.id,jobId:pj.job.id,email:'p@example.test',normalizedEmail:'p@example.test',destinationDomain:'example.test',messageId:randomUUID()+'@x'}});
+    await sending['claim']();
+    assert.equal(await db.campaignRecipient.count({where:{jobId:pj.job.id,state:{not:'QUEUED'}}}),0,'nothing submitted');
+    const held=await db.campaignSendJob.findUniqueOrThrow({where:{id:pj.job.id}});assert.equal(held.state,'PAUSED');assert.ok(!/BILLING_|SUBSCRIPTION/.test(held.reason),held.reason);
+
+    // Company & Team: only listed users see or use the module; the server refuses everyone else.
+    assert.equal((await good('pout','/company/context')).enabled,false);
+    assert.equal((await good('owner','/company/context')).enabled,false,'existing customers keep the turned-off experience');
+    assert.equal((await good('pown','/company/context')).enabled,true);
+    status(await request('pout','/company','POST',{name:'Not pilot Co'}),503,'COMPANY_MODULE_DISABLED');
+    status(await request('cowner',cp),503,'COMPANY_MODULE_DISABLED','an existing company member who is not listed');
+    await envWith(LIVE,async()=>{status(await request('pown','/company','POST',{name:'Live Co'}),503,'COMPANY_MODULE_DISABLED','live key: company pilot ignored');assert.equal((await good('pown','/company/context')).enabled,false);});
+    const co=(await good('pown','/company','POST',{name:'Pilot Co',postalAddress:'1 Main Street, Springfield'})).company,pc='/company/'+co.id;
+    status(await request('pown',pc+'/billing/checkout','POST',{product:'COMPANY_STANDARD'}),503,'BILLING_NOT_ACTIVATED','the company workspace is not a listed billing pilot yet');
+    pilotIds+=' '+co.id;
+    await envWith({BILLING_PILOT_WORKSPACE_IDS:pilotIds},async()=>{
+     await resetLimits();await good('pown',pc+'/billing/checkout','POST',{product:'COMPANY_STANDARD'});
+     stripeSub('sub_pilot_co',await cust(co.id),'COMPANY_STANDARD',{metadata:{workspaceId:co.id}});await deliver('checkout.session.completed',{id:'cs_pilot_co',mode:'subscription',subscription:'sub_pilot_co'});
+     const invite=async(email,role)=>(await good('pown',pc+'/invitations','POST',{email,role})).developmentInviteToken;
+     await good('padm','/invitations/accept','POST',{token:await invite('bc-padm@example.test','ADMIN')});
+     await good('pemp','/invitations/accept','POST',{token:await invite('bc-pemp@example.test','CAMPAIGN_MANAGER')});
+     const outTok=await invite('bc-pout@example.test','ANALYST');
+     status(await request('pout','/invitations/accept','POST',{token:outTok}),503,'COMPANY_MODULE_DISABLED','a non-listed user cannot join');
+     assert.equal((await db.invitation.findFirstOrThrow({where:{workspaceId:co.id,email:'bc-pout@example.test'}})).acceptedAt,null,'the invitation is not used up');
+     // Owner / Admin / employee permissions inside the pilot company are the normal ones.
+     assert.equal((await good('pown',pc+'/billing')).canManage,true);
+     const adm=await good('padm',pc+'/billing');assert.equal(adm.canManage,false);assert.equal(adm.entitlements.company.tier,'COMPANY_STANDARD');
+     status(await request('padm',pc+'/billing/checkout','POST',{product:'COMPANY_UNLIMITED'}),403,'BILLING_OWNER_REQUIRED');
+     status(await request('padm',pc+'/billing/portal','POST'),403,'BILLING_OWNER_REQUIRED');
+     status(await request('pemp',pc+'/billing'),403,'BILLING_VIEW_NOT_ALLOWED');
+     status(await request('pemp',pc+'/billing/checkout','POST',{product:'COMPANY_UNLIMITED'}),403,'BILLING_OWNER_REQUIRED');
+     status(await request('pout',pc),503,'COMPANY_MODULE_DISABLED');
+     // Company dispatch: allowed only when every Owner and the sender are listed; the suspension still applies.
+     const cj=await fixture(co.id,ids.pemp);
+     const ce=await errorsFor(cj.job.id);assert.ok(!ce.includes('COMPANY_MODULE_DISABLED'),JSON.stringify(ce));assert.ok(ce.includes('PLATFORM_SUSPENDED'));
+     const outsiderJob=await fixture(co.id,ids.pout);assert.ok((await errorsFor(outsiderJob.job.id)).includes('COMPANY_MODULE_DISABLED'),'job sent by a non-listed user');
+     await envWith({COMPANY_MODULE_PILOT_USER_IDS:[ids.padm,ids.pemp].join(',')},async()=>assert.ok((await errorsFor(cj.job.id)).includes('COMPANY_MODULE_DISABLED'),'Owner not listed'));
+     await envWith(LIVE,async()=>assert.ok((await errorsFor(cj.job.id)).includes('COMPANY_MODULE_DISABLED'),'live key'));
+     assert.ok((await errorsFor((await fixture(company.id,ids.cowner)).job.id)).includes('COMPANY_MODULE_DISABLED'),'a non-pilot company stays off');
+    });
+   });
+   await resetLimits();
+  });
  }finally{await app.close();}
 });
