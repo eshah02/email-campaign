@@ -236,6 +236,7 @@ model Workspace {
   members         Membership[]
   invitations     Invitation[]
   subscriptions   Subscription[]
+  billingCustomer BillingCustomer?
   contacts        Contact[]
   tags            Tag[]
   segments        Segment[]
@@ -322,21 +323,67 @@ model Plan {
   subscriptions        Subscription[]
 }
 
+// Billing core (PR1). One row per Stripe subscription; a workspace may hold several, one per product.
+// Entitlements are calculated from these rows at every check and are never stored separately.
+// planId is the legacy (unused) plan link and is null for Stripe subscriptions.
 model Subscription {
   id                     String             @id @default(uuid())
   workspaceId            String
-  planId                 String
+  planId                 String?
   status                 SubscriptionStatus @default(INCOMPLETE)
-  billingCustomerId      String?            @unique
+  billingCustomerId      String?
   billingSubscriptionId  String?            @unique
   currentPeriodStart     DateTime?
   currentPeriodEnd       DateTime?
   cancelAtPeriodEnd      Boolean            @default(false)
+  product                BillingProduct?
+  stripePriceId          String?
+  providerStatus         String?
+  cancelAt               DateTime?
+  canceledAt             DateTime?
+  endedAt                DateTime?
+  latestInvoiceStatus    String?
+  purchasedByUserId      String?
+  syncedAt               DateTime?
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
   workspace              Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  plan                   Plan               @relation(fields: [planId], references: [id])
+  plan                   Plan?              @relation(fields: [planId], references: [id], onDelete: Restrict)
   @@index([workspaceId, status])
+  @@index([workspaceId, product, status])
+  @@index([billingCustomerId])
+}
+
+enum BillingProduct {
+  GOOGLE
+  DOMAIN
+  MANAGED
+  COMPANY_STANDARD
+  COMPANY_UNLIMITED
+}
+
+// One Stripe customer per workspace. Billing belongs to the workspace, never to an employee.
+model BillingCustomer {
+  workspaceId      String    @id
+  stripeCustomerId String    @unique
+  createdByUserId  String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+// Append-only billing and entitlement history. No foreign keys, so history outlives any row it names.
+model BillingAuditEvent {
+  id             String   @id @default(uuid())
+  workspaceId    String?
+  actorUserId    String?
+  action         String
+  stripeEventId  String?
+  subscriptionId String?
+  metadata       Json?
+  createdAt      DateTime @default(now())
+  @@index([workspaceId, createdAt])
+  @@index([stripeEventId])
 }
 
 model Contact {

@@ -27,7 +27,7 @@ test('the sending engine recognises only lists limited to one member',()=>{
 });
 
 test('the company rule blocks a send whose frozen list is not limited to one member',async()=>{
-  const tx={workspace:{findUnique:async()=>({kind:'COMPANY'})},companyEntitlementGrant:{findFirst:async()=>({features:['company.access','company.sending'],expiresAt:new Date(Date.now()+86400000),revokedAt:null,dailySendLimit:100,monthlySendLimit:1000,maxDomains:3,maxPeople:10})},
+  const tx={subscription:{findMany:async()=>[]},workspace:{findUnique:async()=>({kind:'COMPANY'})},companyEntitlementGrant:{findFirst:async()=>({features:['company.access','company.sending'],expiresAt:new Date(Date.now()+86400000),revokedAt:null,dailySendLimit:100,monthlySendLimit:1000,maxDomains:3,maxPeople:10})},
     workspaceSubscription:{findUnique:async()=>null},companyMemberSettings:{findUnique:async()=>({canSend:true,requiresApproval:false})},companySendingPolicy:{findUnique:async()=>null},membership:{findUnique:async()=>({role:'OWNER'})},sendRateBucket:{findUnique:async()=>null}};
   const job=(audienceFilter)=>({workspaceId:W,actorUserId:U,snapshot:{audienceFilter}});
   const scoped=await companyDispatchRule(tx,job({logic:'AND',conditions:[{field:'owner',operator:'equals',value:U}]}),false);

@@ -89,11 +89,13 @@ export class MemberAdmin {
     });
   }
 
-  async setStatus(w: string, actorUserId: string, memberId: string, status: 'ACTIVE' | 'SUSPENDED') {
+  async setStatus(w: string, actorUserId: string, memberId: string, status: 'ACTIVE' | 'SUSPENDED', guard?: (tx: Tx) => Promise<void>) {
     return this.db.$transaction(async (tx: Tx) => {
       const { target } = await this.locked(tx, w, actorUserId, id(memberId, 'member'));
       if (status === 'SUSPENDED' && target.status !== 'ACTIVE') fail(409, 'Only an active member can be suspended.');
       if (status === 'ACTIVE' && target.status !== 'SUSPENDED') fail(409, 'Only a suspended member can be reactivated.');
+      // Billing core (PR1): a caller check (company seat limit) runs under the same member lock as invitations.
+      if (guard) await guard(tx);
       if (status === 'SUSPENDED') await this.keepOwner(tx, w, target);
       const changed = await tx.membership.updateMany({ where: { id: target.id, workspaceId: w, status: target.status }, data: { status } });
       if (changed.count !== 1) fail(409, 'This member changed. Refresh and try again.');

@@ -36,7 +36,7 @@ export async function fixture(page:Page,{theme='light',onboarding=()=>status() a
    '/api/workspaces/qa/sending/domains':{items:[{id:'qa-domain',domain:'news.example.test',status:'VERIFIED'}]},
    '/api/workspaces/qa/sending/relays':{items:[]},'/api/workspaces/qa/sending/identities':{items:[]},'/api/workspaces/qa/sending/sender-grants':{enforced:false,items:[]},'/api/workspaces/qa/sending/sender-grants/diagnostics':{enforced:false,checkedJobs:0,wouldBlock:0,items:[]},'/api/workspaces/qa/sending/health':{jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'},
    '/api/workspaces/qa/analytics/overview':{metrics:[],counts:{},states:{},trend:[],providers:[],campaigns:[],pendingChanges:0},'/api/workspaces/qa/analytics/settings':{version:1},'/api/workspaces/qa/analytics/failures':{categories:[],destinations:[],suppressionAudit:[]},
-   '/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
+   '/api/workspaces/qa/billing/entitlements':{methods:{DOMAIN:{name:'Domain Sending',active:true,sources:[{kind:'STANDALONE',product:'DOMAIN'}]},MANAGED:{name:'Managed Sending',active:false,sources:[]},GOOGLE:{name:'Google Sending',active:true,sources:[{kind:'INCLUDED',product:'DOMAIN'}]}}},'/api/workspaces/qa/deliverability/domains':{items:[]},'/api/workspaces/qa/deliverability/diagnostics':{items:[]},'/api/workspaces/qa/deliverability/alerts':{items:[],total:0,page:1,pageSize:25},'/api/workspaces/qa/deliverability/reputation':{domains:[],reports:[],limitations:[]},
   };
   if(!(p in replies))throw Error('Unexpected UI fixture route: '+p);return route.fulfill({json:replies[p]});
  });
@@ -49,7 +49,7 @@ const shots=process.env.UI_SHOTS_DIR,widths=(process.env.UI_SHOT_WIDTHS||'375,76
 for(const theme of ['light','dark'])for(const width of widths)test(`visual ${theme} ${width}px: domains, onboarding modal and contacts`,async({page})=>{
  await page.setViewportSize({width,height:width<700?812:900});await fixture(page,{theme,onboarding:()=>status({senders:[{id:'s1',email:'eshah@news.example.test',verificationStatus:'MAILBOX_CONFIRMED'},{id:'s2',email:'team@news.example.test',verificationStatus:'PENDING'}]})});
  const shot=async(name:string)=>{if(shots)await page.screenshot({path:`${shots}/${theme}-${width}-${name}.png`});};
- await page.goto('/#sending');await expect(page.getByRole('button',{name:'Set up sending domain',exact:true})).toBeVisible();expect(await noOverflow(page)).toBe(true);await shot('1-domains');
+ await page.goto('/#sending');await page.getByRole('tab',{name:'Domain Management',exact:true}).click();await expect(page.getByRole('button',{name:'Set up sending domain',exact:true})).toBeVisible();expect(await noOverflow(page)).toBe(true);await shot('1-domains');
  await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog.getByLabel('Business domain',{exact:true})).toBeVisible();await shot('2-modal-start');
  await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
  const region=dialog.getByRole('region',{name:'Required domain records'});await expect(region).toContainText('DKIM signing key');await region.scrollIntoViewIfNeeded();expect(await noOverflow(page)).toBe(true);await shot('3-modal-records');
@@ -82,7 +82,7 @@ for(const width of [375,768])test(`Contacts ${width}px: search controls fit with
 
 // ---- Domains CTA and onboarding modal ----
 test('Domains: Set up sending domain is the single primary action; Add domain stays secondary',async({page})=>{
- await fixture(page);await page.goto('/#sending');const cta=page.getByRole('button',{name:'Set up sending domain',exact:true});
+ await fixture(page);await page.goto('/#sending');await page.getByRole('tab',{name:'Domain Management',exact:true}).click();const cta=page.getByRole('button',{name:'Set up sending domain',exact:true});
  await expect(cta).toHaveClass(/button-primary/);await expect(page.getByRole('button',{name:'Add domain',exact:true})).toHaveClass(/button-secondary/);
  await expect(page.locator('.sending-heading-actions .button-primary')).toHaveCount(1);const box=await cta.boundingBox();expect(box!.height).toBeGreaterThanOrEqual(38);
  await cta.focus();await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');await expect(cta).toBeFocused();expect(await cta.evaluate(e=>getComputedStyle(e).outlineStyle)).not.toBe('none');
@@ -93,7 +93,7 @@ for(const theme of ['light','dark'])test(`onboarding modal ${theme}: labeled, vi
  await page.setViewportSize({width:1280,height:800});let posts=0;await fixture(page,{theme,onboarding:twoSenders});
  await page.route('**/api/workspaces/qa/sending/onboarding',async route=>{if(route.request().method()!=='POST')return route.fallback();posts++;await new Promise(r=>setTimeout(r,300));return route.fulfill({json:twoSenders()});});
  await page.route('**/api/workspaces/qa/sending/identities/*/verify',()=>{throw Error('UI test must never request a confirmation email')});
- await page.goto('/#sending');await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
+ await page.goto('/#sending');await page.getByRole('tab',{name:'Domain Management',exact:true}).click();await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Set up your sending domain'});
  const input=dialog.getByLabel('Business domain',{exact:true});await expect(input).toHaveAttribute('id','onboarding-domain');await expect(dialog.locator('label[for="onboarding-domain"]')).toHaveText('Business domain');await expect(input).toHaveAttribute('aria-describedby','onboarding-domain-help');await expect(dialog.getByText('Required').first()).toBeVisible();
  const border=await input.evaluate(e=>getComputedStyle(e).borderTopColor);expect(border).toBe(theme==='light'?'rgb(125, 138, 159)':'rgb(91, 108, 136)');
  await input.focus();expect(await input.evaluate(e=>getComputedStyle(e).boxShadow)).not.toBe('none');
@@ -113,7 +113,7 @@ for(const theme of ['light','dark'])test(`onboarding modal ${theme}: labeled, vi
 });
 
 test('onboarding modal 375px: content scrolls inside the sheet without clipping actions',async({page})=>{
- await page.setViewportSize({width:375,height:700});await fixture(page,{theme:'dark'});await page.goto('/#sending');await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');
+ await page.setViewportSize({width:375,height:700});await fixture(page,{theme:'dark'});await page.goto('/#sending');await page.getByRole('tab',{name:'Domain Management',exact:true}).click();await page.getByRole('button',{name:'Set up sending domain',exact:true}).click();const dialog=page.getByRole('dialog');
  await dialog.getByLabel('Business domain',{exact:true}).fill('news.example.test');await dialog.getByRole('button',{name:'Continue with guided setup',exact:true}).click();
  await dialog.getByRole('button',{name:/^Sender email/}).click();const save=dialog.getByRole('button',{name:'Save sender address',exact:true});await save.scrollIntoViewIfNeeded();await expect(save).toBeInViewport();await expect(dialog.getByLabel('From email',{exact:true})).toHaveValue('hello@news.example.test');
  const box=await dialog.boundingBox();expect(box!.y).toBeGreaterThanOrEqual(0);expect(box!.y+box!.height).toBeLessThanOrEqual(701);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);

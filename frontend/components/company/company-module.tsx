@@ -16,6 +16,7 @@ import { AddressesView } from './addresses';
 import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
 import { ContactsView } from './contacts';
+import { BillingView } from '../billing/billing-view';
 import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
@@ -35,14 +36,14 @@ type Detail = {
   profile: { legalName: string; website: string; postalAddress?: string; defaultReplyTo?: string; version?: number } | null;
   me: { role: CompanySummary['role']; isAdmin: boolean; isOwner: boolean };
   access: CompanyAccess;
-  counts?: { members: number; admins: number; domains: number };
+  counts?: { members: number; admins: number; domains: number; seats?: number };
 };
 type Grant = { id: string; companyId: string; companyName: string; reason: string; expiresAt: string; active: boolean; revokedAt: string | null; revokeReason: string | null };
 
 const STORAGE_KEY = 'emailgenz.company.active';
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 
-export function CompanyModule({ onExit }: { onExit?: () => void }) {
+export function CompanyModule({ onExit, checkout }: { onExit?: () => void; checkout?: string }) {
   const [context, setContext] = useState<Context | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeId, setActiveId] = useState('');
@@ -81,7 +82,7 @@ export function CompanyModule({ onExit }: { onExit?: () => void }) {
       <div className="company-actions"><button className="button button-ghost" aria-expanded={joining} onClick={() => setJoining(j => !j)}>{copy.join.title}</button><button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button></div>
     </div>
     {joining && <JoinCompany onJoined={joined} />}
-    {active && <CompanyHome key={active.id} summary={active} staff={context.isPlatformStaff} onChanged={() => load(active.id)} />}
+    {active && <CompanyHome key={active.id} checkout={checkout} summary={active} staff={context.isPlatformStaff} onChanged={() => load(active.id)} />}
   </section>;
 }
 
@@ -163,11 +164,11 @@ function AccessBadge({ access }: { access: CompanyAccess }) {
   return <span className={`badge ${access.active ? 'badge-subscribed' : 'badge-pending'}`}>{label}</span>;
 }
 
-function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; staff: boolean; onChanged: () => void }) {
+function CompanyHome({ summary, staff, onChanged, checkout }: { summary: CompanySummary; staff: boolean; onChanged: () => void; checkout?: string }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
   const [contactList, setContactList] = useState('');
-  const [view, setView] = useState<'overview' | 'campaigns' | 'contacts' | 'lists' | 'domains' | 'addresses' | 'people' | 'policy' | 'activity' | 'reports' | 'audit' | 'settings' | 'staff'>('overview');
+  const [view, setView] = useState<'overview' | 'campaigns' | 'contacts' | 'lists' | 'domains' | 'addresses' | 'people' | 'policy' | 'activity' | 'reports' | 'audit' | 'billing' | 'settings' | 'staff'>(checkout ? 'billing' : 'overview');
   const load = useCallback(async () => { setError(''); try { setDetail(await companyApi<Detail>(`/company/${summary.id}`)); } catch (e) { setError(errorText(e)); } }, [summary.id]);
   useEffect(() => { load(); }, [load]);
   if (error) return <LoadFailed message={error} onRetry={load} />;
@@ -180,7 +181,7 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     { id: 'reports', label: copy.nav.reports },
     ...(!admin && uses.addresses ? [{ id: 'addresses' as const, label: copy.nav.myAddresses }] : [])];
   const configuration: { id: View; label: string }[] = [
-    ...(admin ? [{ id: 'domains' as const, label: copy.nav.domains }, { id: 'addresses' as const, label: copy.nav.addresses }, { id: 'people' as const, label: copy.nav.people }, { id: 'policy' as const, label: copy.nav.policy }, { id: 'activity' as const, label: copy.nav.activity }, { id: 'audit' as const, label: copy.nav.audit }] : []),
+    ...(admin ? [{ id: 'domains' as const, label: copy.nav.domains }, { id: 'addresses' as const, label: copy.nav.addresses }, { id: 'people' as const, label: copy.nav.people }, { id: 'policy' as const, label: copy.nav.policy }, { id: 'activity' as const, label: copy.nav.activity }, { id: 'audit' as const, label: copy.nav.audit }, { id: 'billing' as const, label: copy.nav.billing }] : []),
     { id: 'settings', label: copy.nav.settings }, ...(staff ? [{ id: 'staff' as const, label: copy.nav.staff }] : [])];
   const tab = (v: { id: View; label: string }) => <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>{v.label}</button>;
   return <>
@@ -192,9 +193,9 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
       <div className="company-tab-group" role="group" aria-label={copy.nav.configurationGroup}><span className="company-tab-group-label" aria-hidden="true">{copy.nav.configurationGroup}</span>{configuration.map(tab)}</div>
     </nav>
     {!uses.contacts && <p className="company-hint" role="note">{copy.roleNotes[detail.me.role]}</p>}
-    {!detail.access.active && view !== 'staff' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
+    {!detail.access.active && view !== 'staff' && view !== 'billing' && <div className="company-locked" role="note"><Icon name="shield" /><div><strong>{copy.locked.title}</strong><p>{detail.me.isAdmin ? copy.locked.body : copy.locked.employeeBody}</p>{detail.me.isAdmin && <p><button className="button button-secondary" onClick={() => setView('billing')}>View plans</button></p>}{detail.me.isAdmin && <p className="muted">{copy.locked.contact}</p>}</div></div>}
     {view === 'overview' && (detail.me.isAdmin ? <AdminOverview companyId={summary.id} /> : detail.access.active ? <EmployeeOverview companyId={summary.id} companyName={detail.company.name} onCampaigns={() => setView('campaigns')} /> : <Overview detail={detail} />)}
-    {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} canCreate={uses.createCampaigns} />}
+    {view === 'campaigns' && <CampaignsView key={summary.id} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} canCreate={uses.createCampaigns} onViewPlans={detail.me.isAdmin ? () => setView('billing') : null} />}
     {view === 'contacts' && uses.contacts && <ContactsView key={summary.id + contactList} companyId={summary.id} isAdmin={detail.me.isAdmin} canUsePlan={detail.access.active} initialList={contactList} />}
     {view === 'lists' && uses.contacts && <ListsView companyId={summary.id} canUsePlan={detail.access.active} isAdmin={detail.me.isAdmin} onOpenContacts={id => { setContactList(id); setView('contacts'); }} />}
     {view === 'domains' && detail.me.isAdmin && <DomainsView companyId={summary.id} canUsePlan={detail.access.active && detail.access.features.includes('company.domains')} />}
@@ -204,6 +205,7 @@ function CompanyHome({ summary, staff, onChanged }: { summary: CompanySummary; s
     {view === 'activity' && detail.me.isAdmin && <ActivityView companyId={summary.id} />}
     {view === 'reports' && <ReportsView companyId={summary.id} canExport={uses.exportReports} />}
     {view === 'audit' && detail.me.isAdmin && <AuditView companyId={summary.id} />}
+    {view === 'billing' && detail.me.isAdmin && <BillingView kind="company" id={summary.id} call={companyApi} checkout={checkout} seatsUsed={detail.counts?.seats ?? detail.counts?.members} />}
     {view === 'settings' && <Settings detail={detail} onSaved={async () => { await load(); onChanged(); }} />}
     {view === 'staff' && staff && <StaffGrants companyId={summary.id} onChanged={load} />}
   </>;

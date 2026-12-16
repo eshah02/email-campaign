@@ -1,7 +1,8 @@
 // Sender mailbox confirmation during campaign suspension (opt-in exception).
 // Fully in-memory: no database, no network. Resend is a mocked fetcher.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-Object.assign(process.env,{SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,3).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test'});
+// These tests cover the pre-billing provider gates; the billing retirement of SMTP and customer-key relays is covered in billing-postgres (B17).
+Object.assign(process.env,{BILLING_ENFORCEMENT:'off',SMTP_CREDENTIAL_KEYS:JSON.stringify({qa:Buffer.alloc(32,7).toString('base64')}),SMTP_ACTIVE_KEY_ID:'qa',UNSUBSCRIBE_SIGNING_KEY:Buffer.alloc(32,3).toString('base64'),SENDING_PUBLIC_BASE_URL:'https://campaignos.example.test'});
 const {senderConfirmationOptIn,confirmationSuspension,senderConfirmationBlock}=require('../dist/sending/sender-confirmation');
 const {SendingSetupService}=require('../dist/sending/sending-setup.service');
 const {SendingService}=require('../dist/sending/sending.service');

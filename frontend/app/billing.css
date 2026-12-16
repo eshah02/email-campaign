@@ -1,0 +1,43 @@
+/* Plans & billing, and the sending-method summary in Sending infrastructure. Uses the shared tokens from style.css. */
+.billing { display: grid; gap: 18px; min-width: 0; }
+.billing-loading { padding: 24px; color: var(--text-secondary); }
+.billing-lede { margin: 0; color: var(--text-secondary); max-width: 72ch; }
+.billing-panel { padding: 20px; display: grid; gap: 12px; min-width: 0; }
+.billing-panel h3, .billing-panel h4 { margin: 0; }
+.billing-subhead { margin: 8px 0 0; font-size: 14px; color: var(--text-secondary); }
+.billing-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.billing-note .icon { flex: 0 0 auto; color: var(--amber-text); }
+.billing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.billing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1200px) { .billing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .billing-grid { grid-template-columns: 1fr; } }
+.billing-plan { display: flex; flex-direction: column; gap: 10px; padding: 18px; min-width: 0; background: var(--surface-raised); }
+.billing-plan header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.billing-plan h4 { font-size: 16px; }
+.billing-plan-soon { opacity: .92; border-style: dashed; }
+.billing-price { margin: 0; font-size: 14px; color: var(--text-secondary); }
+.billing-price strong { font-size: 26px; color: var(--text); letter-spacing: -.01em; }
+.billing-summary { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.billing-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.billing-points li { display: flex; gap: 8px; align-items: flex-start; }
+.billing-points .icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; color: var(--green-text); }
+.billing-bonus { padding: 8px 10px; border-radius: 8px; background: var(--green-soft); }
+.billing-members, .billing-seats { margin: 0; font-size: 13px; }
+.billing-plan-action { margin-top: auto; display: grid; gap: 8px; justify-items: start; }
+.billing-plan-action p { margin: 0; font-size: 13px; }
+.billing-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.billing-sources li { display: flex; gap: 8px; align-items: flex-start; color: var(--text-secondary); }
+.billing-sources li.on { color: var(--text); }
+.billing-sources .icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 3px; }
+.billing-sources li.on .icon { color: var(--green-text); }
+.billing-cell-note { display: block; margin-top: 2px; color: var(--text-secondary); }
+.billing-view-plans { margin-top: 8px; }
+.billing .table-wrap { max-width: 100%; overflow-x: auto; }
+/* Sending infrastructure: method summary and explanations. */
+.sending-explainer { max-width: 70ch; color: var(--text); }
+.sending-method-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 900px) { .sending-method-grid { grid-template-columns: 1fr; } }
+.sending-method-card { display: grid; gap: 8px; align-content: start; }
+.sending-method-source { margin: 0; font-weight: 600; }
+.sending-plan-note { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--amber); border-radius: 10px; background: var(--amber-soft); }
+.sending-plan-note .icon { flex: 0 0 auto; color: var(--amber-text); }

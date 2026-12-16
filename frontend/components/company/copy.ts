@@ -33,7 +33,7 @@ export const copy = {
       'Admins see every campaign and report across the company.',
     ],
     start: 'Set up your company',
-    planNote: 'Company Plans are coming soon. You can set up your company now. Sending features unlock with a Company Plan or early access.',
+    planNote: 'You can set up your company now. Sending features unlock with a Company plan (Company Standard or Company Unlimited). The company Owner chooses a plan in the Billing tab.',
   },
 
   wizard: {
@@ -78,7 +78,7 @@ export const copy = {
 
   locked: {
     title: 'Sending features are locked',
-    body: 'Your company is set up, but sending features need a Company Plan. Company Plans are coming soon.',
+    body: 'Your company is set up, but sending features need a Company plan (Company Standard or Company Unlimited). The company Owner can choose one in the Billing tab.',
     contact: 'Want to try it early? Contact EmailGenZ to ask for early access.',
     employeeBody: 'Your company does not have access to sending features yet. Please contact your company admin.',
   },
@@ -92,7 +92,7 @@ export const copy = {
     people: (n: number) => `Up to ${n} people`,
   },
 
-  nav: { sendingGroup: 'Campaign sending', configurationGroup: 'Company configuration', overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
+  nav: { billing: 'Billing', sendingGroup: 'Campaign sending', configurationGroup: 'Company configuration', overview: 'Overview', domains: 'Domains', addresses: 'Sender addresses', myAddresses: 'My addresses', campaigns: 'Campaigns', contacts: 'Contacts', lists: 'Recipient lists', people: 'People', policy: 'Sending rules', activity: 'Activity', reports: 'Reports', audit: 'Audit log', settings: 'Company settings', staff: 'Early access (staff)' },
 
   overview: {
     welcome: (name: string) => `Welcome to ${name}`,
@@ -120,7 +120,7 @@ export const copy = {
     addHelp: 'Only the domain, for example yourcompany.com or mail.yourcompany.com.',
     add: 'Add domain',
     adding: 'Adding…',
-    lockedAdd: 'Adding domains needs a Company Plan or early access.',
+    lockedAdd: 'Adding domains needs a Company Plan.',
     limitReached: 'You have reached your domain limit. Disconnect a domain you no longer use to add another.',
     open: 'Open',
     addresses: (n: number) => `${n} ${n === 1 ? 'address' : 'addresses'}`,
@@ -187,7 +187,7 @@ export const copy = {
     created: 'Address created. Send a confirmation email next.',
     noDomains: 'Connect a company domain first. Addresses can only be created on connected domains.',
     noPostal: 'Add your company mailing address in Company settings first.',
-    locked: 'Creating addresses needs a Company Plan or early access.',
+    locked: 'Creating addresses needs a Company Plan.',
     sharedLabel: 'Shared address',
     personalLabel: (name: string) => `Personal address of ${name}`,
     peopleWithAccess: 'People who can send from it',
@@ -689,7 +689,7 @@ export const copy = {
     downloaded: (name: string) => `Downloaded ${name}.`,
     range: 'Period',
     days: (n: number) => `Last ${n} days`,
-    locked: 'Reports need a Company Plan or early access that includes reports.',
+    locked: 'Reports need a Company Plan.',
     empty: 'No campaigns were sent in this period.',
     campaigns: 'Campaigns sent',
     recipients: 'Recipients',
@@ -732,7 +732,7 @@ export const copy = {
 
   staff: {
     title: 'Early access (staff only)',
-    intro: 'Give a company early access to sending features for testing or a pilot. Early access lasts at most 90 days and is never a paid plan.',
+    intro: 'Give a company early access to sending features for testing or a pilot. Early access lasts at most 90 days and is never a paid plan: campaign sending still needs a paid Company plan while billing is enforced.',
     companyId: 'Company ID',
     reason: 'Reason',
     reasonHelp: 'Required. For example: named pilot customer.',

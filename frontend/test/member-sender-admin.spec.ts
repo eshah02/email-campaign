@@ -62,7 +62,7 @@ async function fixture(page: Page, actor: 'owner' | 'admin' | 'editor', { legacy
 }
 const row = (page: Page, text: string) => page.locator('.member-admin-table tbody tr').filter({ hasText: text });
 const card = (page: Page, email: string) => page.locator('.sending-domain-card').filter({ has: page.getByText(email, { exact: true }) });
-async function openSenders(page: Page) { await page.goto('/#sending'); await page.getByRole('tab', { name: 'Sender identities' }).click(); }
+async function openSenders(page: Page) { await page.goto('/#sending'); await page.getByRole('tab', { name: 'Domain Sending' }).click(); }
 async function noHorizontalScroll(page: Page) { expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0); }
 
 test('owner manages members: role change, suspend, remove with consequences, revoke invitation', async ({ page }) => {

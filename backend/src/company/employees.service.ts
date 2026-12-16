@@ -10,7 +10,7 @@ import { addressStatus } from './addresses.service';
 import { ADMIN_MANAGED_ROLES, SETTINGS_ROLES, companyRole, requireAdmin, requireCompanyFeature, type CompanyContext, type CompanyRole } from './company-access';
 import { CompanyService } from './company.service';
 import { companyCopy } from './copy';
-import { PREVIEW_LIMITS } from './entitlement';
+import { seatLimit } from './entitlement';
 import { CAMPAIGN_USE_ROLES } from '../sending/company-rules';
 import { PERSON_CONTACT_CAP, eligibleSuccessor, lockMemberContacts, moveCampaigns, reassignMember, releaseLockedContacts, resolveLockDuplicates } from './contact-lists';
 import { bad, body, flag, uuid, version, whole } from './validate';
@@ -106,8 +106,10 @@ export class CompanyEmployeesService {
       people,
       invitations: invitations.map((i: any) => ({ id: i.id, email: i.email, role: companyRole(i.role), expiresAt: i.expiresAt, createdAt: i.createdAt, permissions: i.companyTerms ? { canSend: i.companyTerms.canSend, requiresApproval: i.companyTerms.requiresApproval, canSchedule: i.companyTerms.canSchedule, canImportRecipients: i.companyTerms.canImportRecipients, dailyQuota: i.companyTerms.dailyQuota, monthlyQuota: i.companyTerms.monthlyQuota, addresses: i.companyTerms.identityIds.length } : null, cancellable: this.canManageRole(c, i.role) })),
       policy: policy && { defaultCanSend: policy.defaultCanSend, defaultRequiresApproval: policy.defaultRequiresApproval, defaultCanSchedule: policy.defaultCanSchedule, defaultCanImport: policy.defaultCanImport, defaultDailyQuota: policy.defaultDailyQuota, defaultMonthlyQuota: policy.defaultMonthlyQuota },
-      limits, maxPeople: c.entitlement.maxEmployees ?? PREVIEW_LIMITS.maxEmployees,
-      seatsUsed: members.length + invitations.length,
+      limits, maxPeople: seatLimit(c.entitlement),
+      // Seat policy (PR1): the Owner, active members and pending invitations hold seats. Suspended members do not;
+      // reactivating one needs a free seat.
+      seatsUsed: members.filter((m: any) => m.status !== 'SUSPENDED').length + invitations.length,
       canInvite: c.entitlement.active && c.entitlement.features.includes('company.employees'),
     };
   }
@@ -154,8 +156,7 @@ export class CompanyEmployeesService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'workspace-members:' + c.workspaceId}))`;
       const now = new Date();
       if (await tx.invitation.findFirst({ where: { workspaceId: c.workspaceId, email, acceptedAt: null, expiresAt: { gt: now } } })) bad(companyCopy.alreadyInvited, 409, 'ALREADY_INVITED');
-      const seats = await tx.membership.count({ where: { workspaceId: c.workspaceId } }) + await tx.invitation.count({ where: { workspaceId: c.workspaceId, acceptedAt: null, expiresAt: { gt: now } } });
-      if (seats >= (c.entitlement.maxEmployees ?? PREVIEW_LIMITS.maxEmployees)) bad(companyCopy.peopleLimitReached, 409, 'PEOPLE_LIMIT_REACHED');
+      await this.requireSeat(tx, c);
       const created = await tx.invitation.create({ data: { workspaceId: c.workspaceId, email, role, tokenHash: tokenHash(rawToken), expiresAt }, select: { id: true, email: true, role: true, expiresAt: true } });
       await tx.companyInvitationTerms.create({ data: { invitationId: created.id, workspaceId: c.workspaceId, ...terms, identityIds, createdBy: c.userId } });
       await tx.auditEvent.create({ data: { workspaceId: c.workspaceId, actorUserId: c.userId, action: 'company.employee.invited', metadata: { invitationId: created.id, role, ...terms, addresses: identityIds.length } } });
@@ -231,11 +232,22 @@ export class CompanyEmployeesService {
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
 
+  /** Seats in use: the Owner and every other non-suspended member, plus pending invitations. Called under the
+   *  workspace member lock. Refuses when no seat is free, so a downgrade never removes anyone but blocks new
+   *  invitations and reactivations until the company is within its limit. */
+  async seatsInUse(tx: any, workspaceId: string, now = new Date()) {
+    return await tx.membership.count({ where: { workspaceId, status: { not: 'SUSPENDED' } } }) + await tx.invitation.count({ where: { workspaceId, acceptedAt: null, expiresAt: { gt: now } } });
+  }
+  private async requireSeat(tx: any, c: CompanyContext) {
+    const limit = seatLimit(c.entitlement);
+    if (limit !== null && await this.seatsInUse(tx, c.workspaceId) >= limit) bad(companyCopy.peopleLimitReached, 409, 'PEOPLE_LIMIT_REACHED');
+  }
+
   async setStatus(c: CompanyContext, userId: unknown, status: 'ACTIVE' | 'SUSPENDED') {
     requireAdmin(c);
     const target = await this.target(c, userId);
     this.manageable(c, target);
-    await this.translate(() => this.members.setStatus(c.workspaceId, c.userId, target.id, status));
+    await this.translate(() => this.members.setStatus(c.workspaceId, c.userId, target.id, status, status === 'ACTIVE' ? tx => this.requireSeat(tx, c) : undefined));
     await this.company.audit(this.db, c.workspaceId, c.userId, status === 'SUSPENDED' ? 'employee.suspended' : 'employee.reactivated', { userId: target.userId });
     return (await this.list(c)).people.find((p: any) => p.userId === target.userId);
   }
