@@ -98,6 +98,25 @@ test('staging check (D1): provider flags are allowed in staging only with the si
   assert.match(fails(evaluate(safeStaging, { ...production, STAGING_PROVIDER_SIMULATOR: 'true' })).join(), /production STAGING_PROVIDER_SIMULATOR/);
 });
 
+test('staging check (billing): only Stripe test mode, no live mode, override or Managed Sending; no shared Stripe secrets; returns go to the staging frontend', () => {
+  const billing = { BILLING_ENABLED: 'true', STRIPE_SECRET_KEY: 'sk_test_' + 'a'.repeat(30), STRIPE_WEBHOOK_SECRET: 'whsec_' + 'b'.repeat(32), APP_PUBLIC_URL: 'https://staging.emailgenz.example/', MANAGED_SENDING_ENABLED: 'false' };
+  assert.deepEqual(fails(evaluate({ ...safeStaging, ...billing }, production)), []);
+  assert.deepEqual(fails(evaluate({ ...safeStaging, ...billing, STRIPE_SECRET_KEY: 'rk_test_' + 'a'.repeat(30) }, production)), []);
+  const failsWith = (extra, prod = production) => fails(evaluate({ ...safeStaging, ...billing, ...extra }, prod)).join('\n');
+  assert.match(failsWith({ STRIPE_SECRET_KEY: 'sk_live_' + 'a'.repeat(30) }), /STRIPE_SECRET_KEY must be a test-mode key/);
+  assert.match(failsWith({ STRIPE_SECRET_KEY: 'rk_live_' + 'a'.repeat(30) }), /STRIPE_SECRET_KEY must be a test-mode key/);
+  assert.match(failsWith({ BILLING_LIVE_MODE: 'true' }), /BILLING_LIVE_MODE/);
+  assert.match(failsWith({ BILLING_ENFORCEMENT: 'off' }), /BILLING_ENFORCEMENT/);
+  assert.match(failsWith({ MANAGED_SENDING_ENABLED: 'true' }), /MANAGED_SENDING_ENABLED/);
+  assert.match(failsWith({ APP_PUBLIC_URL: 'https://email-campaign-staging.up.railway.app' }), /APP_PUBLIC_URL is the staging frontend/);
+  assert.match(failsWith({ APP_PUBLIC_URL: 'not a url' }), /APP_PUBLIC_URL is the staging frontend/);
+  const shared = failsWith({}, { ...production, ...billing, APP_PUBLIC_URL: 'https://app.emailgenz.example' });
+  assert.match(shared, /STRIPE_SECRET_KEY differs/); assert.match(shared, /STRIPE_WEBHOOK_SECRET differs/);
+  // A live key is reported without its value.
+  const printed = JSON.stringify(evaluate({ ...safeStaging, ...billing, STRIPE_SECRET_KEY: 'sk_live_' + 'z'.repeat(30) }, production));
+  assert.equal(printed.includes('z'.repeat(30)), false, 'a key value was printed');
+});
+
 const run = (name, status, conclusion, started_at = '2026-11-29T10:00:00Z') => ({ name, status, conclusion, started_at });
 test('deploy gate: allows only when every required job succeeded on the commit', () => {
   assert.equal(decide(REQUIRED.map(n => run(n, 'completed', 'success'))).ok, true);

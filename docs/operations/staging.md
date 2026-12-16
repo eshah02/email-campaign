@@ -57,7 +57,7 @@ any provider key.
 ### Mandatory safety check before every staging deploy
 
 ```powershell
-node backend/scripts/ops/staging-env-check.cjs --project <railway project id> --staging staging --production production
+node backend/scripts/ops/staging-env-check.cjs --project <railway project id>
 ```
 
 The check reads both environments into memory and prints only rule names and variable names. It
@@ -68,7 +68,12 @@ exits non-zero (**UNSAFE**) if staging:
 - holds the managed-sending key;
 - allows open registration;
 - shares any secret, origin or database with production;
-- has any other value of 16 or more characters copied verbatim from production.
+- has any other value of 16 or more characters copied verbatim from production;
+- holds a live Stripe key, or sets `BILLING_LIVE_MODE`, `BILLING_ENFORCEMENT` or `MANAGED_SENDING_ENABLED=true`;
+- shares `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` or `APP_PUBLIC_URL` with production;
+- has an `APP_PUBLIC_URL` that isn't the staging frontend (`APP_ORIGIN`).
+
+It reads the staging service `email-campaign-staging` and the production service `email-campaign` by default.
 
 A duplicated production environment fails it on more than a dozen points (unit-tested).
 
@@ -80,18 +85,69 @@ A duplicated production environment fails it on more than a dozen points (unit-t
   then invite other test members from the app.
 - Store the test account passwords in the password manager under **EmailGenZ staging**.
 
-## Vercel (needs Vercel project access)
+## Staging frontend: a separate Vercel project (owner decision 2026-12-17)
 
-1. Create a Git branch `staging`; Vercel builds a preview for it with a stable branch URL.
-2. In Vercel project settings, under Environment Variables, add `API_PROXY_ORIGIN` = the staging
-   backend's Railway URL, scoped to **Preview** for branch `staging` only. Production keeps its
-   own value.
-3. Set the staging backend's `APP_ORIGIN` and `CORS_ORIGIN` to that branch URL.
-4. Keep Vercel Deployment Protection on for previews, so staging is not public.
+The production Vercel project builds production only (previews are skipped), so staging has its
+own Vercel project. Production's Vercel project and its settings are never touched.
 
-All other preview deployments keep pointing at production's API (Vercel default). They are
-**not** staging; use only the `staging` branch URL for testing.
+| Setting | Value |
+| --- | --- |
+| Project | New project, for example `emailgenz-staging`, imported from the same GitHub repository `eshah02/email-campaign` |
+| Root Directory | `frontend` |
+| Framework preset | Next.js (build `next build`, default install and output) |
+| Node.js version | 24.x (CI uses 24.18.0) |
+| Production Branch | `staging`: a Git branch that is moved on purpose to the commit being staged (fast-forward to `main`, or to a feature branch before it merges). Merges to `main` don't change the staging frontend. |
+| Environment variable | `API_PROXY_ORIGIN` = `https://email-campaign-staging-staging.up.railway.app` (Production scope of the **staging** project; Preview too, if previews are kept) |
+| Ignored Build Step | "Only build production" (one build per move of `staging`) |
+| Deployment Protection | **Standard**: previews protected, the staging project's production address public. "All deployments" would block Stripe's webhook and its return to the app. Access is limited by the app instead: `AUTH_REGISTRATION_MODE=allowlist`. |
+| Domain | the project's `*.vercel.app` address (or a staging subdomain); this is the **staging app origin** |
 
+The frontend reads no other variable at build or run time. `/api/*` is rewritten server-side to
+`API_PROXY_ORIGIN`, so the browser only ever talks to the staging app origin: the session cookie
+(`saas_session`, HttpOnly, Secure, SameSite=Lax, host-only) belongs to that origin, and no CORS
+is involved. The API refuses state-changing requests whose `Origin` isn't exactly `APP_ORIGIN`.
+
+When the staging app origin is known, set it on the staging backend (Railway, staging only) in
+`APP_ORIGIN`, `APP_URL`, `PUBLIC_APP_URL`, `CORS_ORIGIN`, `SENDING_PUBLIC_BASE_URL` and
+`APP_PUBLIC_URL`. They previously pointed at a branch preview of the production project, which
+no longer builds.
+
+The backend staging service deploys from `main`. To stage the backend independently of
+production as well, set the **staging service's** source branch to `staging` (a setting on the
+staging service only).
+
+## Billing on staging (Stripe test mode)
+
+Use a separate Stripe **sandbox** for staging, so its products, customers and webhooks never mix
+with any other environment. In it:
+
+1. Create five products, each with one recurring monthly USD price: Google $10, Domain $20,
+   Managed $30, Company Standard $50, Company Unlimited $100.
+2. Add a webhook endpoint `https://<staging app origin>/api/webhooks/billing/stripe` with the 12
+   events in [docs/billing/billing-core.md](../billing/billing-core.md#webhook-events-to-enable).
+   It goes through the staging frontend because the readiness check expects
+   `APP_PUBLIC_URL` + `/api/webhooks/billing/stripe`.
+3. Customer portal: payment methods, invoices, cancellation at period end, switching only between
+   the two Company prices.
+4. Copy the sandbox's secret key (`sk_test_…`), the endpoint's signing secret and the five price
+   IDs straight into Railway. Never into chat or Git.
+
+Staging billing variables (Railway, staging only):
+
+| Variable | Staging value |
+| --- | --- |
+| `BILLING_ENABLED` | `true` |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | From the staging sandbox |
+| `STRIPE_PRICE_GOOGLE`, `STRIPE_PRICE_DOMAIN`, `STRIPE_PRICE_MANAGED`, `STRIPE_PRICE_COMPANY_STANDARD`, `STRIPE_PRICE_COMPANY_UNLIMITED` | The sandbox price IDs |
+| `APP_PUBLIC_URL` | The staging app origin |
+| `DOMAIN_DAILY_SEND_LIMIT`, `DOMAIN_MONTHLY_SEND_LIMIT`, `COMPANY_DAILY_SEND_LIMIT`, `COMPANY_MONTHLY_SEND_LIMIT` | Small test values (production numbers remain an owner decision) |
+| `RESEND_DOMAIN_CAPACITY` | A test value; staging's domain setup runs against the provider simulator |
+| `MANAGED_SENDING_ENABLED` | `false` |
+| `COMPANY_MODULE_ENABLED` | `true`, to test Company plans |
+| `PLATFORM_ADMIN_USER_IDS` | The staging staff account's user id, for the read-only readiness and activation checks |
+| `BILLING_SENDING_ACTIVATED` | Unset until the activation check passes; then `true` **on staging only** to open checkout. `CAMPAIGN_SENDING_SUSPENDED=true` still blocks every send. |
+
+Never set on staging: `BILLING_LIVE_MODE`, `BILLING_ENFORCEMENT`, a live key.
 ## Setup steps (each needs owner approval)
 
 1. `railway environment new staging` (empty), then add a Postgres service (template
@@ -100,7 +156,7 @@ All other preview deployments keep pointing at production's API (Vercel default)
 3. Run `staging-env-check.cjs` and continue only on **SAFE**.
 4. Deploy the current production commit (`c74b67f`) to staging. The pre-deploy step creates the
    schema on the empty database.
-5. Configure Vercel as above.
+5. Configure the staging Vercel project as above.
 6. Acceptance:
    - `GET <staging>/api/health` returns `{"ok":true}`;
    - an owner signs in;
