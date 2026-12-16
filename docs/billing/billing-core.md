@@ -321,7 +321,16 @@ Every step needs the owner's approval. Changing Railway variables is a productio
 
 **Never change a `STRIPE_PRICE_*` value while any subscriber is on the old price.** Every subscription on the old price would stop counting at its next Stripe event (`UNKNOWN_PRICE`, sending stops), and the customer couldn't buy again either: the old subscription still blocks a duplicate purchase through its EmailGenZ product metadata.
 
-To change a plan's price in Stripe: add the new price, move every subscription to it in Stripe, confirm none remain on the old price, and only then update the variable. Until then, keep the old price ID configured.
+**Changing a plan's price (planned migration).** EmailGenZ recognises exactly one Stripe price per plan (`STRIPE_PRICE_*`). There is no order of steps that avoids a short interruption: a subscription moved to the new price before the variable changes is not recognised (`UNKNOWN_PRICE`), and one still on the old price after the variable changes isn't either. Each affected workspace stops sending until it is re-read from Stripe with the new configuration active. No money is at risk, and nothing is charged twice. Plan it for a quiet period, with the owner's approval (changing the variable is a production change):
+
+1. Create the new price in Stripe (test mode first). Leave `STRIPE_PRICE_*` unchanged.
+2. Move each subscription to the new price in Stripe. From that moment its workspace's sending stops (`UNKNOWN_PRICE`, audited as `billing.subscription.revoked`); this is the expected temporary interruption.
+3. Confirm no subscription remains on the old price.
+4. Set `STRIPE_PRICE_*` to the new price and redeploy. Run the activation check: every price must match.
+5. **Recovery:** for every moved workspace, re-read it from Stripe: the workspace Owner presses **Refresh from Stripe** (`POST …/billing/sync`), or the next Stripe event for the subscription does it. Its access returns at once. Staff can list the affected workspaces from the `billing.subscription.revoked` audit entries with reason `UNKNOWN_PRICE`.
+6. Resume any campaign jobs that paused meanwhile. Nothing resumes or resends automatically.
+
+Until step 4, keep the old price ID configured.
 
 ### The migration times out on a lock
 

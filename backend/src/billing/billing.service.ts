@@ -257,8 +257,16 @@ export class BillingService {
         // as it has happened; both use fixed idempotency keys, so a retry repeats nothing.
         if (d.invoiceId) {
           const inv: any = await this.stripe().invoices.retrieve(d.invoiceId);
+          // Cancellation goes ahead only from an invoice that is explicitly open, uncollectible or already void. Any
+          // other state (paid, because a payment succeeded since the re-check; draft; anything unrecognised) means the
+          // payment state changed: nothing is voided or cancelled, and the customer gets "payment in progress".
+          if (!['open', 'uncollectible', 'void'].includes(inv?.status)) {
+            const status = String(inv?.status ?? 'unknown').slice(0, 40);
+            await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_invoice_changed', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned, invoiceStatus: status } });
+            return inProgress(u, 'INVOICE_' + status.toUpperCase());
+          }
           // An uncollectible invoice can still be paid on its hosted page, so it is voided as well.
-          if (inv?.status === 'open' || inv?.status === 'uncollectible') {
+          if (inv.status === 'open' || inv.status === 'uncollectible') {
             try {
               await this.stripe().invoices.voidInvoice(d.invoiceId, {}, { idempotencyKey: 'emailgenz-abandoned-invoice-' + d.invoiceId });
             } catch (e: any) {

@@ -707,7 +707,7 @@ test('Reports explain when the plan does not include them; employees have no adm
  const s=await fixture(page,{companies:[{id:CID,name:'Acme',role:'ADMIN',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}],
   domainApi:async(m,p)=>p===`/api/company/${CID}/reports`?{status:403,json:{code:'COMPANY_PLAN_REQUIRED',message:'This needs an active Company Plan.'}}:null});
  await page.goto('/#company');await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Reports'}).click();
- await expect(page.getByText('Reports need a Company Plan or early access that includes reports.')).toBeVisible();
+ await expect(page.getByText('Reports need a Company Plan.')).toBeVisible();
  expect(s.errors).toEqual([]);
  const page2=await page.context().newPage();
  const s2=await fixture(page2,{companies:[{id:CID,name:'Acme',role:'CAMPAIGN_MANAGER',isAdmin:false,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
