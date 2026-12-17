@@ -108,12 +108,16 @@ These rules hold in every state:
 
 ### Production pilot (test accounts only)
 
-To test on production without opening plans or Company & Team to every customer, leave `BILLING_SENDING_ACTIVATED` and `COMPANY_MODULE_ENABLED` unset and list the test accounts:
+To test the purchase journey on production with Stripe test mode, leave `BILLING_SENDING_ACTIVATED` unset and list the test accounts in `BILLING_PILOT_USER_IDS` (user UUIDs, comma or space separated):
 
-- `BILLING_PILOT_WORKSPACE_IDS`: workspace UUIDs (comma or space separated) that may open Checkout, the portal and Refresh, and whose plans count at dispatch. Every other workspace keeps `BILLING_NOT_ACTIVATED`. Honoured only with a `sk_test_`/`rk_test_` key, `BILLING_LIVE_MODE` not `true`, and a complete activation configuration. A company workspace must be listed by its own id.
-- `COMPANY_MODULE_PILOT_USER_IDS`: user UUIDs that see and use Company & Team (create, open, join by invitation). A company dispatch also needs every active Owner of the company and the sender listed. Ignored with a live key or `BILLING_LIVE_MODE=true`.
+- Only listed users can open Checkout (including buying a company). Everyone else gets `BILLING_NOT_ACTIVATED` ("Plans are not on sale yet").
+- A workspace whose active Owners are all listed follows the plan rules at dispatch; every other workspace keeps `BILLING_NOT_ACTIVATED`.
+- Each subscription records Stripe's `livemode`. A test-mode subscription grants access only in such a pilot workspace (or in an activated test environment). It never grants anything to an ordinary customer, and none counts once a live key is set.
+- Honoured only with a `sk_test_`/`rk_test_` key, `BILLING_LIVE_MODE` not `true`, a complete activation configuration, and activation off. It never lifts the global sending suspension, Managed Sending, or the retirement of own SMTP and provider keys.
 
-Neither list changes roles, the global sending suspension (checked first and separately), Managed Sending, or the retirement of own SMTP and provider keys. Before going live, remove both lists and delete the test-mode billing rows (`BillingCustomer`, `Subscription`) of the pilot workspaces.
+**Keep `CAMPAIGN_SENDING_SUSPENDED=true` while the list is set.** Pilot workspaces skip `BILLING_NOT_ACTIVATED`, so lifting the suspension would let them send real email on test-mode plans. Remove the list first.
+
+Before going live, remove the list. The test-mode rows then stop counting on their own; delete them anyway (`BillingCustomer`, `Subscription`, and any `CompanyPurchase` still `PENDING`).
 
 ### Development-only override
 
@@ -125,6 +129,8 @@ Neither list changes roles, the global sending suspension (checked first and sep
 When it's ignored, the staff readiness check reports it as a blocker. The isolated PostgreSQL runner sets it for the older suites. The billing suite, and the billing tests in `domain-onboarding-postgres`, run with enforcement on.
 
 ## Company & Team
+
+**Buying a company.** Company & Team is open to every signed-in user (`COMPANY_MODULE_ENABLED=false` is only an emergency off switch). A customer creates a company by buying a Company plan: `POST /api/company/purchase` creates a hidden company with **no members** and a `CompanyPurchase` (PENDING), then opens Checkout. When the verified webhook (or the purchaser's `POST /api/company/purchases/:id/refresh`) shows the Company plan paid, the buyer becomes Owner in the same transaction. This happens only if the paid subscription was bought by that user, and test-mode only for pilot users. A guarded PENDING → ACTIVATED update means repeated or concurrent webhooks cannot add a second Owner. An unpaid, failed or abandoned first payment leaves the purchase pending; buying again reuses it. Direct creation without a plan (`POST /api/company`) is for EmailGenZ staff only.
 
 - A paid Company plan is the `PLAN` source of the company entitlement. It provides:
   - every company feature;
@@ -268,7 +274,8 @@ Values are never committed or shared in chat.
 | Where | Variable | Notes |
 |---|---|---|
 | Railway | `BILLING_SENDING_ACTIVATED` | Unset (default): billed campaign sending is off, every send is refused, and Checkout is closed. `true` only after the activation check passes and the owner approves; it also opens Checkout. |
-| Railway | `BILLING_ENABLED` | `true` enables the portal and invoices. Checkout also needs `BILLING_SENDING_ACTIVATED=true`. |
+| Railway | `BILLING_ENABLED` | `true` enables the portal and invoices. Checkout also needs `BILLING_SENDING_ACTIVATED=true`, or a user listed in `BILLING_PILOT_USER_IDS` (Stripe test mode). |
+| Railway | `BILLING_PILOT_USER_IDS` | Test accounts (user UUIDs) that may buy while activation is off. See [Production pilot](#production-pilot-test-accounts-only). |
 | Railway | `STRIPE_SECRET_KEY` | `sk_test_…` (or a restricted `rk_test_…`). A live key is refused unless `BILLING_LIVE_MODE=true`, which is not approved. |
 | Railway | `STRIPE_WEBHOOK_SECRET` | `whsec_…` of the endpoint below. |
 | Railway | `STRIPE_PRICE_GOOGLE`, `STRIPE_PRICE_DOMAIN`, `STRIPE_PRICE_MANAGED`, `STRIPE_PRICE_COMPANY_STANDARD`, `STRIPE_PRICE_COMPANY_UNLIMITED` | Test-mode monthly USD prices: $10, $20, $30, $50 and $100. |

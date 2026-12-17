@@ -194,32 +194,35 @@ test('dispatch check: no switch state allows legacy or subscription-free sending
     assert.deepEqual((await E.billingDispatchCheck(tx({binding:{phase:'ACTIVE'},subs:paid}),job('RESEND'))).errors,['BILLING_NOT_ACTIVATED']);
   }finally{for(const k of Object.keys(process.env))if(!(k in saved))delete process.env[k];Object.assign(process.env,saved);}
 });
-test('production pilot: only listed workspaces/users, only with a TEST key and complete configuration, never once activated',async()=>{
-  const W='0b6f1c2e-1111-4222-8333-944455556666',X='0b6f1c2e-1111-4222-8333-944455557777',U='5a5a5a5a-1111-4222-8333-944455556666';
-  const P={...READY,BILLING_PILOT_WORKSPACE_IDS:' '+W.toUpperCase()+',junk;'+W+'x'};
-  assert.deepEqual([...A.idList('a, '+W+'  '+X.toUpperCase()+',,')],[W,X],'UUIDs only, case-insensitive');
-  assert.equal(A.activationState(P,W).state,'PILOT');assert.equal(A.activationState(P,W).blockCode,null);
-  assert.equal(A.activationState(P,X).blockCode,'BILLING_NOT_ACTIVATED','unlisted workspace');
-  assert.equal(A.activationState(P).blockCode,'BILLING_NOT_ACTIVATED','global state is unchanged');
-  assert.equal(A.activationState(P,null).blockCode,'BILLING_NOT_ACTIVATED');
-  assert.equal(A.onSaleFor(W,P),true);assert.equal(A.onSaleFor(X,P),false);assert.equal(A.onSaleFor(W,READY),false,'no list: nobody');
+test('production pilot: only listed users buy, only with a TEST key and complete configuration; test-mode subscriptions never reach ordinary customers',async()=>{
+  const U='5a5a5a5a-1111-4222-8333-944455556666',V='5a5a5a5a-1111-4222-8333-944455557777',W='0b6f1c2e-1111-4222-8333-944455556666';
+  const P={...READY,BILLING_PILOT_USER_IDS:' '+U.toUpperCase()+',junk;'+U+'x'};
+  assert.deepEqual([...A.idList('a, '+U+'  '+V.toUpperCase()+',,')],[U,V],'UUIDs only, case-insensitive');
+  assert.equal(A.onSaleFor(U,P),true);assert.equal(A.onSaleFor(V,P),false,'unlisted user');assert.equal(A.onSaleFor(null,P),false);
+  assert.equal(A.onSaleFor(U,READY),false,'no list: nobody');assert.equal(A.activationState(P).blockCode,'BILLING_NOT_ACTIVATED','global state unchanged');
   for(const bad of [{STRIPE_SECRET_KEY:'sk_live_abcdefghijkl'},{STRIPE_SECRET_KEY:'sk_live_abcdefghijkl',BILLING_LIVE_MODE:'true'},{BILLING_LIVE_MODE:'true'},{STRIPE_SECRET_KEY:''},{STRIPE_WEBHOOK_SECRET:''},{MANAGED_SENDING_ENABLED:'true'},{DOMAIN_DAILY_SEND_LIMIT:''}])
-    assert.equal(A.activationState({...P,...bad},W).blockCode,'BILLING_NOT_ACTIVATED',JSON.stringify(bad));
-  // Once activated the list is irrelevant: everyone follows the normal rules (incomplete still blocks everyone).
-  assert.equal(A.activationState({...P,BILLING_SENDING_ACTIVATED:'true'},X).state,'ACTIVE');
-  assert.equal(A.activationState({...P,BILLING_SENDING_ACTIVATED:'true',STRIPE_WEBHOOK_SECRET:''},W).blockCode,'BILLING_ACTIVATION_INCOMPLETE');
-  // Company module pilot
-  const CE=require('../dist/company/entitlement.js');
-  const CP={STRIPE_SECRET_KEY:'sk_test_abcdefghijkl',COMPANY_MODULE_PILOT_USER_IDS:U.toUpperCase()};
-  assert.equal(CE.companyModuleEnabledFor(U,CP),true);assert.equal(CE.companyModuleEnabledFor(W,CP),false);assert.equal(CE.companyModuleEnabledFor(null,CP),false);
-  assert.equal(CE.companyModuleEnabledFor(U,{COMPANY_MODULE_PILOT_USER_IDS:U}),true,'no billing key needed for the company module');
-  for(const bad of [{STRIPE_SECRET_KEY:'sk_live_abcdefghijkl'},{BILLING_LIVE_MODE:'true'}])assert.equal(CE.companyModuleEnabledFor(U,{...CP,...bad}),false,JSON.stringify(bad));
-  assert.equal(CE.companyModuleEnabledFor(W,{COMPANY_MODULE_ENABLED:'true'}),true,'global switch unchanged');
+    assert.equal(A.onSaleFor(U,{...P,...bad}),false,JSON.stringify(bad));
+  assert.equal(A.onSaleFor(V,{...P,BILLING_SENDING_ACTIVATED:'true'}),true,'activated: on sale to everyone');
+  // A pilot workspace: every active Owner listed.
   const db=owners=>({membership:{findMany:async()=>owners.map(userId=>({userId}))}});
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([U]),W,U,CP),true);
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([U]),W,null,CP),true);
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([U]),W,X,CP),false,'sender not listed');
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([U,X]),W,U,CP),false,'an Owner not listed');
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([]),W,U,CP),false,'no owner');
-  assert.equal(await CE.companyModuleEnabledForWorkspace(db([U]),W,U,{...CP,STRIPE_SECRET_KEY:'sk_live_abcdefghijkl'}),false);
+  assert.equal(await A.billingPilotWorkspace(db([U]),W,P),true);
+  assert.equal(await A.billingPilotWorkspace(db([U,V]),W,P),false,'an Owner not listed');
+  assert.equal(await A.billingPilotWorkspace(db([]),W,P),false,'no Owner (a pending company)');
+  assert.equal(await A.billingPilotWorkspace(db([U]),W,{...P,STRIPE_SECRET_KEY:'sk_live_abcdefghijkl',BILLING_LIVE_MODE:'true'}),false);
+  assert.equal(await A.workspaceActivationBlock(db([U]),W,P),null);assert.equal(await A.workspaceActivationBlock(db([V]),W,P),'BILLING_NOT_ACTIVATED');
+  assert.equal(await A.workspaceActivationBlock(db([U]),W,{...P,STRIPE_WEBHOOK_SECRET:''}),'BILLING_NOT_ACTIVATED','incomplete configuration');
+  // Test-mode subscriptions: honoured in pilot workspaces (or an activated test environment) only; never with a live key.
+  const test={id:'t',livemode:false},live={id:'l',livemode:true};
+  const ids=rows=>rows.map(r=>r.id);
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([U]),W,[test,live],P)),['t','l']);
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([V]),W,[test,live],P)),['l'],'ordinary customer: test row ignored');
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([U]),W,[test],{...P,STRIPE_SECRET_KEY:'sk_live_abcdefghijkl',BILLING_LIVE_MODE:'true'})),[],'live key: no test row counts');
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([U]),W,[test],{...P,STRIPE_SECRET_KEY:''})),[],'no key: no test row counts');
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([V]),W,[test],{...READY,BILLING_SENDING_ACTIVATED:'true'})),['t'],'activated test environment');
+  assert.equal(E.testPurchaseHonoured(U,P),true);assert.equal(E.testPurchaseHonoured(V,P),false);
+  assert.equal(E.testPurchaseHonoured(U,{...P,STRIPE_SECRET_KEY:'sk_live_abcdefghijkl',BILLING_LIVE_MODE:'true'}),false);
+  // Go-live: billing activated with an approved live key. Test-mode rows and test purchases never count for anyone.
+  const GOLIVE={...READY,STRIPE_SECRET_KEY:'sk_live_abcdefghijkl',BILLING_LIVE_MODE:'true',BILLING_SENDING_ACTIVATED:'true',BILLING_PILOT_USER_IDS:U};
+  assert.deepEqual(ids(await E.honouredSubscriptions(db([U]),W,[test,live],GOLIVE)),['l'],'activated live: only live rows');
+  assert.equal(E.testPurchaseHonoured(U,GOLIVE),false,'activated live: a test purchase makes nobody Owner');
 });

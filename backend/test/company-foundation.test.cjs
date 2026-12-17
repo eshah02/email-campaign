@@ -12,8 +12,9 @@ test('R-13: staff sender confirmation is testing-only and refused in production 
   assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',RAILWAY_ENVIRONMENT_NAME:' Production '}),'PRODUCTION','case and spaces');
   assert.equal(f({COMPANY_STAFF_SENDER_CONFIRMATION:'true',NODE_ENV:'production'}),'PRODUCTION','a production process that cannot prove it is not production is refused');
 });
-test('module switch is off unless COMPANY_MODULE_ENABLED is exactly true',()=>{
-  assert.equal(E.companyModuleEnabled({}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'1'}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'TRUE'}),false);assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:'true'}),true);
+test('Company & Team is on for every signed-in user; COMPANY_MODULE_ENABLED=false is the off switch',()=>{
+  for(const v of [undefined,'','true','1','TRUE'])assert.equal(E.companyModuleEnabled(v===undefined?{}:{COMPANY_MODULE_ENABLED:v}),true,String(v));
+  for(const v of ['false','FALSE',' false '])assert.equal(E.companyModuleEnabled({COMPANY_MODULE_ENABLED:v}),false,v);
 });
 
 test('entitlement resolves only an unrevoked grant inside its window and drops unknown features',async()=>{

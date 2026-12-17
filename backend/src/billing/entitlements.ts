@@ -1,4 +1,5 @@
-import { activationState, developmentProcess } from './activation';
+import { activationState, billingPilotUser, billingPilotWorkspace, developmentProcess, workspaceActivationBlock } from './activation';
+import { liveModeAllowed, stripeKeyMode } from './stripe-client';
 import { BILLING_PRODUCTS, COMPANY_PRODUCTS, METHOD_PLAN, PLANS, SENDING_METHODS, sendingCaps, type BillingProduct, type SendingMethod } from './catalog';
 
 // Entitlements are calculated from subscription rows at every check and are never stored. Each sending method
@@ -15,6 +16,7 @@ export type SubscriptionRow = {
   endedAt?: Date | null;
   cancelAtPeriodEnd?: boolean;
   cancelAt?: Date | null;
+  livemode?: boolean;
 };
 
 export type EntitlementSource = { kind: 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS'; product: BillingProduct | null; subscriptionId: string | null };
@@ -72,8 +74,29 @@ export function calculateEntitlements(subs: SubscriptionRow[], now = new Date())
   };
 }
 
+const ROW_SELECT = { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true, livemode: true } as const;
+
+/** Stripe test mode is never real money, so a test-mode subscription grants access only while billing runs in test
+ *  mode (a test key, live mode not allowed) AND either billed sending is activated (a test environment) or the
+ *  workspace is a pilot workspace (every Owner a listed BILLING_PILOT_USER_IDS user). Ordinary production customers
+ *  never get access from a test-mode subscription, and no test-mode subscription counts once a live key is set.
+ *  Live-mode subscriptions are unaffected. The development-only override (no enforcement) keeps every row. */
+export async function honouredSubscriptions<T extends SubscriptionRow>(db: any, workspaceId: string, rows: T[], env: NodeJS.ProcessEnv = process.env): Promise<T[]> {
+  if (!billingEnforced(env) || rows.every(r => r.livemode === true)) return rows;
+  const testBilling = stripeKeyMode(env) === 'TEST' && !liveModeAllowed(env);
+  const ok = testBilling && (activationState(env).activated || await billingPilotWorkspace(db, workspaceId, env));
+  return ok ? rows : rows.filter(r => r.livemode === true);
+}
+
+/** May a test-mode purchase by this user create a company (and make them its Owner)? Same rule as above, by user. */
+export function testPurchaseHonoured(userId: string | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!billingEnforced(env)) return true;
+  if (stripeKeyMode(env) !== 'TEST' || liveModeAllowed(env)) return false;
+  return activationState(env).activated || billingPilotUser(userId, env);
+}
+
 export async function workspaceSubscriptions(db: any, workspaceId: string): Promise<SubscriptionRow[]> {
-  return db.subscription.findMany({ where: { workspaceId, product: { not: null } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true } });
+  return honouredSubscriptions(db, workspaceId, await db.subscription.findMany({ where: { workspaceId, product: { not: null } }, select: ROW_SELECT }));
 }
 
 export async function resolveBillingEntitlements(db: any, workspaceId: string, now = new Date()): Promise<BillingEntitlements> {
@@ -82,8 +105,8 @@ export async function resolveBillingEntitlements(db: any, workspaceId: string, n
 
 /** Paid company plan for a company workspace, if any (used by the Company & Team entitlement). */
 export async function companyPlan(db: any, workspaceId: string, now = new Date()) {
-  const subs = await db.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } }, select: { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true } });
-  return calculateEntitlements(subs, now).company;
+  const subs = await db.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } }, select: ROW_SELECT });
+  return calculateEntitlements(await honouredSubscriptions(db, workspaceId, subs), now).company;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -150,8 +173,9 @@ export async function billingDispatchCheck(tx: any, job: any, checkQuota = true)
   if (method === null || !billingEnforced()) return { errors: [], method, buckets: [] };
   if (method === 'LEGACY') return { errors: ['LEGACY_CONNECTION_RETIRED'], method, buckets: [] };
   // H1: until the owner activates billed sending (and its configuration is complete) nothing real is sent.
-  const activation = activationState(process.env, job.workspaceId);
-  if (activation.blockCode) return { errors: [activation.blockCode], method, buckets: [] };
+  // Pilot workspaces (every Owner a listed BILLING_PILOT_USER_IDS user, Stripe test mode only) follow the plan rules.
+  const block = await workspaceActivationBlock(tx, job.workspaceId);
+  if (block) return { errors: [block], method, buckets: [] };
   const ent = await resolveBillingEntitlements(tx, job.workspaceId);
   if (!ent.methods[method].active) return { errors: [SUBSCRIPTION_REQUIRED_CODES[method]], method, buckets: [] };
   const errors: string[] = [];

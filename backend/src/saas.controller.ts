@@ -161,7 +161,7 @@ export class SaaSController {
     if (!invite || invite.acceptedAt || invite.expiresAt < new Date() || !user || invite.email!==user.email) fail(400,'Invalid, expired or mismatched invitation');
     // Activation review D1: joining a company is part of Company Campaign Sending, so a company invitation cannot be
     // used while the module is switched off. The invitation is not used up and works again (until it expires) once it is on.
-    if ((await this.db.workspace.findUnique({where:{id:invite.workspaceId},select:{kind:true}}))?.kind==='COMPANY') requireModule(sub);
+    if ((await this.db.workspace.findUnique({where:{id:invite.workspaceId},select:{kind:true}}))?.kind==='COMPANY') requireModule();
     // Transaction ensures that concurrent acceptance doesn't grant extra memberships.
     const applied=await this.db.$transaction(async tx=>{
       const updated=await tx.invitation.updateMany({where:{id:invite.id,acceptedAt:null,expiresAt:{gt:new Date()}},data:{acceptedAt:new Date()}});

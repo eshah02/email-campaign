@@ -4,8 +4,10 @@ import { Database } from '../database';
 import { isPlatformAdmin } from '../sending/sending-policy';
 import { companyCopy } from './copy';
 import { companyContext, companyRole, requireAdmin, requireModule, type CompanyContext } from './company-access';
-import { COMPANY_FEATURES, PREVIEW_LIMITS, companyModuleEnabledFor, entitlementSummary, resolveEntitlement } from './entitlement';
+import { COMPANY_FEATURES, PREVIEW_LIMITS, companyModuleEnabled, entitlementSummary, resolveEntitlement } from './entitlement';
 import { bad, body, optionalEmail, text, uuid, version, website, whole } from './validate';
+import { developmentOverrideActive, onSaleFor } from '../billing/activation';
+import type { BillingProduct } from '../billing/catalog';
 
 const MAX_OWNED_COMPANIES = 5;
 const DAY = 24 * 60 * 60 * 1000;
@@ -23,27 +25,69 @@ export class CompanyService {
   /** What the Company Campaign Sending tab shows: availability, the caller's companies and their access state. */
   async overview(userId: string) {
     const staff = isPlatformAdmin(userId);
-    if (!companyModuleEnabledFor(userId)) return { enabled: false, isPlatformStaff: staff, companies: [] };
+    if (!companyModuleEnabled()) return { enabled: false, isPlatformStaff: staff, onSale: false, canCreateDirectly: false, companies: [], pending: [] };
     const memberships = await this.db.membership.findMany({ where: { userId, status: 'ACTIVE', workspace: { kind: 'COMPANY' } }, select: { role: true, workspace: { select: { id: true, name: true, createdAt: true } } }, orderBy: { joinedAt: 'asc' } });
     const companies = await Promise.all(memberships.map(async (m: any) => {
       const role = companyRole(m.role);
       return { id: m.workspace.id, name: m.workspace.name, role, isAdmin: role === 'OWNER' || role === 'ADMIN', createdAt: m.workspace.createdAt, access: entitlementSummary(await resolveEntitlement(this.db, m.workspace.id)) };
     }));
-    return { enabled: true, isPlatformStaff: staff, companies };
+    // Companies bought but not yet confirmed by Stripe: visible only to their purchaser, who is not yet a member.
+    const pending = (await this.db.companyPurchase.findMany({ where: { purchaserUserId: userId, status: 'PENDING' }, select: { workspaceId: true, product: true, createdAt: true, workspace: { select: { name: true } } }, orderBy: { createdAt: 'desc' } }))
+      .map((p: any) => ({ id: p.workspaceId, name: p.workspace.name, product: p.product, createdAt: p.createdAt }));
+    return { enabled: true, isPlatformStaff: staff, onSale: onSaleFor(userId), canCreateDirectly: this.canCreateDirectly(userId), companies, pending };
+  }
+
+  /** Customers create a company by buying a Company plan (preparePurchase + Checkout); the Owner role is given only
+   *  once Stripe confirms the payment. Direct creation without a plan is for EmailGenZ staff (early-access grants)
+   *  and the development-only override (never on Railway). */
+  canCreateDirectly(userId: string) { return isPlatformAdmin(userId) || developmentOverrideActive(); }
+
+  private profileInput(input: unknown, extra: string[] = []) {
+    const b = body(input, ['name', 'legalName', 'website', 'postalAddress', 'defaultReplyTo', ...extra]);
+    const name = text(b.name, companyCopy.companyNameRequired, 80, { required: true });
+    const legalName = text(b.legalName, companyCopy.legalNameInvalid, 120, { fallback: name }) || name;
+    return { name, legalName, website: website(b.website), postalAddress: text(b.postalAddress, companyCopy.invalidPostalAddress, 300), defaultReplyTo: optionalEmail(b.defaultReplyTo, companyCopy.invalidReplyTo) };
+  }
+  private async ownedLimit(tx: any, userId: string) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'company-create:' + userId}))`;
+    const owned = await tx.membership.count({ where: { userId, role: 'OWNER', workspace: { kind: 'COMPANY' } } });
+    if (owned >= MAX_OWNED_COMPANIES) bad(companyCopy.tooManyCompanies, 409, 'COMPANY_LIMIT_REACHED');
+  }
+
+  /** Step 1 of buying a company: creates (or reuses) this user's one pending company, which has NO members. Nothing
+   *  about it is visible to anyone but the purchaser until Stripe confirms the payment. Returns its workspace id. */
+  async preparePurchase(userId: string, input: unknown, product: BillingProduct): Promise<string> {
+    requireModule();
+    const p = this.profileInput(input, ['product']);
+    return this.db.$transaction(async (tx: any) => {
+      await this.ownedLimit(tx, userId);
+      const existing = await tx.companyPurchase.findFirst({ where: { purchaserUserId: userId, status: 'PENDING' }, orderBy: { createdAt: 'desc' } });
+      if (existing) {
+        await tx.workspace.update({ where: { id: existing.workspaceId }, data: { name: p.name } });
+        await tx.companyProfile.update({ where: { workspaceId: existing.workspaceId }, data: { legalName: p.legalName, website: p.website, postalAddress: p.postalAddress, defaultReplyTo: p.defaultReplyTo } });
+        await tx.companyPurchase.update({ where: { id: existing.id }, data: { product } });
+        return existing.workspaceId;
+      }
+      const workspace = await tx.workspace.create({
+        data: {
+          name: p.name, slug: 'co-' + randomBytes(9).toString('hex'), kind: 'COMPANY',
+          companyProfile: { create: { legalName: p.legalName, website: p.website, postalAddress: p.postalAddress, defaultReplyTo: p.defaultReplyTo } },
+          companyPolicy: { create: { updatedBy: userId, defaultCanSend: true, defaultRequiresApproval: false } },
+          companyPurchase: { create: { purchaserUserId: userId, product } },
+        },
+        select: { id: true },
+      });
+      await this.audit(tx, workspace.id, userId, 'purchase.started', { name: p.name, product });
+      return workspace.id;
+    });
   }
 
   async create(userId: string, input: unknown) {
-    requireModule(userId);
-    const b = body(input, ['name', 'legalName', 'website', 'postalAddress', 'defaultReplyTo']);
-    const name = text(b.name, companyCopy.companyNameRequired, 80, { required: true });
-    const legalName = text(b.legalName, companyCopy.legalNameInvalid, 120, { fallback: name }) || name;
-    const site = website(b.website);
-    const postalAddress = text(b.postalAddress, companyCopy.invalidPostalAddress, 300);
-    const defaultReplyTo = optionalEmail(b.defaultReplyTo, companyCopy.invalidReplyTo);
+    requireModule();
+    if (!this.canCreateDirectly(userId)) bad(companyCopy.purchaseRequired, 409, 'COMPANY_PURCHASE_REQUIRED');
+    const { name, legalName, website: site, postalAddress, defaultReplyTo } = this.profileInput(input);
     return this.db.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'company-create:' + userId}))`;
-      const owned = await tx.membership.count({ where: { userId, role: 'OWNER', workspace: { kind: 'COMPANY' } } });
-      if (owned >= MAX_OWNED_COMPANIES) bad(companyCopy.tooManyCompanies, 409, 'COMPANY_LIMIT_REACHED');
+      await this.ownedLimit(tx, userId);
       const workspace = await tx.workspace.create({
         data: {
           name, slug: 'co-' + randomBytes(9).toString('hex'), kind: 'COMPANY',
@@ -110,7 +154,7 @@ export class CompanyService {
   }
 
   async grant(actor: string, input: unknown) {
-    requireModule(actor);
+    requireModule();
     const b = body(input, ['companyId', 'reason', 'days', 'features', 'maxEmployees', 'maxDomains', 'dailySendLimit', 'monthlySendLimit']);
     const workspaceId = uuid(b.companyId, companyCopy.companyNotFound);
     const reason = text(b.reason, companyCopy.grantReasonRequired, 500, { required: true });

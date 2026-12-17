@@ -29,7 +29,8 @@ export const safeLink = (url: string | null | undefined) => (url && /^https:\/\/
 /** Only follow checkout/portal URLs that are https (or this site, which tests and local development use). */
 export function safeRedirect(url: unknown): string | null {
   if (typeof url !== 'string') return null;
-  try { const parsed = new URL(url, window.location.origin); return parsed.protocol === 'https:' || parsed.origin === window.location.origin ? parsed.toString() : null; } catch { return null; }
+  // Only Stripe's own Checkout and portal pages (or this site) are followed.
+  try { const parsed = new URL(url, window.location.origin); return parsed.origin === window.location.origin || parsed.protocol === 'https:' && ['checkout.stripe.com', 'billing.stripe.com'].includes(parsed.hostname) ? parsed.toString() : null; } catch { return null; }
 }
 
 export function sourceLabel(source: { kind: SourceKind; product?: string; plan?: string }): string {

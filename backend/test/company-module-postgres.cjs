@@ -46,7 +46,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
 
   await t.test('A1: the tab context, the module switch and company creation',async()=>{
    process.env.COMPANY_MODULE_ENABLED='false';
-   assert.deepEqual(await good('owner','/company/context'),{enabled:false,isPlatformStaff:false,companies:[]});
+   assert.deepEqual(await good('owner','/company/context'),{enabled:false,isPlatformStaff:false,onSale:false,canCreateDirectly:false,companies:[],pending:[]});
    const off=await request('owner','/company','POST',{name:'Acme'});assert.equal(off.status,503);assert.equal(off.data.code,'COMPANY_MODULE_DISABLED');
    process.env.COMPANY_MODULE_ENABLED='true';
    assert.equal((await request('owner','/company','POST',{name:'Acme',plan:'free'})).status,400,'unknown fields are rejected');

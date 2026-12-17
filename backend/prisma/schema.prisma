@@ -86,6 +86,7 @@ enum UsageType {
 }
 
 model User {
+  companyPurchases CompanyPurchase[]
   id             String       @id @default(uuid())
   email          String       @unique
   displayName    String?
@@ -237,6 +238,7 @@ model Workspace {
   invitations     Invitation[]
   subscriptions   Subscription[]
   billingCustomer BillingCustomer?
+  companyPurchase CompanyPurchase?
   contacts        Contact[]
   tags            Tag[]
   segments        Segment[]
@@ -345,6 +347,9 @@ model Subscription {
   latestInvoiceStatus    String?
   purchasedByUserId      String?
   syncedAt               DateTime?
+  // Stripe test or live mode of this subscription. Test-mode subscriptions grant access only to pilot workspaces
+  // while billing is in test mode, and never once a live key is configured (billing/entitlements.ts).
+  livemode               Boolean   @default(false)
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
   workspace              Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -352,6 +357,28 @@ model Subscription {
   @@index([workspaceId, status])
   @@index([workspaceId, product, status])
   @@index([billingCustomerId])
+}
+
+// A Company plan bought before the company exists (Company & Team purchase journey). The COMPANY workspace is created
+// with no members; the purchaser becomes its Owner only when Stripe reports the Company plan paid (verified webhook).
+model CompanyPurchase {
+  id              String                @id @default(uuid())
+  workspaceId     String                @unique
+  workspace       Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  purchaserUserId String
+  purchaser       User                  @relation(fields: [purchaserUserId], references: [id], onDelete: Cascade)
+  product         BillingProduct
+  status          CompanyPurchaseStatus @default(PENDING)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  activatedAt     DateTime?
+
+  @@index([purchaserUserId, status])
+}
+
+enum CompanyPurchaseStatus {
+  PENDING
+  ACTIVATED
 }
 
 enum BillingProduct {

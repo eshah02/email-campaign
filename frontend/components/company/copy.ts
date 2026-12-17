@@ -15,11 +15,9 @@ export const copy = {
   backToWorkspace: 'Back to my workspace',
   signOut: 'Sign out',
 
-  comingSoon: {
-    eyebrow: 'COMING SOON',
-    title: 'Company Campaign Sending',
-    body: 'Send email campaigns as a team from your company’s own domain. Your admins connect the domain once, then every employee can send from an approved company address.',
-    note: 'This feature is not available yet. We will let you know when it is ready.',
+  unavailable: {
+    title: 'Company & Team',
+    body: 'Company & Team is temporarily unavailable. Please try again later.',
   },
 
   landing: {
@@ -32,14 +30,14 @@ export const copy = {
       'You decide who can send, who needs approval and how much each person can send.',
       'Admins see every campaign and report across the company.',
     ],
-    start: 'Set up your company',
-    planNote: 'You can set up your company now. Sending features unlock with a Company plan (Company Standard or Company Unlimited). The company Owner chooses a plan in the Billing tab.',
+    start: 'Choose a Company plan',
+    planNote: 'Choose Company Standard or Company Unlimited and pay securely with Stripe. Your company is created as soon as the payment is confirmed, and you become its Owner.',
   },
 
   wizard: {
     title: 'Set up your company',
     stepOf: (step: number, total: number) => `Step ${step} of ${total}`,
-    steps: ['Company name', 'Company details', 'Review'],
+    steps: ['Company name', 'Company details', 'Plan', 'Review and pay'],
     nameLabel: 'Company name',
     nameHelp: 'This is how your company appears to your team.',
     legalNameLabel: 'Legal company name (optional)',
@@ -54,9 +52,29 @@ export const copy = {
     back: 'Back',
     create: 'Create company',
     creating: 'Creating your company…',
-    reviewIntro: 'Check the details below. You can change them later in Company settings.',
+    pay: 'Continue to secure payment',
+    payFailed: 'Secure payment could not be opened. Please try again.',
+    paying: 'Opening secure payment…',
+    staffCreate: 'Create without a plan (EmailGenZ staff)',
+    planLabel: 'Company plan',
+    planIntro: 'Both plans include Domain Sending and Google Sending. Change or cancel at any time with Manage billing.',
+    planChosen: 'Plan',
+    planMembers: (limit: number | null) => limit === null ? 'Unlimited members' : `Up to ${limit} members`,
+    plansLoading: 'Loading plans…',
+    notOnSale: 'Company plans are not on sale yet. Please check back soon.',
+    reviewIntro: 'Check the details below. You can change them later in Company settings. You will pay on Stripe’s secure page; your company is created once the payment is confirmed.',
     notProvided: 'Not provided',
     created: (name: string) => `${name} is ready. You are the company owner.`,
+  },
+
+  pending: {
+    title: 'Waiting for payment confirmation',
+    body: (name: string) => `${name} will be ready as soon as Stripe confirms your payment. This usually takes a few seconds. You will be its Owner.`,
+    refresh: 'Check again',
+    refreshing: 'Checking…',
+    stillWaiting: 'The payment is not confirmed yet. If you closed the payment page, choose a plan again to finish paying.',
+    ready: (name: string) => `Payment confirmed. ${name} is ready and you are its Owner.`,
+    cancelled: 'Payment was cancelled. You have not been charged.',
   },
 
   switcher: { label: 'Company', choose: 'Choose a company', newCompany: 'Set up another company' },

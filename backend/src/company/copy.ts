@@ -1,7 +1,8 @@
 // All user-facing English text returned by the Company Campaign Sending API lives in this file,
 // so it can be reviewed in one place. Plain language, no unexplained technical terms.
 export const companyCopy = {
-  moduleDisabled: 'Company Campaign Sending is not available yet. Please check back soon.',
+  moduleDisabled: 'Company & Team is temporarily unavailable. Please try again later.',
+  purchaseRequired: 'Choose a Company plan to create a company. You become its Owner as soon as the payment is confirmed.',
   companyNotFound: 'We could not find this company, or you are no longer a member of it.',
   adminOnly: 'Only company admins can do this.',
   ownerOnly: 'Only the company owner can do this.',

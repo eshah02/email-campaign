@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../ui/primitives';
 import { SESSION_ENDED, companyApi, errorText, send } from './company-api';
 
@@ -17,6 +17,7 @@ import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
 import { ContactsView } from './contacts';
 import { BillingView } from '../billing/billing-view';
+import { money, safeRedirect, type Plan } from '../billing/billing-core';
 import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
@@ -30,7 +31,8 @@ export const roleUses = (role: CompanyRole) => ({
   exportReports: role !== 'EDITOR', // D-C5
 });
 export type CompanySummary = { id: string; name: string; role: CompanyRole; isAdmin: boolean; createdAt: string; access: CompanyAccess };
-type Context = { enabled: boolean; isPlatformStaff: boolean; companies: CompanySummary[] };
+type Pending = { id: string; name: string; product: string; createdAt: string };
+type Context = { enabled: boolean; isPlatformStaff: boolean; onSale?: boolean; canCreateDirectly?: boolean; companies: CompanySummary[]; pending?: Pending[] };
 type Detail = {
   company: { id: string; name: string; createdAt: string };
   profile: { legalName: string; website: string; postalAddress?: string; defaultReplyTo?: string; version?: number } | null;
@@ -68,11 +70,13 @@ export function CompanyModule({ onExit, checkout }: { onExit?: () => void; check
 
   if (loadError) return <LoadFailed message={loadError} onRetry={() => load()} />;
   if (!context) return <div className="company-loading" role="status">{copy.loading}</div>;
-  if (!context.enabled) return <ComingSoon onExit={onExit} />;
+  if (!context.enabled) return <Unavailable onExit={onExit} />;
+  const pending = context.pending || [];
+  const waiting = pending.length > 0 && <PendingPurchases pending={pending} checkout={checkout} onReady={async (id, name) => { setNotice(copy.pending.ready(name)); await load(id); }} onRecheck={() => load()} />;
 
   if (wizard || !context.companies.length) {
-    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} /><JoinCompany onJoined={joined} /></>;
-    return <CreateCompanyWizard onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
+    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} /><JoinCompany onJoined={joined} /></>;
+    return <CreateCompanyWizard onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
   }
 
   return <section className="company-module" aria-labelledby="company-title">
@@ -81,18 +85,53 @@ export function CompanyModule({ onExit, checkout }: { onExit?: () => void; check
       {context.companies.length > 1 ? <label className="company-switcher">{copy.switcher.label}<select aria-label={copy.switcher.choose} value={activeId} onChange={e => setActiveId(e.target.value)}>{context.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label> : <span />}
       <div className="company-actions"><button className="button button-ghost" aria-expanded={joining} onClick={() => setJoining(j => !j)}>{copy.join.title}</button><button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button></div>
     </div>
+    {waiting}
     {joining && <JoinCompany onJoined={joined} />}
     {active && <CompanyHome key={active.id} checkout={checkout} summary={active} staff={context.isPlatformStaff} onChanged={() => load(active.id)} />}
   </section>;
 }
 
-function ComingSoon({ onExit }: { onExit?: () => void }) {
-  return <section className="panel company-panel company-hero" aria-labelledby="company-title">
-    <p className="eyebrow">{copy.comingSoon.eyebrow}</p>
-    <h2 id="company-title">{copy.comingSoon.title}</h2>
-    <p>{copy.comingSoon.body}</p>
-    <p className="muted">{copy.comingSoon.note}</p>
+/** Shown only while EmailGenZ has switched the module off (COMPANY_MODULE_ENABLED=false). */
+function Unavailable({ onExit }: { onExit?: () => void }) {
+  return <section className="panel company-panel" aria-labelledby="company-title" role="status">
+    <h2 id="company-title">{copy.unavailable.title}</h2>
+    <p>{copy.unavailable.body}</p>
     {onExit && <button className="button button-secondary" onClick={onExit}>{copy.backToWorkspace}</button>}
+  </section>;
+}
+
+/** Companies bought but not yet confirmed by Stripe. After returning from a successful payment the page checks a few
+ *  times on its own; "Check again" asks the server to re-read the subscription from Stripe. */
+function PendingPurchases({ pending, checkout, onReady, onRecheck }: { pending: Pending[]; checkout?: string; onReady: (id: string, name: string) => void; onRecheck: () => void }) {
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState(checkout === 'cancelled' ? copy.pending.cancelled : '');
+  const refresh = useCallback(async (p: Pending, quiet = false) => {
+    if (!quiet) { setBusy(p.id); setMessage(''); }
+    try {
+      const r = await companyApi<{ status: string }>(`/company/purchases/${p.id}/refresh`, send('POST'));
+      if (r.status === 'ACTIVATED') { onReady(p.id, p.name); return true; }
+      if (!quiet) setMessage(copy.pending.stillWaiting);
+    } catch (e) { if (!quiet) setMessage(errorText(e)); } finally { if (!quiet) setBusy(''); }
+    return false;
+  }, [onReady]);
+  // At most five automatic checks per return from Stripe (the callback is read through a ref, so re-renders do not
+  // restart the count).
+  const recheck = useRef(onRecheck);
+  recheck.current = onRecheck;
+  useEffect(() => {
+    if (checkout !== 'success') return;
+    let stop = false, tries = 0, timer: ReturnType<typeof setTimeout>;
+    const tick = () => { if (stop || tries++ >= 5) return; recheck.current(); timer = setTimeout(tick, 3000); };
+    timer = setTimeout(tick, 2000);
+    return () => { stop = true; clearTimeout(timer); };
+  }, [checkout]);
+  return <section className="panel company-panel company-pending" aria-labelledby="company-pending-title">
+    <h2 id="company-pending-title">{copy.pending.title}</h2>
+    {pending.map(p => <div key={p.id} className="company-pending-item">
+      <p>{copy.pending.body(p.name)}</p>
+      <button className="button button-secondary" disabled={!!busy} onClick={() => refresh(p)}>{busy === p.id ? copy.pending.refreshing : copy.pending.refresh}</button>
+    </div>)}
+    {message && <p className="muted" role="status">{message}</p>}
   </section>;
 }
 
@@ -112,24 +151,42 @@ function Field({ id, label, help, children }: { id: string; label: string; help?
   return <div className="company-field"><label htmlFor={id}>{label}</label>{children}{help && <small id={id + '-help'}>{help}</small>}</div>;
 }
 
-export function CreateCompanyWizard({ onCancel, onCreated }: { onCancel: () => void; onCreated: (id: string, name: string) => void }) {
+export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCreateDirectly = false }: { onCancel: () => void; onCreated: (id: string, name: string) => void; onSale?: boolean; canCreateDirectly?: boolean }) {
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({ name: '', legalName: '', website: '', postalAddress: '', defaultReplyTo: '' });
+  const [product, setProduct] = useState('');
+  const [plans, setPlans] = useState<Plan[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [key]: e.target.value }));
   const total = copy.wizard.steps.length;
+  const PLAN_STEP = 3;
+  useEffect(() => {
+    companyApi<{ plans: Plan[] }>('/billing/plans').then(r => setPlans(r.plans.filter(p => p.company && !p.comingSoon))).catch(e => { setPlans([]); setError(errorText(e)); });
+  }, []);
+  const chosen = plans?.find(p => p.product === product) || null;
+  const details = () => Object.fromEntries(Object.entries(form).filter(([, v]) => v.trim()));
 
   async function submit(e: FormEvent) {
     e.preventDefault(); setError('');
     if (step < total) { setStep(step + 1); return; }
     setBusy(true);
     try {
-      const body = Object.fromEntries(Object.entries(form).filter(([, v]) => v.trim()));
-      const result = await companyApi<{ company: CompanySummary }>('/company', send('POST', body));
+      // The company is created by the server only after Stripe confirms the payment; the buyer then becomes its Owner.
+      const result = await companyApi<{ url?: string }>('/company/purchase', send('POST', { ...details(), product }));
+      const target = safeRedirect(result.url);
+      if (!target) throw new Error(copy.wizard.payFailed);
+      window.location.assign(target);
+    } catch (err) { setError(errorText(err)); setBusy(false); }
+  }
+  async function createDirectly() {
+    setBusy(true); setError('');
+    try {
+      const result = await companyApi<{ company: CompanySummary }>('/company', send('POST', details()));
       onCreated(result.company.id, result.company.name);
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
+  const blocked = busy || (step === 1 && !form.name.trim()) || (step === PLAN_STEP && !product) || (step === total && (!onSale || !product));
 
   return <section className="panel company-panel company-wizard" aria-labelledby="company-wizard-title">
     <p className="eyebrow">{copy.wizard.stepOf(step, total)}</p>
@@ -143,17 +200,26 @@ export function CreateCompanyWizard({ onCancel, onCreated }: { onCancel: () => v
         <Field id="company-address" label={copy.wizard.addressLabel} help={copy.wizard.addressHelp}><textarea id="company-address" rows={3} maxLength={300} value={form.postalAddress} onChange={set('postalAddress')} aria-describedby="company-address-help" /></Field>
         <Field id="company-reply" label={copy.wizard.replyToLabel} help={copy.wizard.replyToHelp}><input id="company-reply" type="email" maxLength={254} value={form.defaultReplyTo} onChange={set('defaultReplyTo')} aria-describedby="company-reply-help" /></Field>
       </>}
-      {step === 3 && <div className="company-review"><p>{copy.wizard.reviewIntro}</p><dl>
+      {step === PLAN_STEP && <fieldset className="company-plan-choice"><legend>{copy.wizard.planLabel}</legend><p className="muted">{copy.wizard.planIntro}</p>
+        {!plans ? <p role="status">{copy.wizard.plansLoading}</p> : plans.map(p => <label key={p.product} className={`company-plan-option${product === p.product ? ' selected' : ''}`}>
+          <input type="radio" name="company-plan" value={p.product} checked={product === p.product} onChange={() => setProduct(p.product)} />
+          <span><strong>{p.name}</strong> — {money(p.amount, p.currency)} / {p.interval || 'month'}<br /><small>{copy.wizard.planMembers(p.memberLimit ?? null)}. {p.summary}</small></span>
+        </label>)}
+        {!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}
+      </fieldset>}
+      {step === total && <div className="company-review"><p>{copy.wizard.reviewIntro}</p><dl>
         <dt>{copy.wizard.nameLabel}</dt><dd>{form.name}</dd>
         <dt>{copy.settings.legalName}</dt><dd>{form.legalName || form.name}</dd>
         <dt>{copy.settings.website}</dt><dd>{form.website || copy.wizard.notProvided}</dd>
         <dt>{copy.settings.address}</dt><dd>{form.postalAddress || copy.wizard.notProvided}</dd>
         <dt>{copy.settings.replyTo}</dt><dd>{form.defaultReplyTo || copy.wizard.notProvided}</dd>
-      </dl></div>}
+        <dt>{copy.wizard.planChosen}</dt><dd>{chosen ? `${chosen.name} — ${money(chosen.amount, chosen.currency)} / ${chosen.interval || 'month'}` : copy.wizard.notProvided}</dd>
+      </dl>{!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}</div>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="company-actions">
         {step > 1 ? <button type="button" className="button button-secondary" onClick={() => { setError(''); setStep(step - 1); }}>{copy.wizard.back}</button> : <button type="button" className="button button-secondary" onClick={onCancel}>{copy.cancel}</button>}
-        <button className="button button-primary" disabled={busy || (step === 1 && !form.name.trim())}>{step < total ? copy.wizard.next : busy ? copy.wizard.creating : copy.wizard.create}</button>
+        <button className="button button-primary" disabled={blocked}>{step < total ? copy.wizard.next : busy ? copy.wizard.paying : copy.wizard.pay}</button>
+        {step === total && canCreateDirectly && <button type="button" className="button button-ghost" disabled={busy || !form.name.trim()} onClick={createDirectly}>{copy.wizard.staffCreate}</button>}
       </div>
     </form>
   </section>;

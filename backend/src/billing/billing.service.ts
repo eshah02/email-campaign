@@ -5,10 +5,11 @@ import { Database } from '../database';
 import { SendingSetupService } from '../sending/sending-setup.service';
 import { managedOnboardingEnabled } from '../sending/managed-provider';
 import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, PLANS, SENDING_METHODS, isBillingProduct, priceId, productForPrice, sendingCaps, type BillingProduct } from './catalog';
-import { calculateEntitlements, enforcementState, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
+import { calculateEntitlements, enforcementState, isPaid, testPurchaseHonoured, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
 import { appPublicUrl, billingEnabled, createStripe, liveModeAllowed, stripeKeyMode, STRIPE_WEBHOOK_EVENTS, verifyWebhook, webhookSecret } from './stripe-client';
 import { domainCapacity } from './domain-capacity';
 import { activationConfig, activationState, billingPilotAvailable, idList, onSaleFor } from './activation';
+import { requireModule } from '../company/company-access';
 
 export type BillingActor = { userId: string; workspaceId: string; kind: 'INDIVIDUAL' | 'COMPANY'; role: string; canView: boolean; canManage: boolean };
 
@@ -143,14 +144,15 @@ export class BillingService {
       billingEnabled: billingEnabled(),
       enforcement: { enforced: enforcement.enforced, overrideRefused: enforcement.overrideRefused },
       canManage: a.canManage, workspaceKind: a.kind, hasBillingAccount: !!customer,
-      onSale: onSaleFor(a.workspaceId),
+      onSale: onSaleFor(a.userId),
       purchasable: (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS).filter(p => !PLANS[p].unavailable),
       subscriptions: subs.map((s: any) => ({
         id: s.id, product: s.product, name: PLANS[s.product as BillingProduct]?.name ?? s.product, status: s.status,
         currentPeriodEnd: s.currentPeriodEnd, cancelAtPeriodEnd: s.cancelAtPeriodEnd, cancelAt: s.cancelAt, canceledAt: s.canceledAt, endedAt: s.endedAt,
         latestInvoiceStatus: s.latestInvoiceStatus,
         includes: [...PLANS[s.product as BillingProduct].includes, ...PLANS[s.product as BillingProduct].bonus].map(m => METHOD_NAMES[m]),
-        paid: calculateEntitlements([s]).products[s.product as BillingProduct]?.active ?? false,
+        // Counted only when it grants access (a test-mode subscription outside the pilot never does).
+        paid: ent.products[s.product as BillingProduct]?.subscriptionIds.includes(s.id) ?? false,
       })),
       entitlements: this.entitlementView(ent),
       caps: { DOMAIN: sendingCaps('DOMAIN'), MANAGED: sendingCaps('MANAGED'), COMPANY: sendingCaps('COMPANY') },
@@ -197,8 +199,8 @@ export class BillingService {
     if (!webhookSecret()) refuse('BILLING_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
     // Plans go on sale only once billed sending is activated with a complete configuration, so nobody can pay for a
     // plan that cannot send yet. Existing customers keep the portal and invoices.
-    // Production pilot: a listed test workspace (Stripe test key only) may also buy; every other workspace is refused.
-    if (!onSaleFor(a.workspaceId)) refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
+    // Production pilot: a listed test user (Stripe test key only) may also buy; everyone else is refused.
+    if (!onSaleFor(a.userId)) refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
     this.stripe();
     await this.setup.limit('billing-checkout:' + a.workspaceId, 10, 3600000);
     await this.requireCheckoutReady(product as BillingProduct);
@@ -532,14 +534,54 @@ export class BillingService {
       currentPeriodEnd: date(item.current_period_end ?? (sub as any).current_period_end),
       cancelAtPeriodEnd: !!sub.cancel_at_period_end || !!sub.cancel_at, cancelAt: date(sub.cancel_at), canceledAt: date(sub.canceled_at), endedAt: date(sub.ended_at),
       latestInvoiceStatus: typeof latestInvoice?.status === 'string' ? latestInvoice.status : null,
-      syncedAt: fetchedAt,
+      syncedAt: fetchedAt, livemode: sub.livemode === true,
     };
     const row = previous
       ? await tx.subscription.update({ where: { id: previous.id }, data })
       : await tx.subscription.create({ data: { ...data, billingSubscriptionId: sub.id, purchasedByUserId: purchasedBy } });
     const changed = !previous || ['status', 'product', 'currentPeriodEnd', 'cancelAtPeriodEnd', 'endedAt', 'latestInvoiceStatus'].some(k => String((previous as any)[k] ?? '') !== String((row as any)[k] ?? ''));
     if (changed) await this.audit(tx, { workspaceId: owner.workspaceId, actorUserId: ctx.actorUserId, action: previous ? 'billing.subscription.updated' : 'billing.subscription.created', stripeEventId: ctx.stripeEventId, subscriptionId: row.id, metadata: { product, from: previous?.status ?? null, to: status, providerStatus: sub.status, currentPeriodEnd: data.currentPeriodEnd, cancelAtPeriodEnd: data.cancelAtPeriodEnd, latestInvoiceStatus: data.latestInvoiceStatus, reason: ctx.reason } });
+    if (company) await this.activateCompanyPurchase(tx, owner.workspaceId, sub.id, ctx);
     return true;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Company & Team purchase journey. A company bought before it exists is a COMPANY workspace with no members and a
+  // PENDING CompanyPurchase. The purchaser becomes its Owner exactly once, inside the transaction that writes a
+  // Stripe-verified subscription state (webhook or Refresh), and only when ALL of these hold:
+  //   - a Company plan of this workspace is paid (ACTIVE/TRIALING within its period);
+  //   - that subscription was bought by the purchaser (purchasedBy written by our own Checkout);
+  //   - a test-mode subscription is honoured for the purchaser (never with a live key, pilot users only while not
+  //     activated: entitlements.ts testPurchaseHonoured).
+  // Duplicate or concurrent webhooks cannot add a second Owner: the PENDING -> ACTIVATED change is a guarded update.
+  // ---------------------------------------------------------------------------------------------
+  private async activateCompanyPurchase(tx: any, workspaceId: string, stripeSubscriptionId: string, ctx: { stripeEventId?: string; actorUserId?: string }) {
+    const purchase = await tx.companyPurchase.findUnique({ where: { workspaceId } });
+    if (!purchase || purchase.status !== 'PENDING') return;
+    const rows = await tx.subscription.findMany({ where: { workspaceId, product: { in: COMPANY_PRODUCTS as BillingProduct[] } } });
+    const paid = rows.filter((r: any) => isPaid(r));
+    const valid = paid.filter((r: any) => r.purchasedByUserId === purchase.purchaserUserId && (r.livemode || testPurchaseHonoured(purchase.purchaserUserId)));
+    if (!valid.length) {
+      if (paid.length) await this.audit(tx, { workspaceId, actorUserId: ctx.actorUserId, action: 'company.purchase.not_activated', stripeEventId: ctx.stripeEventId, metadata: { stripeSubscriptionId, reason: paid.some((r: any) => r.purchasedByUserId !== purchase.purchaserUserId) ? 'PURCHASER_MISMATCH' : 'TEST_MODE_NOT_ALLOWED' } });
+      return;
+    }
+    const claimed = await tx.companyPurchase.updateMany({ where: { id: purchase.id, status: 'PENDING' }, data: { status: 'ACTIVATED', activatedAt: new Date() } });
+    if (claimed.count !== 1) return;
+    await tx.membership.upsert({ where: { workspaceId_userId: { workspaceId, userId: purchase.purchaserUserId } }, create: { workspaceId, userId: purchase.purchaserUserId, role: 'OWNER' }, update: { role: 'OWNER', status: 'ACTIVE' } });
+    await tx.auditEvent.create({ data: { workspaceId, actorUserId: purchase.purchaserUserId, action: 'company.created', metadata: { via: 'purchase', product: valid[0].product, stripeSubscriptionId: valid[0].billingSubscriptionId } } });
+    await this.audit(tx, { workspaceId, actorUserId: ctx.actorUserId, action: 'company.purchase.activated', stripeEventId: ctx.stripeEventId, subscriptionId: valid[0].id, metadata: { ownerUserId: purchase.purchaserUserId, product: valid[0].product } });
+  }
+
+  /** Checks made before a pending company is created for a purchase, so nobody who cannot buy leaves one behind.
+   *  Checkout repeats every check. Returns the chosen Company product. */
+  async purchaseGate(userId: string, product: unknown): Promise<BillingProduct> {
+    requireModule();
+    this.requireEnabled();
+    if (!isBillingProduct(product) || !(COMPANY_PRODUCTS as readonly string[]).includes(product as string)) refuse('PLAN_INVALID', 'Choose Company Standard or Company Unlimited.', 400);
+    if (!priceId(product as BillingProduct) || !appPublicUrl() || !webhookSecret()) refuse('BILLING_NOT_CONFIGURED', 'Billing is not available yet. Please try again later.', 503);
+    if (!onSaleFor(userId)) refuse('BILLING_NOT_ACTIVATED', 'Plans are not on sale yet. Please check back soon.', 503);
+    await this.setup.limit('company-purchase:' + userId, 10, 3600000);
+    return product as BillingProduct;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -602,7 +644,7 @@ export class BillingService {
       caps, managedSending: { enabled: managedEnabled },
       safety: { campaignSendingSuspended: process.env.CAMPAIGN_SENDING_SUSPENDED === 'true', platformSuspended: !!platform?.suspended, enforcement },
       activation: activationState(),
-      pilot: { available: billingPilotAvailable(), workspaces: idList(process.env.BILLING_PILOT_WORKSPACE_IDS).size },
+      pilot: { available: billingPilotAvailable(), users: idList(process.env.BILLING_PILOT_USER_IDS).size },
     };
   }
 
@@ -623,8 +665,8 @@ export class BillingService {
       checks,
       consequence: readiness.activation.activated
         ? (readyToActivate ? 'Billed sending is active: each campaign send needs a paid, applicable plan.' : 'Billed sending is switched on but not ready: every campaign send is refused (BILLING_ACTIVATION_INCOMPLETE or failing live checks).')
-        : readiness.pilot.available && readiness.pilot.workspaces > 0
-          ? 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), except in the ' + readiness.pilot.workspaces + ' listed pilot workspace(s) (Stripe test mode), which follow the normal plan rules. The sending suspension still applies to them.'
+        : readiness.pilot.available && readiness.pilot.users > 0
+          ? 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), except in workspaces owned by the ' + readiness.pilot.users + ' listed pilot user(s) (Stripe test mode), which follow the normal plan rules. The sending suspension still applies to them.'
           : 'Billed sending is not activated: every campaign send is refused (BILLING_NOT_ACTIVATED), whatever subscriptions exist.',
       safety: readiness.safety,
     };
