@@ -89,7 +89,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
           : plan.company && live.some(s => s.product === 'COMPANY_STANDARD' || s.product === 'COMPANY_UNLIMITED') ? <p className="muted">To switch Company plans, use Manage billing.</p>
           : !enabled ? <p className="muted">Billing is not turned on yet.</p>
           : !owner ? <p className="muted">Only the {noun} Owner can subscribe.</p>
-          : !plan.available || !purchasable ? <p className="muted">Not available to buy right now.</p>
+          : !(plan.available || (state?.onSale && plan.amount !== null)) || !purchasable ? <p className="muted">Not available to buy right now.</p>
           : <button className="button button-primary" disabled={!!busy} aria-label={`Subscribe to ${plan.name}`} onClick={() => go(`buy-${plan.product}`, '/checkout', { product: plan.product })}>{busy === `buy-${plan.product}` ? 'Opening checkout…' : 'Subscribe'}</button>}
       </div>
     </article>;

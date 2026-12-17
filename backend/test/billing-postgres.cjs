@@ -263,7 +263,8 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
   // ---------------------------------------------------------------------------------------------
   // Company plans: only the company Owner buys; Admins view; seats = Owner + active + pending invitations.
   // ---------------------------------------------------------------------------------------------
-  const company=(await good('cowner','/company','POST',{name:'Billing Co',postalAddress:'1 Main Street, Springfield'})).company,cp='/company/'+company.id;
+  // Customers create companies by buying a plan (B27). This suite's fixture company uses the development-only direct path.
+  const company=(await envWith({BILLING_ENFORCEMENT:'off'},()=>good('cowner','/company','POST',{name:'Billing Co',postalAddress:'1 Main Street, Springfield'}))).company,cp='/company/'+company.id;
   await t.test('B12 company billing: Owner-only purchase, Admin view, plan unlocks company features and Domain + Google',async()=>{
    status(await request('cowner',cp+'/invitations','POST',{email:'bc-cadmin@example.test',role:'ADMIN'}),403,'COMPANY_PLAN_REQUIRED','no plan: no invitations');
    status(await request('cowner',cp+'/billing/checkout','POST',{product:'DOMAIN'}),409,'PLAN_NOT_FOR_WORKSPACE');
@@ -682,6 +683,172 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    await db.companyEntitlementGrant.create({data:{workspaceId:co.id,features:['company.sending'],grantedBy:ids.staff,reason:'QA early access',expiresAt:new Date(Date.now()+DAYMS)}});
    assert.ok(billingCodes(await errorsFor(job.job.id)).includes('DOMAIN_SENDING_SUBSCRIPTION_REQUIRED'),'early access alone cannot send');
    assert.deepEqual(await methodsOf(co.id),{DOMAIN:false,MANAGED:false,GOOGLE:false});
+   await resetLimits();
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // B27 Company & Team purchase journey on production settings: the module is on for everyone (COMPANY_MODULE_ENABLED
+  // unset), billed sending is not activated, the sending hold is on, and only BILLING_PILOT_USER_IDS users may buy
+  // (Stripe test key only). The purchaser becomes Owner only when Stripe reports the Company plan paid.
+  // ---------------------------------------------------------------------------------------------
+  await t.test('B27 company purchase: visible to all, pilot-only test checkout, Owner only after verified payment, roles, plan changes, failures and duplicates',async()=>{
+   const who=['pown','padm','pcm','ped','pan','pout'];
+   for(const a of who)await register(app,good,a,{email:'bc-'+a+'@example.test',password:pw,name:'QA '+a});
+   for(const a of who)ids[a]=await userId('bc-'+a+'@example.test');
+   const LIVE={STRIPE_SECRET_KEY:'sk_live_abcdefghijkl0123',BILLING_LIVE_MODE:'true'};
+   const prod=fn=>envWith({BILLING_SENDING_ACTIVATED:undefined,COMPANY_MODULE_ENABLED:undefined,CAMPAIGN_SENDING_SUSPENDED:'true',BILLING_PILOT_USER_IDS:ids.pown.toUpperCase()+', not-a-uuid'},fn);
+   const purchase=(actor,product,name='Pilot Co')=>request(actor,'/company/purchase','POST',{product,name,postalAddress:'1 Main Street, Springfield'});
+   const pendingOf=u=>db.companyPurchase.findMany({where:{purchaserUserId:u,status:'PENDING'}});
+   await prod(async()=>{
+    // 1. Company & Team is visible to every signed-in user; plans are on sale only to the listed test user.
+    for(const a of ['pout','owner','pown']){const c=await good(a,'/company/context');assert.equal(c.enabled,true,a);assert.equal(c.canCreateDirectly,false,a);assert.equal(c.onSale,a==='pown',a);}
+    assert.equal((await request('anon','/company/context')).status,401);
+    for(const a of ['pout','pown'])status(await request(a,'/company','POST',{name:'Free Co'}),409,'COMPANY_PURCHASE_REQUIRED','no company without a confirmed payment');
+    await resetLimits();
+    status(await purchase('pout','COMPANY_STANDARD'),503,'BILLING_NOT_ACTIVATED','ordinary customer: no test-mode checkout');
+    status(await purchase('pown','DOMAIN'),400,'PLAN_INVALID');
+    for(const env of [LIVE,{STRIPE_SECRET_KEY:LIVE.STRIPE_SECRET_KEY},{BILLING_LIVE_MODE:'true'},{STRIPE_WEBHOOK_SECRET:undefined}])await envWith(env,async()=>status(await purchase('pown','COMPANY_STANDARD'),503,undefined,JSON.stringify(env)));
+    assert.equal((await pendingOf(ids.pout)).length+(await pendingOf(ids.pown)).length,0,'refused purchases leave nothing behind');
+    // Individual plans follow the same user rule.
+    const pws=(await good('pown','/workspaces','POST',{name:'Pilot QA'})).workspace,nws=(await good('pout','/workspaces','POST',{name:'Ordinary QA'})).workspace;
+    assert.equal((await good('pown','/workspaces/'+pws.id+'/billing')).onSale,true);assert.equal((await good('pout','/workspaces/'+nws.id+'/billing')).onSale,false);
+    status(await request('pout','/workspaces/'+nws.id+'/billing/checkout','POST',{product:'DOMAIN'}),503,'BILLING_NOT_ACTIVATED');
+    status(await request('owner',wp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED','existing customer');
+    assert.ok((await good('pout','/billing/plans')).plans.every(p=>p.available===false),'the catalogue stays unavailable globally');
+
+    // 2. Purchase: a pending company with no members; repeated attempts reuse it.
+    await resetLimits();
+    const first=await good('pown','/company/purchase','POST',{product:'COMPANY_STANDARD',name:'Pilot Co',postalAddress:'1 Main Street, Springfield'});
+    assert.match(first.url,/^https:\/\/checkout\.stripe\.com\//);
+    const [pend]=await pendingOf(ids.pown),coId=pend.workspaceId,pc='/company/'+coId;
+    assert.equal(await db.membership.count({where:{workspaceId:coId}}),0,'no Owner before payment');
+    const made=calls.filter(x=>x[0]==='checkout.create').at(-1)[1];
+    assert.deepEqual(made.metadata,{workspaceId:coId,product:'COMPANY_STANDARD',purchasedBy:ids.pown});assert.equal(made.success_url,'https://app.example.test/#company?checkout=success');
+    let ctx=await good('pown','/company/context');assert.deepEqual(ctx.companies,[]);assert.deepEqual(ctx.pending.map(p=>[p.id,p.name,p.product]),[[coId,'Pilot Co','COMPANY_STANDARD']]);
+    for(const a of ['pown','pout'])status(await request(a,pc),404,undefined,'a pending company is not open to anyone');
+    status(await request('pown',pc+'/billing'),404);
+    assert.equal((await good('pout','/company/context')).pending.length,0,'nobody else sees it');
+    await resetLimits();assert.equal((await good('pown','/company/purchase','POST',{product:'COMPANY_STANDARD',name:'Pilot Co'})).url,first.url,'same plan: the open Checkout is reused');
+    await resetLimits();const other=await good('pown','/company/purchase','POST',{product:'COMPANY_UNLIMITED',name:'Pilot Company'});assert.notEqual(other.url,first.url);
+    assert.equal((await pendingOf(ids.pown)).length,1,'one pending company per purchaser');assert.equal((await pendingOf(ids.pown))[0].product,'COMPANY_UNLIMITED');
+    assert.equal((await db.workspace.findUniqueOrThrow({where:{id:coId}})).name,'Pilot Company');
+    await resetLimits();await good('pown','/company/purchase','POST',{product:'COMPANY_STANDARD',name:'Pilot Co'});
+    const customer=await cust(coId),meta={workspaceId:coId,product:'COMPANY_STANDARD',purchasedBy:ids.pown};
+
+    // 3. Unfinished or failed first payment: no Owner. A subscription bought by someone else never makes them Owner.
+    const s=stripeSub('sub_pco',customer,'COMPANY_STANDARD',{status:'incomplete',invoice:'open',metadata:meta});
+    await deliver('checkout.session.completed',{id:'cs_pco',mode:'subscription',subscription:'sub_pco'});
+    await deliver('invoice.payment_failed',{id:'in_pco_f',subscription:'sub_pco'});
+    assert.equal((await db.companyPurchase.findUniqueOrThrow({where:{workspaceId:coId}})).status,'PENDING');assert.equal(await db.membership.count({where:{workspaceId:coId}}),0);
+    const x=stripeSub('sub_pco_x',customer,'COMPANY_STANDARD',{metadata:{...meta,purchasedBy:ids.pout}});
+    await deliver('customer.subscription.created',{id:'sub_pco_x'});
+    assert.equal(await db.membership.count({where:{workspaceId:coId}}),0,'purchaser mismatch: nobody becomes Owner');
+    assert.equal(await db.billingAuditEvent.count({where:{workspaceId:coId,action:'company.purchase.not_activated'}}),1);
+    x.status='canceled';x.ended_at=now();await deliver('customer.subscription.deleted',{id:'sub_pco_x'});
+
+    // 4. Payment confirmed by a verified webhook: the purchaser becomes Owner, exactly once.
+    const bad=await request('anon','/webhooks/billing/stripe','POST','{"id":"evt_forged","type":"invoice.paid","data":{"object":{"subscription":"sub_pco"}}}',{'stripe-signature':'t=1,v1=00'});assert.equal(bad.status,400,'unsigned events are refused');
+    s.status='active';s.latest_invoice.status='paid';
+    await deliver('invoice.paid',{id:'in_pco',subscription:'sub_pco'},{id:'evt_pco_paid'});
+    for(let i=0;i<2;i++)await deliver('invoice.paid',{id:'in_pco',subscription:'sub_pco'},{id:'evt_pco_paid'});
+    await deliver('customer.subscription.updated',{id:'sub_pco'});await deliver('checkout.session.completed',{id:'cs_pco',mode:'subscription',subscription:'sub_pco'});
+    const members=await db.membership.findMany({where:{workspaceId:coId}});
+    assert.deepEqual(members.map(m=>[m.userId,m.role,m.status]),[[ids.pown,'OWNER','ACTIVE']],'the purchaser is the only member and the Owner');
+    assert.equal(await db.auditEvent.count({where:{workspaceId:coId,action:'company.created'}}),1);assert.equal(await db.billingAuditEvent.count({where:{workspaceId:coId,action:'company.purchase.activated'}}),1);
+    assert.equal((await db.companyPurchase.findUniqueOrThrow({where:{workspaceId:coId}})).status,'ACTIVATED');
+    ctx=await good('pown','/company/context');assert.deepEqual(ctx.pending,[]);
+    const mine=ctx.companies.find(c=>c.id===coId);assert.equal(mine.role,'OWNER');assert.equal(mine.access.active,true);assert.equal(mine.access.source,'PLAN');
+    const ob=await good('pown',pc+'/billing');assert.equal(ob.canManage,true);assert.equal(ob.entitlements.company.tier,'COMPANY_STANDARD');assert.equal(ob.subscriptions.find(x=>x.id&&x.product==='COMPANY_STANDARD'&&x.status==='ACTIVE').paid,true);
+    await resetLimits();assert.match((await good('pown',pc+'/billing/portal','POST')).url,/^https:\/\/billing\.stripe\.com\//);
+    status(await request('pown',pc+'/billing/checkout','POST',{product:'COMPANY_UNLIMITED'}),409,'ALREADY_SUBSCRIBED','tier changes use the portal');
+    status(await request('pout','/company/purchases/'+coId+'/refresh','POST'),404);
+
+    // 5. The Owner invites employees; every role keeps its server-side permissions.
+    const invite=async(by,email,role)=>request(by,pc+'/invitations','POST',{email,role});
+    const join=async(a,r)=>{assert.ok(r.status<300,JSON.stringify(r.data));await good(a,'/invitations/accept','POST',{token:r.data.developmentInviteToken});};
+    await join('padm',await invite('pown','bc-padm@example.test','ADMIN'));
+    await join('pcm',await invite('pown','bc-pcm@example.test','CAMPAIGN_MANAGER'));
+    status(await invite('padm','bc-pout@example.test','ADMIN'),403,undefined,'only the Owner manages Administrators');
+    await join('ped',await invite('padm','bc-ped@example.test','EDITOR'));
+    await join('pan',await invite('pown','bc-pan@example.test','ANALYST'));
+    status(await invite('pcm','bc-pout@example.test','ANALYST'),403,undefined,'employees cannot invite');
+    const adm=await good('padm',pc+'/billing');assert.equal(adm.canManage,false);
+    for(const [a,route,method,code] of [['padm','/billing/checkout','POST','BILLING_OWNER_REQUIRED'],['padm','/billing/portal','POST','BILLING_OWNER_REQUIRED'],['padm','/billing/sync','POST','BILLING_OWNER_REQUIRED'],['pcm','/billing','GET','BILLING_VIEW_NOT_ALLOWED'],['ped','/billing','GET','BILLING_VIEW_NOT_ALLOWED'],['pan','/billing','GET','BILLING_VIEW_NOT_ALLOWED'],['pan','/billing/checkout','POST','BILLING_OWNER_REQUIRED']])
+     status(await request(a,pc+route,method,method==='POST'&&route.endsWith('checkout')?{product:'COMPANY_UNLIMITED'}:undefined),403,code,a+' '+route);
+    status(await request('pout',pc),404,undefined,'non-members see nothing');status(await request('owner',pc+'/billing'),404);
+    assert.equal((await good('pan','/company/context')).companies.find(c=>c.id===coId).role,'ANALYST');
+
+    // 6. Dispatch: the paid pilot company follows the plan rules; the sending hold still applies; nothing is sent.
+    const job=await fixture(coId,ids.pcm);
+    const errs=await errorsFor(job.job.id);assert.deepEqual(billingCodes(errs),[]);assert.ok(errs.includes('PLATFORM_SUSPENDED'));assert.ok(!errs.includes('COMPANY_PLAN_REQUIRED'));
+    await db.campaignRecipient.create({data:{workspaceId:coId,jobId:job.job.id,email:'p@example.test',normalizedEmail:'p@example.test',destinationDomain:'example.test',messageId:randomUUID()+'@x'}});
+    await sending['claim']();
+    assert.equal(await db.campaignRecipient.count({where:{jobId:job.job.id,state:{not:'QUEUED'}}}),0,'nothing submitted');
+    assert.equal((await db.campaignSendJob.findUniqueOrThrow({where:{id:job.job.id}})).state,'PAUSED');
+
+    // 7. Upgrade and downgrade (portal tier switch): limits follow; members are kept.
+    const tier=async()=>(await good('pown',pc+'/billing')).entitlements.company;
+    s.items.data[0].price={id:PRICES.COMPANY_UNLIMITED};await deliver('customer.subscription.updated',{id:'sub_pco'});
+    assert.deepEqual(await tier(),{active:true,tier:'COMPANY_UNLIMITED',memberLimit:null,subscriptionId:(await tier()).subscriptionId});
+    s.items.data[0].price={id:PRICES.COMPANY_STANDARD};await deliver('customer.subscription.updated',{id:'sub_pco'});
+    assert.equal((await tier()).tier,'COMPANY_STANDARD');assert.equal((await tier()).memberLimit,10);
+    assert.equal(await db.membership.count({where:{workspaceId:coId,status:'ACTIVE'}}),5,'downgrade keeps members');
+
+    // 8. Failed renewal payment locks company features at once; recovery restores them; the Owner stays Owner.
+    s.status='past_due';await deliver('invoice.payment_failed',{id:'in_pco_r',subscription:'sub_pco'});
+    assert.equal((await good('pown','/company/context')).companies.find(c=>c.id===coId).access.active,false);
+    status(await invite('pown','bc-pout@example.test','ANALYST'),403,'COMPANY_PLAN_REQUIRED');
+    assert.ok((await errorsFor(job.job.id)).includes('COMPANY_PLAN_REQUIRED'));
+    assert.equal((await db.membership.findFirstOrThrow({where:{workspaceId:coId,userId:ids.pown}})).role,'OWNER');
+    s.status='active';await deliver('invoice.paid',{id:'in_pco_r2',subscription:'sub_pco'});
+    assert.equal((await good('pown','/company/context')).companies.find(c=>c.id===coId).access.active,true);
+
+    // 9. Cancellation: at period end keeps access until the paid-through date; ended removes it; the Owner can buy again.
+    s.cancel_at_period_end=true;s.cancel_at=s.items.data[0].current_period_end;await deliver('customer.subscription.updated',{id:'sub_pco'});
+    assert.equal((await tier()).active,true,'cancel at period end: access until the paid-through date');
+    s.status='canceled';s.ended_at=now();await deliver('customer.subscription.deleted',{id:'sub_pco'});
+    assert.equal((await tier()).active,false);assert.ok((await errorsFor(job.job.id)).includes('COMPANY_PLAN_REQUIRED'));
+    assert.equal((await db.membership.findFirstOrThrow({where:{workspaceId:coId,userId:ids.pown}})).role,'OWNER','the company and its Owner remain');
+    await resetLimits();assert.match((await good('pown',pc+'/billing/checkout','POST',{product:'COMPANY_STANDARD'})).url,/^https:\/\/checkout\.stripe\.com\//);
+
+    // 10. A payment confirmed after the purchaser left the pilot list makes nobody Owner; Refresh completes it later.
+    await resetLimits();await good('pown','/company/purchase','POST',{product:'COMPANY_UNLIMITED',name:'Second Co'});
+    const [p2]=await pendingOf(ids.pown),c2=p2.workspaceId;
+    stripeSub('sub_pco2',await cust(c2),'COMPANY_UNLIMITED',{metadata:{workspaceId:c2,product:'COMPANY_UNLIMITED',purchasedBy:ids.pown}});
+    await envWith({BILLING_PILOT_USER_IDS:undefined},async()=>{
+     await deliver('checkout.session.completed',{id:'cs_pco2',mode:'subscription',subscription:'sub_pco2'});
+     assert.equal(await db.membership.count({where:{workspaceId:c2}}),0,'test-mode payment outside the pilot: no Owner');
+    });
+    assert.equal(await db.billingAuditEvent.count({where:{workspaceId:c2,action:'company.purchase.not_activated'}}),1);
+    status(await request('pout','/company/purchases/'+c2+'/refresh','POST'),404,undefined,'only the purchaser refreshes');
+    await resetLimits();assert.equal((await good('pown','/company/purchases/'+c2+'/refresh','POST')).status,'ACTIVATED');
+    assert.deepEqual((await db.membership.findMany({where:{workspaceId:c2}})).map(m=>[m.userId,m.role]),[[ids.pown,'OWNER']]);
+
+    // 11. Test-mode subscriptions never give an ordinary customer access; a live key ignores every test-mode row.
+    const plain=await db.workspace.create({data:{name:'Ordinary Co',slug:'co-'+randomUUID().slice(0,12),kind:'COMPANY',members:{create:{userId:ids.pout,role:'OWNER'}}}});
+    await paidRow(plain.id,'COMPANY_STANDARD');
+    assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,false);
+    assert.deepEqual(await methodsOf(plain.id),{DOMAIN:false,MANAGED:false,GOOGLE:false});
+    await envWith({BILLING_SENDING_ACTIVATED:'true'},async()=>assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,true,'an activated test environment honours test rows'));
+    await envWith(LIVE,async()=>{assert.equal((await good('pown','/company/context')).companies.find(c=>c.id===c2).access.active,false,'live key: test-mode subscriptions grant nothing');});
+
+    // 12a. Two different paid subscriptions confirmed at the same moment still make exactly one Owner: the first
+    // transaction is held open while the second reads the purchase as PENDING and then waits on its row.
+    await resetLimits();await good('pown','/company/purchase','POST',{product:'COMPANY_STANDARD',name:'Third Co'});
+    const [p3]=await pendingOf(ids.pown),c3=p3.workspaceId,c3cust=await cust(c3),m3={workspaceId:c3,product:'COMPANY_STANDARD',purchasedBy:ids.pown};
+    const sa=structuredClone(stripeSub('sub_race_a',c3cust,'COMPANY_STANDARD',{metadata:m3})),sb=structuredClone(stripeSub('sub_race_b',c3cust,'COMPANY_STANDARD',{metadata:m3}));
+    const wait=ms=>new Promise(r=>setTimeout(r,ms));
+    const raceA=db.$transaction(async tx=>{await billing.apply(tx,sa,{reason:'race-a'});await wait(1500);},{timeout:20000});
+    await wait(300);
+    const raceB=db.$transaction(async tx=>{await billing.apply(tx,sb,{reason:'race-b'});},{timeout:20000});
+    await Promise.all([raceA,raceB]);
+    assert.deepEqual((await db.membership.findMany({where:{workspaceId:c3}})).map(m=>[m.userId,m.role]),[[ids.pown,'OWNER']]);
+    assert.equal(await db.auditEvent.count({where:{workspaceId:c3,action:'company.created'}}),1,'activated exactly once');
+    assert.equal(await db.billingAuditEvent.count({where:{workspaceId:c3,action:'company.purchase.activated'}}),1);
+
+    // 12. The emergency switch still turns the whole module off.
+    await envWith({COMPANY_MODULE_ENABLED:'false'},async()=>{assert.equal((await good('pown','/company/context')).enabled,false);await resetLimits();status(await purchase('pown','COMPANY_STANDARD'),503,'COMPANY_MODULE_DISABLED');status(await request('pown',pc),503,'COMPANY_MODULE_DISABLED');});
+   });
    await resetLimits();
   });
  }finally{await app.close();}

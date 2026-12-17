@@ -5,7 +5,7 @@ export type SourceKind = 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS';
 export type MethodEntitlement = { name: string; active: boolean; sources: { kind: SourceKind; product?: string; plan?: string }[] };
 export type Entitlements = { methods: Partial<Record<'DOMAIN' | 'MANAGED' | 'GOOGLE', MethodEntitlement>>; company?: { active: boolean; tier?: string | null; memberLimit?: number | null } };
 export type Subscription = { id: string; product: Product; name: string; status: 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELED' | 'UNPAID' | 'INCOMPLETE'; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; cancelAt: string | null; canceledAt: string | null; endedAt: string | null; latestInvoiceStatus: string | null; includes: string[]; paid: boolean };
-export type BillingState = { billingEnabled: boolean; enforcement?: { enforced: boolean; overrideRefused?: boolean }; canManage: boolean; workspaceKind?: string; hasBillingAccount: boolean; purchasable: string[]; subscriptions: Subscription[]; entitlements: Entitlements };
+export type BillingState = { billingEnabled: boolean; enforcement?: { enforced: boolean; overrideRefused?: boolean }; canManage: boolean; workspaceKind?: string; hasBillingAccount: boolean; onSale?: boolean; purchasable: string[]; subscriptions: Subscription[]; entitlements: Entitlements };
 export type Invoice = { id: string; number: string | null; status: string; created: string | number | null; amountDue: number | null; amountPaid: number | null; currency: string | null; periodEnd: string | number | null; description: string | null; hostedInvoiceUrl: string | null; pdfUrl: string | null };
 
 export const PRODUCT_NAMES: Record<string, string> = { GOOGLE: 'Google Sending', DOMAIN: 'Domain Sending', MANAGED: 'Managed Sending', COMPANY_STANDARD: 'Company Standard', COMPANY_UNLIMITED: 'Company Unlimited' };
@@ -29,7 +29,8 @@ export const safeLink = (url: string | null | undefined) => (url && /^https:\/\/
 /** Only follow checkout/portal URLs that are https (or this site, which tests and local development use). */
 export function safeRedirect(url: unknown): string | null {
   if (typeof url !== 'string') return null;
-  try { const parsed = new URL(url, window.location.origin); return parsed.protocol === 'https:' || parsed.origin === window.location.origin ? parsed.toString() : null; } catch { return null; }
+  // Only Stripe's own Checkout and portal pages (or this site) are followed.
+  try { const parsed = new URL(url, window.location.origin); return parsed.origin === window.location.origin || parsed.protocol === 'https:' && ['checkout.stripe.com', 'billing.stripe.com'].includes(parsed.hostname) ? parsed.toString() : null; } catch { return null; }
 }
 
 export function sourceLabel(source: { kind: SourceKind; product?: string; plan?: string }): string {

@@ -13,6 +13,7 @@ const date = (iso: unknown) => typeof iso === 'string' ? new Date(iso).toLocaleD
 
 export const ACTIVITY_TEXT: Record<string, (actor: string, m: any, n: Names) => string> = {
   'company.created': a => `${a} created the company.`,
+  'company.purchase.started': a => `${a} started buying a Company plan for this company.`,
   'company.profile.updated': a => `${a} updated the company details.`,
   'company.preview.granted': (_a, m) => `EmailGenZ gave the company early access until ${date(m?.expiresAt)}.`,
   'company.preview.revoked': () => 'EmailGenZ ended the company’s early access.',

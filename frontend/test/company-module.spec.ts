@@ -3,7 +3,7 @@ import {test,expect,type Page} from '@playwright/test';
 // Company Campaign Sending (Phase A) smoke tests against a production build with mocked APIs only.
 // Nothing leaves the browser; every write is recorded and answered by the fixture.
 type Company={id:string;name:string;role:'OWNER'|'ADMIN'|'CAMPAIGN_MANAGER'|'EDITOR'|'ANALYST';isAdmin:boolean;createdAt:string;access:any};
-type State={enabled:boolean;staff:boolean;companies:Company[];workspaces:{id:string;name:string;kind:'INDIVIDUAL'|'COMPANY'}[];writes:{method:string;path:string;body:any}[];errors:string[];domainApi?:(m:string,p:string,body:any)=>Promise<any>};
+type State={enabled:boolean;staff:boolean;onSale?:boolean;canCreateDirectly?:boolean;pending?:{id:string;name:string;product:string;createdAt:string}[];activateOnRefresh?:boolean;companies:Company[];workspaces:{id:string;name:string;kind:'INDIVIDUAL'|'COMPANY'}[];writes:{method:string;path:string;body:any}[];errors:string[];domainApi?:(m:string,p:string,body:any)=>Promise<any>};
 const NO_ACCESS={active:false,source:'NONE',features:[],maxEmployees:null,maxDomains:null,dailySendLimit:null,monthlySendLimit:null,expiresAt:null};
 const PREVIEW={active:true,source:'INTERNAL_PREVIEW',features:['company.access'],maxEmployees:25,maxDomains:3,dailySendLimit:null,monthlySendLimit:null,expiresAt:'2027-01-06T00:00:00Z'};
 const CID='11111111-1111-4111-8111-111111111111';
@@ -20,7 +20,11 @@ async function fixture(page:Page,init:Partial<State>={}){
   if(m!=='GET')s.writes.push({method:m,path:p,body});
   if(p==='/api/auth/me')return route.fulfill({json:{user:{id:'u1',email:'owner@example.test',displayName:'Owner'}}});
   if(p==='/api/workspaces')return route.fulfill({json:s.workspaces.map(w=>({role:'OWNER',workspace:{...w,slug:w.id,createdAt:'2026-12-01T00:00:00Z'}}))});
-  if(p==='/api/company/context')return route.fulfill({json:{enabled:s.enabled,isPlatformStaff:s.staff,companies:s.enabled?s.companies:[]}});
+  if(p==='/api/company/context')return route.fulfill({json:{enabled:s.enabled,isPlatformStaff:s.staff,onSale:!!s.onSale,canCreateDirectly:!!s.canCreateDirectly,companies:s.enabled?s.companies:[],pending:s.pending||[]}});
+  if(p==='/api/billing/plans')return route.fulfill({json:{billingEnabled:true,plans:[{product:'COMPANY_STANDARD',name:'Company Standard',summary:'For small teams.',company:true,includes:[],bonus:[],memberLimit:10,amount:5000,currency:'usd',interval:'month',available:false,comingSoon:false},{product:'COMPANY_UNLIMITED',name:'Company Unlimited',summary:'For growing teams.',company:true,includes:[],bonus:[],memberLimit:null,amount:10000,currency:'usd',interval:'month',available:false,comingSoon:false},{product:'DOMAIN',name:'Domain Sending',summary:'',company:false,includes:[],bonus:[],amount:2000,currency:'usd',interval:'month',available:false,comingSoon:false}]}});
+  if(p==='/api/company/purchase'&&m==='POST'){if(!s.onSale)return route.fulfill({status:503,json:{message:'Plans are not on sale yet. Please check back soon.',code:'BILLING_NOT_ACTIVATED'}});s.pending=[{id:CID,name:body.name,product:body.product,createdAt:'2026-12-18T00:00:00Z'}];return route.fulfill({status:201,json:{url:'http://127.0.0.1:3105/checkout-mock'}});}
+  const refresh=p.match(/^\/api\/company\/purchases\/([^/]+)\/refresh$/);
+  if(refresh&&m==='POST'){const pend=(s.pending||[]).find(x=>x.id===refresh[1]);if(!pend)return route.fulfill({status:404,json:{message:'Workspace not found'}});if(!s.activateOnRefresh)return route.fulfill({json:{status:'PENDING'}});s.pending=[];s.companies.push({id:pend.id,name:pend.name,role:'OWNER',isAdmin:true,createdAt:'2026-12-18T00:00:00Z',access:{...PREVIEW,source:'PLAN'}});return route.fulfill({json:{status:'ACTIVATED'}});}
   if(p==='/api/company'&&m==='POST'){const c:Company={id:CID,name:body.name,role:'OWNER',isAdmin:true,createdAt:'2026-12-07T00:00:00Z',access:NO_ACCESS};s.companies.push(c);profile={legalName:body.legalName||body.name,website:body.website||'',postalAddress:body.postalAddress||'',defaultReplyTo:body.defaultReplyTo||''};return route.fulfill({status:201,json:{company:c}});}
   const detail=p.match(/^\/api\/company\/([^/]+)$/);
   if(detail){const c=s.companies.find(x=>x.id===detail[1]);if(!c)return route.fulfill({status:404,json:{message:'We could not find this company, or you are no longer a member of it.'}});
@@ -40,29 +44,79 @@ async function fixture(page:Page,init:Partial<State>={}){
 }
 const companyNav=(page:Page)=>page.getByRole('navigation',{name:'Company'});
 
-test('every user sees the tab; company workspaces are hidden from the regular switcher; the main menu is unchanged',async({page})=>{
- const s=await fixture(page,{enabled:false,workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'},{id:CID,name:'Acme company',kind:'COMPANY'}]});
+test('every user sees the tab and the real Company & Team screen (no coming soon); company workspaces stay out of the regular switcher',async({page})=>{
+ const s=await fixture(page,{workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'},{id:CID,name:'Acme company',kind:'COMPANY'}]});
  await page.goto('/');
  await expect(companyNav(page).getByRole('button',{name:'Company Campaign Sending'})).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Select workspace'}).locator('option')).toHaveText(['My workspace']);
  await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('button')).toHaveCount(7);
  await companyNav(page).getByRole('button',{name:'Company Campaign Sending'}).click();
  await expect(page).toHaveURL(/#company$/);
- await expect(page.getByRole('heading',{name:'Company Campaign Sending'})).toBeVisible();
- await expect(page.getByText('This feature is not available yet.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Send campaigns as a company'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Choose a Company plan'})).toBeEnabled();
+ await expect(page.getByText(/coming soon/i)).toHaveCount(0);await expect(page.getByText('This feature is not available yet.')).toHaveCount(0);
  expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
 });
 
-test('landing, create-company wizard, locked state and versioned settings for an owner',async({page})=>{
- const s=await fixture(page);
+test('buying a company: plan choice, review, secure payment; the company appears only after the payment is confirmed',async({page})=>{
+ const s=await fixture(page,{onSale:true});
+ await page.goto('/#company');
+ await page.getByRole('button',{name:'Choose a Company plan'}).click();
+ await expect(page.getByText('Step 1 of 4')).toBeVisible();
+ await page.getByLabel('Company name').fill('Acme');await page.getByRole('button',{name:'Continue'}).click();
+ await page.getByLabel('Mailing address (optional)').fill('1 Main Street');await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText('Step 3 of 4')).toBeVisible();await expect(page.getByRole('button',{name:'Continue'})).toBeDisabled();
+ await expect(page.getByRole('radio')).toHaveCount(2,{timeout:5000});
+ await expect(page.getByText('Up to 10 members')).toBeVisible();await expect(page.getByText('Unlimited members')).toBeVisible();
+ await page.getByRole('radio',{name:/Company Unlimited/}).check();await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText(/Company Unlimited — \$100\.00 \/ month/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Create without a plan (EmailGenZ staff)'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Continue to secure payment'}).click();
+ await expect(page).toHaveURL(/\/checkout-mock$/);
+ expect(s.writes[0]).toEqual({method:'POST',path:'/api/company/purchase',body:{name:'Acme',postalAddress:'1 Main Street',product:'COMPANY_UNLIMITED'}});
+ expect(s.companies).toEqual([]);
+ // Back from Stripe: the purchase waits for confirmation; checking again completes it.
+ await page.goto('/#company?checkout=success');
+ await expect(page.getByRole('heading',{name:'Waiting for payment confirmation'})).toBeVisible();
+ await expect(page.getByText('Acme will be ready as soon as Stripe confirms your payment.')).toBeVisible();
+ await page.getByRole('button',{name:'Check again'}).click();
+ await expect(page.getByText('The payment is not confirmed yet.')).toBeVisible();
+ s.activateOnRefresh=true;await page.getByRole('button',{name:'Check again'}).click();
+ await expect(page.getByText('Payment confirmed. Acme is ready and you are its Owner.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Acme',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Waiting for payment confirmation'})).toHaveCount(0);
+ expect(s.errors).toEqual([]);
+});
+
+test('plans not on sale: the plans are shown but payment cannot start',async({page})=>{
+ const s=await fixture(page,{onSale:false});
+ await page.goto('/#company');
+ await page.getByRole('button',{name:'Choose a Company plan'}).click();
+ await page.getByLabel('Company name').fill('Acme');await page.getByRole('button',{name:'Continue'}).click();await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText('Company plans are not on sale yet. Please check back soon.')).toBeVisible();
+ await page.getByRole('radio',{name:/Company Standard/}).check();await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByRole('button',{name:'Continue to secure payment'})).toBeDisabled();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('the emergency off switch shows a plain unavailable message',async({page})=>{
+ const s=await fixture(page,{enabled:false});
+ await page.goto('/#company');
+ await expect(page.getByText('Company & Team is temporarily unavailable. Please try again later.')).toBeVisible();
+ expect(s.writes).toEqual([]);expect(s.errors).toEqual([]);
+});
+
+test('staff early-access company: direct creation, locked state and versioned settings for an owner',async({page})=>{
+ const s=await fixture(page,{staff:true,canCreateDirectly:true});
  await page.goto('/#company');
  await expect(page.getByRole('heading',{name:'Send campaigns as a company'})).toBeVisible();
- await page.getByRole('button',{name:'Set up your company'}).click();
- await expect(page.getByText('Step 1 of 3')).toBeVisible();
+ await page.getByRole('button',{name:'Choose a Company plan'}).click();
+ await expect(page.getByText('Step 1 of 4')).toBeVisible();
  await expect(page.getByRole('button',{name:'Continue'})).toBeDisabled();
  await page.getByLabel('Company name').fill('Acme');await page.getByRole('button',{name:'Continue'}).click();
  await page.getByLabel('Website (optional)').fill('https://acme.example');await page.getByLabel('Mailing address (optional)').fill('1 Main Street');await page.getByRole('button',{name:'Continue'}).click();
- await expect(page.getByText('Check the details below.')).toBeVisible();await page.getByRole('button',{name:'Create company'}).click();
+ await page.getByRole('radio',{name:/Company Standard/}).check();await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText('Check the details below.')).toBeVisible();await page.getByRole('button',{name:'Create without a plan (EmailGenZ staff)'}).click();
  await expect(page.getByText('Acme is ready. You are the company owner.')).toBeVisible();
  expect(s.writes[0]).toEqual({method:'POST',path:'/api/company',body:{name:'Acme',website:'https://acme.example',postalAddress:'1 Main Street'}});
  await expect(page.getByRole('heading',{name:'Acme',exact:true})).toBeVisible();

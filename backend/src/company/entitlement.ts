@@ -24,7 +24,9 @@ export type Entitlement = {
 
 export const NO_ENTITLEMENT: Entitlement = { active: false, source: 'NONE', features: [], maxEmployees: null, maxDomains: null, dailySendLimit: null, monthlySendLimit: null, expiresAt: null, grantId: null };
 
-export function companyModuleEnabled(env: NodeJS.ProcessEnv = process.env) { return env.COMPANY_MODULE_ENABLED === 'true'; }
+/** Company & Team is available to every signed-in user. COMPANY_MODULE_ENABLED=false is the emergency off switch:
+ *  it hides the module and stops company sending (including jobs already armed or running). */
+export function companyModuleEnabled(env: NodeJS.ProcessEnv = process.env) { return (env.COMPANY_MODULE_ENABLED || '').trim().toLowerCase() !== 'false'; }
 
 /** R-13 production safeguard. Staff sender confirmation (no confirmation email) is for testing only.
  *  It is refused in production even if COMPANY_STAFF_SENDER_CONFIRMATION is set there by mistake:

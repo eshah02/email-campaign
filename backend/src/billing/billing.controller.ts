@@ -3,6 +3,7 @@ import type { Request } from 'express';
 import { protectOrigin, session } from '../auth/request-security';
 import { isPlatformAdmin } from '../sending/sending-policy';
 import { CompanyService } from '../company/company.service';
+import { requireModule } from '../company/company-access';
 import { Database } from '../database';
 import { BillingService, type BillingActor } from './billing.service';
 
@@ -54,6 +55,25 @@ export class BillingController {
   @Post('company/:c/billing/portal') async companyPortal(@Req() req: Request, @Param('c') c: string) { return this.billing.portal(await this.companyActor(req, c, true)); }
   @Get('company/:c/billing/invoices') async companyInvoices(@Req() req: Request, @Param('c') c: string) { return this.billing.invoices(await this.companyActor(req, c, false)); }
   @Post('company/:c/billing/sync') async companySync(@Req() req: Request, @Param('c') c: string) { return this.billing.sync(await this.companyActor(req, c, true)); }
+
+  // Company & Team purchase journey: buy a Company plan before the company exists. The company is created with no
+  // members and the purchaser becomes its Owner only when Stripe confirms the payment (BillingService.apply).
+  @Post('company/purchase') async companyPurchase(@Req() req: Request, @Body() b: unknown) {
+    const userId = this.user(req, true);
+    const product = await this.billing.purchaseGate(userId, (b as any)?.product);
+    const workspaceId = await this.company.preparePurchase(userId, b, product);
+    return this.billing.checkout({ userId, workspaceId, kind: 'COMPANY', role: 'OWNER', canView: true, canManage: true }, { product });
+  }
+  /** The purchaser re-reads the pending company's subscription from Stripe (repairs a missed webhook). */
+  @Post('company/purchases/:c/refresh') async companyPurchaseRefresh(@Req() req: Request, @Param('c') c: string) {
+    const userId = this.user(req, true);
+    requireModule();
+    if (!UUID.test(c)) throw notFound();
+    const purchase = await this.db.companyPurchase.findUnique({ where: { workspaceId: c } });
+    if (!purchase || purchase.purchaserUserId !== userId) throw notFound();
+    if (purchase.status === 'PENDING') await this.billing.sync({ userId, workspaceId: c, kind: 'COMPANY', role: 'OWNER', canView: true, canManage: true });
+    return { status: (await this.db.companyPurchase.findUniqueOrThrow({ where: { workspaceId: c } })).status };
+  }
 
   // Stripe webhook: authenticated by its signature over the raw body (see http-parsers.ts).
   @Post('webhooks/billing/stripe') @HttpCode(200) async webhook(@Req() req: Request, @Headers('stripe-signature') signature: string) { return this.billing.webhook((req as any).body, signature); }
