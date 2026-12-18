@@ -593,6 +593,13 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    {let n=0;const target='pi_sub_l3_'+(seq+1)+'_';stripeHook.onIntent=pi=>{if(pi.startsWith(target)&&++n===2)intents.get(pi).status='processing';};
     try{await scenario('payment started between the check and the cancel',{payments:[{intent:'requires_payment_method',method:'sepa_debit'}]},'IN_PROGRESS');}finally{stripeHook.onIntent=null;}
     assert.ok(!calls.some(c=>c[0]==='invoices.void'&&c[1]==='in_sub_l3_'+seq),'nothing voided either');}
+   // A refusal raised just before the lease is released must be handled at once. The lease release is slowed down
+   // here so the refusal always settles first: before the fix (a bare `return inProgress(...)` inside try/finally) this
+   // produced an unhandled rejection on every run instead of only on fast machines.
+   const unhandled=[],onUnhandled=e=>unhandled.push(String(e?.message||e));process.on('unhandledRejection',onUnhandled);
+   const realLease=billing.checkoutLease;
+   billing.checkoutLease=async function(w){const l=await realLease.call(this,w);return {...l,release:async()=>{await new Promise(r=>setTimeout(r,300));await l.release();}};};
+   try{
    // The invoice changed after the final re-check (a card payment succeeded; or a draft or unrecognised state): nothing is
    // voided or cancelled, the customer is told a payment is in progress, and the change is recorded.
    for(const st of ['paid','draft','processing_unknown']){
@@ -605,6 +612,9 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    stripeHook.voidFails=true;
    try{await scenario('void refused by Stripe',{payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');}finally{stripeHook.voidFails=false;}
    assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_void_refused',metadata:{path:['stripeSubscriptionId'],equals:'sub_l3_'+seq}}}),'void refusal audited');
+   await new Promise(r=>setTimeout(r,50));
+   }finally{billing.checkoutLease=realLease;process.off('unhandledRejection',onUnhandled);}
+   assert.deepEqual(unhandled,[],'every refusal is handled before the lease is released');
    // A cancellation stays recorded even when the checkout then fails.
    for(const s of sessions)if(s.customer===customer)s.status='expired';stripeHook.badUrl=true;
    try{await scenario('abandoned, then Checkout fails',{payments:[{intent:'requires_payment_method'}]},'CANCEL_THEN_FAIL');}finally{stripeHook.badUrl=false;}
@@ -637,9 +647,14 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),409,'ALREADY_SUBSCRIBED','found on page 2');
    assert.ok(calls.some(c=>c[0]==='subscriptions.list'&&c[1].customer===customer&&c[1].starting_after),'the second page was read');
    for(let i=0;i<101;i++)stripeSubs.delete('sub_pg_'+i);stripeSubs.delete('sub_pg_live');
-   // Not on sale until billed sending is activated: nobody can pay for a plan that cannot send.
+   // Public checkout: on sale with billed sending NOT activated (activation only governs sending); closed for
+   // everyone only when the billing configuration is incomplete.
    await envWith({BILLING_SENDING_ACTIVATED:undefined},async()=>{
-    await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED');
+    await resetLimits();assert.match((await good('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'})).url,/^https:\/\/checkout\.stripe\.com\//);
+    assert.ok((await good('outsider','/billing/plans')).plans.some(p=>p.available===true),'plans shown as available');
+   });
+   await envWith({BILLING_SENDING_ACTIVATED:undefined,STRIPE_PRICE_DOMAIN:undefined},async()=>{
+    await resetLimits();status(await request('outsider',qp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED','incomplete configuration');
     assert.ok((await good('outsider','/billing/plans')).plans.every(p=>p.available===false),'no plan shown as available');
    });
    await resetLimits();
@@ -688,33 +703,44 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
 
   // ---------------------------------------------------------------------------------------------
   // B27 Company & Team purchase journey on production settings: the module is on for everyone (COMPANY_MODULE_ENABLED
-  // unset), billed sending is not activated, the sending hold is on, and only BILLING_PILOT_USER_IDS users may buy
-  // (Stripe test key only). The purchaser becomes Owner only when Stripe reports the Company plan paid.
+  // unset), billed sending is not activated, the sending hold is on, and every signed-in customer may buy (Stripe
+  // test key, no user list). The purchaser becomes Owner only when Stripe reports the Company plan paid.
   // ---------------------------------------------------------------------------------------------
-  await t.test('B27 company purchase: visible to all, pilot-only test checkout, Owner only after verified payment, roles, plan changes, failures and duplicates',async()=>{
+  await t.test('B27 company purchase: visible to all, public test checkout, Owner only after verified payment, roles, plan changes, failures and duplicates',async()=>{
    const who=['pown','padm','pcm','ped','pan','pout'];
    for(const a of who)await register(app,good,a,{email:'bc-'+a+'@example.test',password:pw,name:'QA '+a});
    for(const a of who)ids[a]=await userId('bc-'+a+'@example.test');
    const LIVE={STRIPE_SECRET_KEY:'sk_live_abcdefghijkl0123',BILLING_LIVE_MODE:'true'};
-   const prod=fn=>envWith({BILLING_SENDING_ACTIVATED:undefined,COMPANY_MODULE_ENABLED:undefined,CAMPAIGN_SENDING_SUSPENDED:'true',BILLING_PILOT_USER_IDS:ids.pown.toUpperCase()+', not-a-uuid'},fn);
+   const prod=fn=>envWith({BILLING_SENDING_ACTIVATED:undefined,COMPANY_MODULE_ENABLED:undefined,CAMPAIGN_SENDING_SUSPENDED:'true',BILLING_PILOT_USER_IDS:undefined},fn);
    const purchase=(actor,product,name='Pilot Co')=>request(actor,'/company/purchase','POST',{product,name,postalAddress:'1 Main Street, Springfield'});
    const pendingOf=u=>db.companyPurchase.findMany({where:{purchaserUserId:u,status:'PENDING'}});
    await prod(async()=>{
-    // 1. Company & Team is visible to every signed-in user; plans are on sale only to the listed test user.
-    for(const a of ['pout','owner','pown']){const c=await good(a,'/company/context');assert.equal(c.enabled,true,a);assert.equal(c.canCreateDirectly,false,a);assert.equal(c.onSale,a==='pown',a);}
+    // 1. Company & Team is visible to every signed-in user, and plans are on sale to all of them (no user list).
+    for(const a of ['pout','owner','pown']){const c=await good(a,'/company/context');assert.equal(c.enabled,true,a);assert.equal(c.canCreateDirectly,false,a);assert.equal(c.onSale,true,a);}
     assert.equal((await request('anon','/company/context')).status,401);
     for(const a of ['pout','pown'])status(await request(a,'/company','POST',{name:'Free Co'}),409,'COMPANY_PURCHASE_REQUIRED','no company without a confirmed payment');
     await resetLimits();
-    status(await purchase('pout','COMPANY_STANDARD'),503,'BILLING_NOT_ACTIVATED','ordinary customer: no test-mode checkout');
     status(await purchase('pown','DOMAIN'),400,'PLAN_INVALID');
-    for(const env of [LIVE,{STRIPE_SECRET_KEY:LIVE.STRIPE_SECRET_KEY},{BILLING_LIVE_MODE:'true'},{STRIPE_WEBHOOK_SECRET:undefined}])await envWith(env,async()=>status(await purchase('pown','COMPANY_STANDARD'),503,undefined,JSON.stringify(env)));
+    // An incomplete or mixed configuration closes checkout for everyone (a test key never runs with live mode on).
+    for(const env of [{STRIPE_SECRET_KEY:LIVE.STRIPE_SECRET_KEY},{BILLING_LIVE_MODE:'true'},{STRIPE_WEBHOOK_SECRET:undefined},{BILLING_ENABLED:undefined},{STRIPE_PRICE_COMPANY_STANDARD:undefined},{COMPANY_MONTHLY_SEND_LIMIT:undefined},{STRIPE_SECRET_KEY:undefined}])
+     for(const a of ['pout','pown'])await envWith(env,async()=>{status(await purchase(a,'COMPANY_STANDARD'),503,undefined,a+' '+JSON.stringify(env));assert.equal((await good(a,'/company/context')).onSale,false);});
     assert.equal((await pendingOf(ids.pout)).length+(await pendingOf(ids.pown)).length,0,'refused purchases leave nothing behind');
-    // Individual plans follow the same user rule.
-    const pws=(await good('pown','/workspaces','POST',{name:'Pilot QA'})).workspace,nws=(await good('pout','/workspaces','POST',{name:'Ordinary QA'})).workspace;
-    assert.equal((await good('pown','/workspaces/'+pws.id+'/billing')).onSale,true);assert.equal((await good('pout','/workspaces/'+nws.id+'/billing')).onSale,false);
-    status(await request('pout','/workspaces/'+nws.id+'/billing/checkout','POST',{product:'DOMAIN'}),503,'BILLING_NOT_ACTIVATED');
-    status(await request('owner',wp+'/billing/checkout','POST',{product:'GOOGLE'}),503,'BILLING_NOT_ACTIVATED','existing customer');
-    assert.ok((await good('pout','/billing/plans')).plans.every(p=>p.available===false),'the catalogue stays unavailable globally');
+    // Individual plans: open to every customer too. A list of user IDs (the retired pilot setting) changes nothing.
+    const pws=(await good('pown','/workspaces','POST',{name:'Buyer QA'})).workspace,nws=(await good('pout','/workspaces','POST',{name:'Ordinary QA'})).workspace;
+    await envWith({BILLING_PILOT_USER_IDS:ids.pown},async()=>{
+     assert.equal((await good('pown','/workspaces/'+pws.id+'/billing')).onSale,true);assert.equal((await good('pout','/workspaces/'+nws.id+'/billing')).onSale,true,'an unlisted customer');
+     await resetLimits();assert.match((await good('pout','/workspaces/'+nws.id+'/billing/checkout','POST',{product:'DOMAIN'})).url,/^https:\/\/checkout\.stripe\.com\//);
+    });
+    assert.deepEqual((await good('pout','/billing/plans')).plans.filter(p=>p.available).map(p=>p.product).sort(),['COMPANY_STANDARD','COMPANY_UNLIMITED','DOMAIN','GOOGLE'],'the four plans are on sale; Managed is not');
+    // List prices are package information only: shown with no payment provider configured, and they never open checkout.
+    await envWith({BILLING_ENABLED:undefined,STRIPE_SECRET_KEY:undefined},async()=>{
+     const cat=(await good('pout','/billing/plans')).plans;
+     assert.deepEqual(Object.fromEntries(cat.map(p=>[p.product,p.listAmount])),{GOOGLE:1000,DOMAIN:2000,MANAGED:null,COMPANY_STANDARD:5000,COMPANY_UNLIMITED:10000});
+     assert.ok(cat.every(p=>p.available===false),'billing off: nothing purchasable');
+     assert.equal((await good('pout','/company/context')).onSale,false);
+     await resetLimits();status(await purchase('pout','COMPANY_STANDARD'),503,undefined,'no provider: no company purchase');
+    });
+    assert.equal((await pendingOf(ids.pout)).length,0,'nothing left behind');
 
     // 2. Purchase: a pending company with no members; repeated attempts reuse it.
     await resetLimits();
@@ -778,9 +804,11 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
     status(await request('pout',pc),404,undefined,'non-members see nothing');status(await request('owner',pc+'/billing'),404);
     assert.equal((await good('pan','/company/context')).companies.find(c=>c.id===coId).role,'ANALYST');
 
-    // 6. Dispatch: the paid pilot company follows the plan rules; the sending hold still applies; nothing is sent.
+    // 6. Dispatch: paying never lifts the sending block. The paid company is still refused BILLING_NOT_ACTIVATED and
+    // the sending hold; nothing is sent. Only an activated environment applies the plan rules.
     const job=await fixture(coId,ids.pcm);
-    const errs=await errorsFor(job.job.id);assert.deepEqual(billingCodes(errs),[]);assert.ok(errs.includes('PLATFORM_SUSPENDED'));assert.ok(!errs.includes('COMPANY_PLAN_REQUIRED'));
+    const errs=await errorsFor(job.job.id);assert.deepEqual(billingCodes(errs),['BILLING_NOT_ACTIVATED']);assert.ok(errs.includes('PLATFORM_SUSPENDED'));assert.ok(!errs.includes('COMPANY_PLAN_REQUIRED'));
+    await envWith({BILLING_SENDING_ACTIVATED:'true'},async()=>{const e=await errorsFor(job.job.id);assert.deepEqual(billingCodes(e),[],'activated: the paid plan applies');assert.ok(e.includes('PLATFORM_SUSPENDED'),'the hold still applies');});
     await db.campaignRecipient.create({data:{workspaceId:coId,jobId:job.job.id,email:'p@example.test',normalizedEmail:'p@example.test',destinationDomain:'example.test',messageId:randomUUID()+'@x'}});
     await sending['claim']();
     assert.equal(await db.campaignRecipient.count({where:{jobId:job.job.id,state:{not:'QUEUED'}}}),0,'nothing submitted');
@@ -811,26 +839,31 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
     assert.equal((await db.membership.findFirstOrThrow({where:{workspaceId:coId,userId:ids.pown}})).role,'OWNER','the company and its Owner remain');
     await resetLimits();assert.match((await good('pown',pc+'/billing/checkout','POST',{product:'COMPANY_STANDARD'})).url,/^https:\/\/checkout\.stripe\.com\//);
 
-    // 10. A payment confirmed after the purchaser left the pilot list makes nobody Owner; Refresh completes it later.
+    // 10. A test-mode payment confirmed while a live key is set makes nobody Owner; Refresh in test mode completes it.
     await resetLimits();await good('pown','/company/purchase','POST',{product:'COMPANY_UNLIMITED',name:'Second Co'});
     const [p2]=await pendingOf(ids.pown),c2=p2.workspaceId;
     stripeSub('sub_pco2',await cust(c2),'COMPANY_UNLIMITED',{metadata:{workspaceId:c2,product:'COMPANY_UNLIMITED',purchasedBy:ids.pown}});
-    await envWith({BILLING_PILOT_USER_IDS:undefined},async()=>{
+    await envWith(LIVE,async()=>{
      await deliver('checkout.session.completed',{id:'cs_pco2',mode:'subscription',subscription:'sub_pco2'});
-     assert.equal(await db.membership.count({where:{workspaceId:c2}}),0,'test-mode payment outside the pilot: no Owner');
+     assert.equal(await db.membership.count({where:{workspaceId:c2}}),0,'test-mode payment under a live key: no Owner');
     });
+    assert.equal((await db.billingAuditEvent.findFirstOrThrow({where:{workspaceId:c2,action:'company.purchase.not_activated'}})).metadata.reason,'TEST_MODE_NOT_ALLOWED');
     assert.equal(await db.billingAuditEvent.count({where:{workspaceId:c2,action:'company.purchase.not_activated'}}),1);
     status(await request('pout','/company/purchases/'+c2+'/refresh','POST'),404,undefined,'only the purchaser refreshes');
     await resetLimits();assert.equal((await good('pown','/company/purchases/'+c2+'/refresh','POST')).status,'ACTIVATED');
     assert.deepEqual((await db.membership.findMany({where:{workspaceId:c2}})).map(m=>[m.userId,m.role]),[[ids.pown,'OWNER']]);
 
-    // 11. Test-mode subscriptions never give an ordinary customer access; a live key ignores every test-mode row.
+    // 11. Test-mode subscriptions count the same for every customer while billing runs in test mode, and for nobody
+    // once a live key is set (or with no usable key).
     const plain=await db.workspace.create({data:{name:'Ordinary Co',slug:'co-'+randomUUID().slice(0,12),kind:'COMPANY',members:{create:{userId:ids.pout,role:'OWNER'}}}});
     await paidRow(plain.id,'COMPANY_STANDARD');
-    assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,false);
-    assert.deepEqual(await methodsOf(plain.id),{DOMAIN:false,MANAGED:false,GOOGLE:false});
-    await envWith({BILLING_SENDING_ACTIVATED:'true'},async()=>assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,true,'an activated test environment honours test rows'));
-    await envWith(LIVE,async()=>{assert.equal((await good('pown','/company/context')).companies.find(c=>c.id===c2).access.active,false,'live key: test-mode subscriptions grant nothing');});
+    assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,true,'test mode: test rows count');
+    for(const env of [LIVE,{STRIPE_SECRET_KEY:LIVE.STRIPE_SECRET_KEY},{STRIPE_SECRET_KEY:undefined},{BILLING_LIVE_MODE:'true'}])await envWith(env,async()=>{
+     const t=JSON.stringify(env);
+     assert.equal((await good('pout','/company/context')).companies.find(c=>c.id===plain.id).access.active,false,t+' test rows grant nothing');
+     assert.equal((await good('pown','/company/context')).companies.find(c=>c.id===c2).access.active,false,t);
+     assert.deepEqual(await methodsOf(plain.id),{DOMAIN:false,MANAGED:false,GOOGLE:false},t);
+    });
 
     // 12a. Two different paid subscriptions confirmed at the same moment still make exactly one Owner: the first
     // transaction is held open while the second reads the purchase as PENDING and then waits on its row.

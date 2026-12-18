@@ -6,7 +6,7 @@ import { companyCopy } from './copy';
 import { companyContext, companyRole, requireAdmin, requireModule, type CompanyContext } from './company-access';
 import { COMPANY_FEATURES, PREVIEW_LIMITS, companyModuleEnabled, entitlementSummary, resolveEntitlement } from './entitlement';
 import { bad, body, optionalEmail, text, uuid, version, website, whole } from './validate';
-import { developmentOverrideActive, onSaleFor } from '../billing/activation';
+import { checkoutOpen, developmentOverrideActive } from '../billing/activation';
 import type { BillingProduct } from '../billing/catalog';
 
 const MAX_OWNED_COMPANIES = 5;
@@ -34,7 +34,7 @@ export class CompanyService {
     // Companies bought but not yet confirmed by Stripe: visible only to their purchaser, who is not yet a member.
     const pending = (await this.db.companyPurchase.findMany({ where: { purchaserUserId: userId, status: 'PENDING' }, select: { workspaceId: true, product: true, createdAt: true, workspace: { select: { name: true } } }, orderBy: { createdAt: 'desc' } }))
       .map((p: any) => ({ id: p.workspaceId, name: p.workspace.name, product: p.product, createdAt: p.createdAt }));
-    return { enabled: true, isPlatformStaff: staff, onSale: onSaleFor(userId), canCreateDirectly: this.canCreateDirectly(userId), companies, pending };
+    return { enabled: true, isPlatformStaff: staff, onSale: checkoutOpen(), canCreateDirectly: this.canCreateDirectly(userId), companies, pending };
   }
 
   /** Customers create a company by buying a Company plan (preparePurchase + Checkout); the Owner role is given only
