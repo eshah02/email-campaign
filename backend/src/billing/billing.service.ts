@@ -270,7 +270,9 @@ export class BillingService {
           if (!['open', 'uncollectible', 'void'].includes(inv?.status)) {
             const status = String(inv?.status ?? 'unknown').slice(0, 40);
             await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_invoice_changed', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned, invoiceStatus: status } });
-            return inProgress(u, 'INVOICE_' + status.toUpperCase());
+            // Awaited here, inside the try: returning the bare promise would let the finally (lease release) run first
+            // with this rejection unhandled, which Node may treat as an unhandled rejection.
+            return await inProgress(u, 'INVOICE_' + status.toUpperCase());
           }
           // An uncollectible invoice can still be paid on its hosted page, so it is voided as well.
           if (inv.status === 'open' || inv.status === 'uncollectible') {
@@ -278,7 +280,7 @@ export class BillingService {
               await this.stripe().invoices.voidInvoice(d.invoiceId, {}, { idempotencyKey: 'emailgenz-abandoned-invoice-' + d.invoiceId });
             } catch (e: any) {
               await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_void_refused', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned, error: String(e?.code ?? e?.type ?? 'unknown').slice(0, 100) } });
-              return inProgress(u, 'INVOICE_VOID_REFUSED');
+              return await inProgress(u, 'INVOICE_VOID_REFUSED');
             }
             await this.audit(this.db, { workspaceId: a.workspaceId, actorUserId: a.userId, action: 'billing.checkout.abandoned_invoice_voided', metadata: { stripeSubscriptionId: u.sub.id, invoiceId: d.invoiceId, product: u.owned } });
           }

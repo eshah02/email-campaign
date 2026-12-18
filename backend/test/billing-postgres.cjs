@@ -593,6 +593,13 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    {let n=0;const target='pi_sub_l3_'+(seq+1)+'_';stripeHook.onIntent=pi=>{if(pi.startsWith(target)&&++n===2)intents.get(pi).status='processing';};
     try{await scenario('payment started between the check and the cancel',{payments:[{intent:'requires_payment_method',method:'sepa_debit'}]},'IN_PROGRESS');}finally{stripeHook.onIntent=null;}
     assert.ok(!calls.some(c=>c[0]==='invoices.void'&&c[1]==='in_sub_l3_'+seq),'nothing voided either');}
+   // A refusal raised just before the lease is released must be handled at once. The lease release is slowed down
+   // here so the refusal always settles first: before the fix (a bare `return inProgress(...)` inside try/finally) this
+   // produced an unhandled rejection on every run instead of only on fast machines.
+   const unhandled=[],onUnhandled=e=>unhandled.push(String(e?.message||e));process.on('unhandledRejection',onUnhandled);
+   const realLease=billing.checkoutLease;
+   billing.checkoutLease=async function(w){const l=await realLease.call(this,w);return {...l,release:async()=>{await new Promise(r=>setTimeout(r,300));await l.release();}};};
+   try{
    // The invoice changed after the final re-check (a card payment succeeded; or a draft or unrecognised state): nothing is
    // voided or cancelled, the customer is told a payment is in progress, and the change is recorded.
    for(const st of ['paid','draft','processing_unknown']){
@@ -605,6 +612,9 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
    stripeHook.voidFails=true;
    try{await scenario('void refused by Stripe',{payments:[{intent:'requires_payment_method'}]},'IN_PROGRESS');}finally{stripeHook.voidFails=false;}
    assert.ok(await db.billingAuditEvent.findFirst({where:{workspaceId:v.id,action:'billing.checkout.abandoned_void_refused',metadata:{path:['stripeSubscriptionId'],equals:'sub_l3_'+seq}}}),'void refusal audited');
+   await new Promise(r=>setTimeout(r,50));
+   }finally{billing.checkoutLease=realLease;process.off('unhandledRejection',onUnhandled);}
+   assert.deepEqual(unhandled,[],'every refusal is handled before the lease is released');
    // A cancellation stays recorded even when the checkout then fails.
    for(const s of sessions)if(s.customer===customer)s.status='expired';stripeHook.badUrl=true;
    try{await scenario('abandoned, then Checkout fails',{payments:[{intent:'requires_payment_method'}]},'CANCEL_THEN_FAIL');}finally{stripeHook.badUrl=false;}
