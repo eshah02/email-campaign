@@ -722,6 +722,15 @@ test('Billing core uses an isolated database only',{timeout:300000},async t=>{
      await resetLimits();assert.match((await good('pout','/workspaces/'+nws.id+'/billing/checkout','POST',{product:'DOMAIN'})).url,/^https:\/\/checkout\.stripe\.com\//);
     });
     assert.deepEqual((await good('pout','/billing/plans')).plans.filter(p=>p.available).map(p=>p.product).sort(),['COMPANY_STANDARD','COMPANY_UNLIMITED','DOMAIN','GOOGLE'],'the four plans are on sale; Managed is not');
+    // List prices are package information only: shown with no payment provider configured, and they never open checkout.
+    await envWith({BILLING_ENABLED:undefined,STRIPE_SECRET_KEY:undefined},async()=>{
+     const cat=(await good('pout','/billing/plans')).plans;
+     assert.deepEqual(Object.fromEntries(cat.map(p=>[p.product,p.listAmount])),{GOOGLE:1000,DOMAIN:2000,MANAGED:null,COMPANY_STANDARD:5000,COMPANY_UNLIMITED:10000});
+     assert.ok(cat.every(p=>p.available===false),'billing off: nothing purchasable');
+     assert.equal((await good('pout','/company/context')).onSale,false);
+     await resetLimits();status(await purchase('pout','COMPANY_STANDARD'),503,undefined,'no provider: no company purchase');
+    });
+    assert.equal((await pendingOf(ids.pout)).length,0,'nothing left behind');
 
     // 2. Purchase: a pending company with no members; repeated attempts reuse it.
     await resetLimits();

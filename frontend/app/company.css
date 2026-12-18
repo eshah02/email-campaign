@@ -10,6 +10,15 @@
 .company-hero { max-width: 760px; }
 .company-hero h2 { font-size: 24px; }
 .company-note { margin-top: 12px; font-size: 12px; }
+.company-landing { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); margin-bottom: 18px; }
+.company-landing > .company-panel { max-width: 760px; }
+.company-packages { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 12px; }
+.company-package { padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; }
+.company-package p { margin: 4px 0; }
+.company-package-price strong { font-size: 20px; }
+.company-roles { display: grid; gap: 10px; margin: 12px 0; }
+.company-roles dt { font-weight: 600; }
+.company-roles dd { margin: 2px 0 0; color: var(--text-secondary); line-height: 1.5; }
 .company-points { list-style: none; padding: 0; margin: 16px 0 20px; display: grid; gap: 10px; }
 .company-points li { display: flex; gap: 10px; align-items: flex-start; }
 .company-points .icon { flex: 0 0 auto; color: var(--green); margin-top: 2px; }

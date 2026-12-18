@@ -114,6 +114,9 @@ export class BillingService {
           // lifts the sending block: sends still need BILLING_SENDING_ACTIVATED and the sending suspension lifted.
           available: !plan.unavailable && !!priceId(product) && checkoutOpen(),
           comingSoon: !!plan.unavailable,
+          // The approved list price (catalog.ts), shown as package information before a payment provider is
+          // connected. It never opens checkout: availability above still decides that.
+          listAmount: plan.unavailable ? null : plan.expectedMonthlyCents, listCurrency: 'usd', listInterval: 'month',
         };
       }),
     };
