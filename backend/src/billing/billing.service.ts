@@ -574,6 +574,38 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     return claimed.length;
   }
 
+  /** Failed notifications that still need attention. One stops counting only when its subscription has since been read
+   *  from Paddle successfully (Owner refresh, a later notification or checkout), or when staff acknowledged it with a
+   *  reason. Never by age: an unrepaired failure blocks activation until someone deals with it. Rows are never deleted. */
+  async unresolvedFailedNotifications() {
+    const failed = await this.db.billingNotification.findMany({ where: { failedAt: { not: null }, acknowledgedAt: null }, orderBy: { failedAt: 'asc' }, take: 500,
+      select: { id: true, eventType: true, subscriptionId: true, transactionId: true, failedAt: true, lastError: true, attempts: true } });
+    const out: typeof failed = [];
+    for (const n of failed) {
+      let subscriptionId = n.subscriptionId;
+      if (!subscriptionId && n.transactionId) subscriptionId = (await this.db.billingCheckout.findUnique({ where: { transactionId: n.transactionId }, select: { subscriptionId: true } }))?.subscriptionId ?? null;
+      const repaired = subscriptionId && await this.db.subscription.findFirst({ where: { billingSubscriptionId: subscriptionId, provider: 'PADDLE', syncedAt: { gt: n.failedAt! } }, select: { id: true } });
+      if (!repaired) out.push(n);
+    }
+    return out;
+  }
+
+  /** Staff only: records that a failed notification was dealt with outside EmailGenZ (for example a transaction that
+   *  belongs to no EmailGenZ checkout). Requires a reason; audited; the row itself is kept. */
+  async acknowledgeNotification(staffUserId: string, id: string, raw: unknown) {
+    if (!/^evt_[a-z0-9]{26}$/.test(id)) refuse('NOTIFICATION_NOT_FOUND', 'Notification not found.', 404);
+    const reason = raw && typeof raw === 'object' && typeof (raw as any).reason === 'string' ? (raw as any).reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500) refuse('REASON_REQUIRED', 'Give a reason of 10 to 500 characters.', 400);
+    const n = await this.db.billingNotification.findUnique({ where: { id } });
+    if (!n || !n.failedAt) refuse('NOTIFICATION_NOT_FOUND', 'Only a notification that failed processing can be acknowledged.', 404);
+    if (n!.acknowledgedAt) refuse('ALREADY_ACKNOWLEDGED', 'This notification was already acknowledged.', 409);
+    const at = new Date();
+    const done = await this.db.billingNotification.updateMany({ where: { id, acknowledgedAt: null }, data: { acknowledgedAt: at, acknowledgedBy: staffUserId } });
+    if (!done.count) refuse('ALREADY_ACKNOWLEDGED', 'This notification was already acknowledged.', 409);
+    await this.audit(this.db, { actorUserId: staffUserId, action: 'billing.notification.acknowledged', providerEventId: id, metadata: { eventType: n!.eventType, subscriptionId: n!.subscriptionId, transactionId: n!.transactionId, error: n!.lastError, reason } });
+    return { id, acknowledgedAt: at };
+  }
+
   private async handleNotification(n: { id: string; eventType: string; subscriptionId: string | null; transactionId: string | null }) {
     const api = this.paddle();
     let subscriptionId = n.subscriptionId;
@@ -743,12 +775,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     }
     if (!webhook.found) blockers.push('No Paddle notification destination points at ' + (webhook.expectedUrl ?? 'the configured public URL') + '.');
     else if (!webhook.active || webhook.missingEvents?.length) blockers.push('The Paddle notification destination is inactive or missing events: ' + (webhook.missingEvents ?? []).join(', '));
-    const [pendingNotifications, failedNotifications] = await Promise.all([
+    const [pendingNotifications, unresolved] = await Promise.all([
       this.db.billingNotification.count({ where: { processedAt: null, failedAt: null } }),
-      // Failures of the last 7 days block activation; older ones stay in the audit log (billing.notification.failed).
-      this.db.billingNotification.count({ where: { failedAt: { gte: new Date(Date.now() - 7 * 86400000) } } }),
+      this.unresolvedFailedNotifications(),
     ]);
-    if (failedNotifications) blockers.push(`${failedNotifications} Paddle notification(s) failed processing after ${NOTIFICATION_MAX_ATTEMPTS} attempts in the last 7 days; review the billing audit log and refresh the affected workspaces.`);
+    const failedNotifications = unresolved.length;
+    if (failedNotifications) blockers.push(`${failedNotifications} Paddle notification(s) failed processing after ${NOTIFICATION_MAX_ATTEMPTS} attempts and are not resolved; refresh the affected workspaces from Paddle (GET /api/platform/billing/notifications/failed lists them).`);
     // Resend (Domain Sending): the existing campaign account, read only.
     let capacity: any = { state: 'UNVERIFIED', configuredCapacity: null, domainsInAccount: null, available: null };
     if (managedOnboardingEnabled()) { try { capacity = await domainCapacity(this.setup.onboarding.provider, () => this.setup.onboarding.pauseProvider(), this.db); } catch { /* unverified */ } }

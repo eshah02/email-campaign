@@ -30,8 +30,8 @@ export class BillingController {
     const ctx = await this.company.context(c, userId);
     return { userId, workspaceId: ctx.workspaceId, kind: 'COMPANY', role: ctx.role, canView: ctx.isAdmin, canManage: ctx.isOwner };
   }
-  private async staff(req: Request) {
-    const actor = this.user(req, false);
+  private async staff(req: Request, write = false) {
+    const actor = this.user(req, write);
     if (!isPlatformAdmin(actor)) throw new HttpException({ message: 'EmailGenZ staff only.', code: 'PLATFORM_ADMIN_REQUIRED' }, 403);
     await this.billing.setup.limit('billing-platform:' + actor, 60, 60000);
     return actor;
@@ -90,9 +90,12 @@ export class BillingController {
   // Paddle notifications: authenticated by the Paddle-Signature HMAC over the raw body (see http-parsers.ts).
   @Post('webhooks/billing/paddle') @HttpCode(200) async webhook(@Req() req: Request, @Headers('paddle-signature') signature: string) { return this.billing.webhook((req as any).body, signature); }
 
-  // Staff diagnostics (read only)
+  // Staff diagnostics (read only, except acknowledging a failed notification)
   @Get('platform/billing/readiness') async readiness(@Req() req: Request) { await this.staff(req); return this.billing.readiness(); }
   /** H1: the explicit pre-activation check. Read-only; says whether BILLING_SENDING_ACTIVATED may be turned on. */
   @Get('platform/billing/activation-check') async activationCheck(@Req() req: Request) { await this.staff(req); return this.billing.activationCheck(); }
+  @Get('platform/billing/notifications/failed') async failedNotifications(@Req() req: Request) { await this.staff(req); return { notifications: await this.billing.unresolvedFailedNotifications() }; }
+  /** The only staff write here: acknowledge a failed notification with a reason (audited; the row is kept). */
+  @Post('platform/billing/notifications/:id/acknowledge') async acknowledgeNotification(@Req() req: Request, @Param('id') id: string, @Body() b: unknown) { return this.billing.acknowledgeNotification(await this.staff(req, true), id, b); }
   @Get('platform/billing/workspaces/:w') async staffWorkspace(@Req() req: Request, @Param('w') w: string) { await this.staff(req); if (!UUID.test(w)) throw notFound(); return this.billing.staffWorkspace(w); }
 }

@@ -1426,6 +1426,10 @@ model BillingNotification {
   nextAttemptAt  DateTime  @default(now())
   lastError      String?
   failedAt       DateTime?
+  // Set only by EmailGenZ staff (audited, with a reason) for a failure that cannot be repaired by refreshing from Paddle.
+  // Rows are never deleted: a failed notification stays on record.
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
   @@index([processedAt, failedAt, nextAttemptAt])
 }
 

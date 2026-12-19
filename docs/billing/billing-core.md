@@ -245,7 +245,7 @@ Paddle's notification destination calls `POST /api/webhooks/billing/paddle`.
 3. **Duplicate protection.** The event ID is the primary key. A second delivery of the same event is acknowledged with 200 and ignored. Because processing always re-reads the current state from Paddle, duplicate and out-of-order deliveries cannot move a subscription backwards.
 4. **Worker.** A timer runs every 5 seconds (and is kicked on each arrival). It claims up to 10 due notifications at a time with `FOR UPDATE SKIP LOCKED` (so several backend processes never process the same one), re-reads the transaction and/or subscription from Paddle, and writes the subscription in one transaction.
 5. **Retry and backoff.** A claim counts as an attempt and reserves the notification for 2 minutes. On failure the notification is retried after `min(30 s × 2^(attempt−1), 1 hour)`: 30 s, 1, 2, 4, 8, 16, 32 minutes, then hourly. After **12 attempts** (about 5 hours) it is marked failed and no longer retried. `lastError` keeps only a short code (for example `PADDLE_404`), never a response body.
-6. **Failure alert.** A notification that exhausts its attempts writes the audit event `billing.notification.failed` and adds a blocker to the staff readiness check ("N Paddle notification(s) failed processing after 12 attempts in the last 7 days"), which also keeps `readyToActivate` false. Only failures of the last 7 days count; older ones stay in the audit log. The affected workspace is repaired by the Owner pressing **Refresh from Paddle** (see the runbook).
+6. **Failure alert.** A notification that exhausts its attempts writes the audit event `billing.notification.failed` and adds a blocker to the staff readiness check ("N Paddle notification(s) failed processing after 12 attempts and are not resolved"), which also keeps `readyToActivate` false. A failure stops counting only when its subscription has since been read from Paddle successfully, or when staff acknowledge it with a reason. It never expires by age, and failed rows are never deleted. The affected workspace is repaired by the Owner pressing **Refresh from Paddle** (see the runbook).
 
 **What a notification does when processed:**
 
@@ -301,7 +301,8 @@ All of these are Owner-only (company: the company Owner) unless stated, require 
 | `POST /api/company/purchase` | Any signed-in user (creates a pending company and opens checkout) |
 | `POST /api/company/purchases/:c/refresh` | The purchaser of that pending company |
 | `POST /api/webhooks/billing/paddle` | Paddle, authenticated by signature |
-| `GET /api/platform/billing/readiness`, `GET /api/platform/billing/activation-check`, `GET /api/platform/billing/workspaces/:w` | EmailGenZ staff (`PLATFORM_ADMIN_USER_IDS`), read-only |
+| `GET /api/platform/billing/readiness`, `GET /api/platform/billing/activation-check`, `GET /api/platform/billing/workspaces/:w`, `GET /api/platform/billing/notifications/failed` | EmailGenZ staff (`PLATFORM_ADMIN_USER_IDS`), read-only |
+| `POST /api/platform/billing/notifications/:eventId/acknowledge` `{reason}` | EmailGenZ staff; same-origin only; audited as `billing.notification.acknowledged` |
 
 ## Configuration
 
@@ -401,7 +402,7 @@ Until step 4, keep the old price ID configured.
 
 ### Paddle notifications are failing
 
-**Symptom:** the readiness check reports "N Paddle notification(s) failed processing after 12 attempts in the last 7 days", or customers pay and their plan doesn't appear. Staff see `billing.notification.failed` in the billing audit log with the event ID, event type and a short error code (for example `PADDLE_401`, `PADDLE_404` or `BILLING_PROVIDER_UNAVAILABLE`).
+**Symptom:** the readiness check reports "N Paddle notification(s) failed processing after 12 attempts and are not resolved", or customers pay and their plan doesn't appear. Staff see `billing.notification.failed` in the billing audit log with the event ID, event type and a short error code (for example `PADDLE_401`, `PADDLE_404` or `BILLING_PROVIDER_UNAVAILABLE`).
 
 **Likely causes:** the API key was rotated or lacks a permission, Paddle was unreachable for hours, the price or credentials belong to the other environment, or `PADDLE_API_KEY` was unset while notifications still arrive.
 
@@ -409,7 +410,7 @@ Until step 4, keep the old price ID configured.
 
 1. Fix the cause (key, permissions, environment) and redeploy if a variable changed. Notifications still waiting (not yet failed) retry on their own with backoff.
 2. For each affected workspace the Owner presses **Refresh from Paddle**, which re-reads every subscription and open checkout directly from Paddle. A Company purchaser uses the pending-company refresh. Nothing is lost by a failed notification: Paddle remains the source of truth.
-3. Failed notifications are not retried after 12 attempts. The readiness blocker counts only failures of the last 7 days, so it clears on its own a week after the last failure; never edit the failed rows in the database. Confirm step 2 has repaired every affected workspace before relying on the blocker clearing.
+3. Failed notifications are not retried after 12 attempts. `GET /api/platform/billing/notifications/failed` lists the unresolved ones. Each stops blocking once its subscription has been read from Paddle successfully after the failure (step 2). Only a failure that no refresh can repair (for example a transaction that belongs to no EmailGenZ checkout) may be acknowledged by staff with `POST /api/platform/billing/notifications/:eventId/acknowledge` and a written reason; that is audited, and the row and the `billing.notification.failed` audit event are kept. Never edit or delete the rows in the database.
 4. If Paddle itself reports 400 responses, the signature check is failing: `PADDLE_WEBHOOK_SECRET` doesn't match the destination's secret, or the server clock is more than 5 minutes off.
 
 ### A customer paid but has no plan

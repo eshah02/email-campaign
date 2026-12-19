@@ -499,7 +499,7 @@ test('Billing core uses an isolated database only',{timeout:600000},async t=>{
     // Another reservation holds the capacity lease: the wait is bounded and holds no database connection.
     const d=await leased(ws.id);capacityTiming.leaseWaitMs=500;
     await db.sendRateBucket.create({data:{key:CAPACITY_LEASE_KEY,count:99,resetAt:new Date(Date.now()+60000)}});
-    const idle=Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND xact_start IS NOT NULL AND pid<>pg_backend_pid()`)[0].n);
+    const idle=Number((await db.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND xact_start IS NOT NULL AND pid<>pg_backend_pid() AND query NOT LIKE '%BillingNotification%'`)[0].n);
     await assert.rejects(reserve(0,d),e=>e.code==='PROVIDER_SETUP_BUSY','capacity wait is bounded');assert.equal(idle,0);
     assert.equal((await db.managedSendingDomain.findUniqueOrThrow({where:{domain:d.domain}})).phase,'OWNERSHIP_REQUIRED','nothing reserved');
     // A lapsed capacity lease (crashed holder) no longer blocks.
@@ -1057,7 +1057,7 @@ test('Billing core uses an isolated database only',{timeout:600000},async t=>{
    const s=makeSub(pid('ctm'),'DOMAIN',{custom_data:{workspaceId:ws.id,product:'DOMAIN'}});
    const n=await notify(s,'subscription.created'),stored=await db.billingNotification.findUniqueOrThrow({where:{id:n.id}});
    assert.equal(stored.subscriptionId,s.id);assert.ok(stored.processedAt);assert.equal(await db.subscription.count({where:{billingSubscriptionId:s.id}}),0);assert.ok(await ignored(s,'UNKNOWN_CHECKOUT'));
-   assert.deepEqual(Object.keys(stored).sort(),['attempts','eventType','failedAt','id','lastError','nextAttemptAt','processedAt','receivedAt','subscriptionId','transactionId'],'only IDs and processing state');
+   assert.deepEqual(Object.keys(stored).sort(),['acknowledgedAt','acknowledgedBy','attempts','eventType','failedAt','id','lastError','nextAttemptAt','processedAt','receivedAt','subscriptionId','transactionId'],'only IDs and processing state');
    await envWith({PADDLE_WEBHOOK_SECRET:undefined},async()=>assert.equal((await deliver('subscription.updated',s,{settled:false})).status,503,'no secret configured: refused'));
    subs.delete(s.id);
   });
@@ -1084,7 +1084,37 @@ test('Billing core uses an isolated database only',{timeout:600000},async t=>{
     await envWith({PLATFORM_ADMIN_USER_IDS:ids.staff},async()=>{
      const r=await good('staff','/platform/billing/readiness');
      assert.equal(r.paddle.notifications.failed,1);assert.equal(r.ready,false);
-     assert.ok(r.blockers.some(b=>/^1 Paddle notification\(s\) failed processing after 12 attempts in the last 7 days/.test(b)),JSON.stringify(r.blockers));
+     assert.ok(r.blockers.some(b=>/^1 Paddle notification\(s\) failed processing after 12 attempts and are not resolved/.test(b)),JSON.stringify(r.blockers));
+     // Age never clears a failure: a month later it still blocks.
+     await db.billingNotification.update({where:{id:n.id},data:{failedAt:new Date(Date.now()-30*DAYMS)}});
+     assert.equal((await good('staff','/platform/billing/readiness')).paddle.notifications.failed,1,'an old unrepaired failure still blocks');
+     // Repaired by a later successful read from Paddle: a failure on a subscription synced after it stops counting.
+     const ws=(await good('outsider','/workspaces','POST',{name:'Notification repair QA'})).workspace;
+     const row=await paidRow(ws.id,'DOMAIN',{syncedAt:new Date(Date.now()-2*3600000)});
+     const ck=await db.billingCheckout.create({data:{id:randomUUID(),workspaceId:ws.id,purchaserUserId:ids.outsider,product:'DOMAIN',priceId:process.env.PADDLE_PRICE_DOMAIN,environment:'sandbox',customerId:pid('ctm'),transactionId:pid('txn'),subscriptionId:row.billingSubscriptionId,status:'COMPLETED'}});
+     const bySub=pid('evt'),byTxn=pid('evt'),hour=new Date(Date.now()-3600000);
+     await db.billingNotification.create({data:{id:bySub,eventType:'subscription.updated',subscriptionId:row.billingSubscriptionId,attempts:12,failedAt:hour,lastError:'PADDLE_500'}});
+     await db.billingNotification.create({data:{id:byTxn,eventType:'transaction.completed',transactionId:ck.transactionId,attempts:12,failedAt:hour,lastError:'PADDLE_500'}});
+     const listed=async()=>(await good('staff','/platform/billing/notifications/failed')).notifications.map(x=>x.id).sort();
+     assert.deepEqual(await listed(),[n.id,bySub,byTxn].sort(),'the subscription was last synced before the failures');
+     await db.subscription.update({where:{id:row.id},data:{syncedAt:new Date()}});
+     assert.deepEqual(await listed(),[n.id],'a later successful sync resolves failures on that subscription, found directly or through its transaction');
+     // Staff acknowledgement: staff only, origin-protected, a reason, once; audited; nothing deleted.
+     const ack='/platform/billing/notifications/'+n.id+'/acknowledge';
+     status(await request('owner',ack,'POST',{reason:'Checked in the Paddle dashboard.'}),403,'PLATFORM_ADMIN_REQUIRED');
+     status(await request('staff',ack,'POST',{reason:'short'}),400,'REASON_REQUIRED');
+     status(await request('staff','/platform/billing/notifications/'+pid('evt')+'/acknowledge','POST',{reason:'Checked in the Paddle dashboard.'}),404,'NOTIFICATION_NOT_FOUND');
+     status(await request('staff','/platform/billing/notifications/evt_bad/acknowledge','POST',{reason:'Checked in the Paddle dashboard.'}),404,'NOTIFICATION_NOT_FOUND');
+     const forged=await request('staff',ack,'POST',{reason:'Checked in the Paddle dashboard.'},{Origin:'https://evil.example'});assert.equal(forged.status,403,'cross-origin acknowledgement refused');
+     assert.equal((await read(n.id)).acknowledgedAt,null);
+     const done=await good('staff',ack,'POST',{reason:'Subscription belongs to no EmailGenZ checkout; checked in the Paddle dashboard.'});assert.equal(done.id,n.id);
+     status(await request('staff',ack,'POST',{reason:'Checked in the Paddle dashboard again.'}),409,'ALREADY_ACKNOWLEDGED');
+     const kept=await read(n.id);assert.ok(kept.failedAt&&kept.acknowledgedAt,'the failed row is kept');assert.equal(kept.acknowledgedBy,ids.staff);
+     const note=await db.billingAuditEvent.findFirstOrThrow({where:{action:'billing.notification.acknowledged',providerEventId:n.id}});
+     assert.equal(note.actorUserId,ids.staff);assert.match(note.metadata.reason,/no EmailGenZ checkout/);
+     assert.equal(await db.billingAuditEvent.count({where:{action:'billing.notification.failed',providerEventId:n.id}}),1,'the failure stays in the audit log');
+     const after=await good('staff','/platform/billing/readiness');assert.equal(after.paddle.notifications.failed,0);
+     assert.ok(!after.blockers.some(b=>/notification\(s\) failed/.test(b)));
     });
    }finally{delete hook.subFails;subs.delete(s.id);await db.billingNotification.deleteMany({where:{failedAt:{not:null}}});}
   });

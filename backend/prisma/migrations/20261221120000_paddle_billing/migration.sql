@@ -53,6 +53,8 @@ CREATE TABLE "BillingNotification" (
     "nextAttemptAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "lastError" TEXT,
     "failedAt" TIMESTAMP(3),
+    "acknowledgedAt" TIMESTAMP(3),
+    "acknowledgedBy" TEXT,
 
     CONSTRAINT "BillingNotification_pkey" PRIMARY KEY ("id")
 );
