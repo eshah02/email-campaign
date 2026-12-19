@@ -1,7 +1,7 @@
 // Synthetic repository double. No PrismaClient, .env, network provider or database.
 const {randomUUID}=require('node:crypto');
 function memoryDatabase(){
-  const names=['user','membership','workspace','authSession','authToken','authRecoveryCode','authRateBucket','authMail','authMailEnvelope','authPasswordHistory','workspaceAuthPolicy','authSecurityEvent'];
+  const names=['user','membership','workspace','authSession','authToken','authRecoveryCode','authRateBucket','authMail','authMailEnvelope','authPasswordHistory','workspaceAuthPolicy','authSecurityEvent','legalAcceptance'];
   let data=Object.fromEntries(names.map(name=>[name,[]])),tail=Promise.resolve();
   const db={rows:name=>data[name],$executeRaw:async()=>1,$queryRaw:async(strings,...values)=>{
     if(strings.join('').includes('pg_tables'))return[{count:3n}];

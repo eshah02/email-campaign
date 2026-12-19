@@ -1,3 +1,4 @@
+import { LEGAL_VERSION, legalState, requireLegalAcceptance } from '../legal/legal';
 import { Injectable } from '@nestjs/common';
 import { Prisma, User } from '@prisma/client';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { cookieValue,Session,setAuthenticated } from './request-security';
 import { extensionsEnabled } from './security-settings';
 type Tx=Prisma.TransactionClient;
 const neutral={message:'If the account is eligible and email delivery is available, a link will be sent. Check your inbox and spam folder.'};
-const publicUser=(u:User)=>({id:u.id,email:u.email,displayName:u.displayName,emailVerified:!!u.emailVerifiedAt,legacyAccount:u.legacyAccount,mfaEnabled:!!u.mfaEnabledAt});
+const publicUser=(u:User)=>({id:u.id,email:u.email,displayName:u.displayName,emailVerified:!!u.emailVerifiedAt,legacyAccount:u.legacyAccount,mfaEnabled:!!u.mfaEnabledAt,legal:legalState(u)});
 @Injectable()
 export class AuthService {
   private dummy?:Promise<string>;
@@ -23,7 +24,7 @@ export class AuthService {
     const rows=await this.db.$queryRaw<{count:bigint}[]>`SELECT count(*) AS count FROM pg_tables WHERE schemaname=current_schema() AND tablename IN ('AuthMailEnvelope','AuthPasswordHistory','WorkspaceAuthPolicy')`;
     if(Number(rows[0]?.count)!==3)throw Error('Reviewed auth completion migration required before AUTH_SECURITY_EXTENSIONS_ENABLED');
   }
-  config(){return{registrationMode:this.registrationMode(),emailDeliveryAvailable:this.mail.mode()!=='off',mfaAvailable:mfaConfigured(),workspaceMfaPolicyAvailable:extensionsEnabled()};}
+  config(){return{legalVersion:LEGAL_VERSION,registrationMode:this.registrationMode(),emailDeliveryAvailable:this.mail.mode()!=='off',mfaAvailable:mfaConfigured(),workspaceMfaPolicyAvailable:extensionsEnabled()};}
   registrationMode(){const mode=process.env.AUTH_REGISTRATION_MODE||'closed';return mode==='allowlist'?'allowlist':mode==='open'&&(process.env.NODE_ENV!=='production'||process.env.AUTH_SECURITY_REVIEW_APPROVED==='true')?'open':'closed';}
   async lock(tx:Tx,id:string){await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth:'+id}))`;}
   async event(kind:string,userId?:string,subjectHash?:string){await this.db.authSecurityEvent.create({data:{kind,userId,subjectHash}});}
@@ -56,6 +57,7 @@ export class AuthService {
   async signup(req:Request,b:any){
     if(this.registrationMode()==='closed')deny('Public registration is unavailable',403);
     if(this.mail.mode()==='off')deny('Account email delivery is unavailable',503);
+    requireLegalAcceptance(b);
     const address=email(b?.email),secret=password(b?.password);
     if(b?.name!==undefined&&(typeof b.name!=='string'||b.name.length>100))deny('Name must be at most 100 characters',400);
     await this.limits(req,'signup',address);
@@ -65,7 +67,9 @@ export class AuthService {
     await this.db.$transaction(async tx=>{
       await this.lock(tx,address);
       if(await tx.user.findUnique({where:{email:address}}))return;
-      const user=await tx.user.create({data:{email:address,displayName:b.name?.trim()||null,passwordHash:hashed,legacyAccount:false}});
+      const accepted=new Date();
+      const user=await tx.user.create({data:{email:address,displayName:b.name?.trim()||null,passwordHash:hashed,legacyAccount:false,legalVersion:LEGAL_VERSION,legalAcceptedAt:accepted}});
+      await tx.legalAcceptance.create({data:{userId:user.id,version:LEGAL_VERSION,context:'REGISTRATION',acceptedAt:accepted}});
       await this.mail.enqueue(tx,user.id,'VERIFY');
       await tx.authSecurityEvent.create({data:{userId:user.id,kind:'REGISTRATION_CREATED'}});
     });
@@ -102,6 +106,14 @@ export class AuthService {
     }catch(error){await this.event('LOGIN_REJECTED',undefined,digest(address));throw error;}
   }
   async me(actor:Session){const u=await this.db.user.findUnique({where:{id:actor.sub}});if(!u)deny();return{user:publicUser(u)};}
+  // Existing users (and everyone after a version change) accept the current legal set from inside the app.
+  async acceptLegal(actor:Session,b:any){requireLegalAcceptance(b);const accepted=new Date();return this.db.$transaction(async tx=>{
+    const u=await tx.user.findUnique({where:{id:actor.sub}});if(!u)deny();
+    if(u.legalVersion===LEGAL_VERSION)return{legal:legalState(u)};
+    const updated=await tx.user.update({where:{id:u.id},data:{legalVersion:LEGAL_VERSION,legalAcceptedAt:accepted}});
+    await tx.legalAcceptance.create({data:{userId:u.id,version:LEGAL_VERSION,context:'UPDATED_TERMS',acceptedAt:accepted}});
+    return{legal:legalState(updated)};
+  });}
   async requestEmail(req:Request,raw:unknown,kind:'VERIFY'|'RESET'){
     const address=email(raw);await this.limits(req,kind.toLowerCase(),address);
     const user=await this.db.user.findUnique({where:{email:address}});

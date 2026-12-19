@@ -36,6 +36,7 @@ export class AuthController {
   @Post('verify-email') verify(@Req()r:Request,@Body()b:any){protectOrigin(r);return this.auth.consumeToken(r,b,'VERIFY');}
   @Get('sessions') sessions(@Req()r:Request){return this.auth.sessions(session(r));}
   @Get('security') security(@Req()r:Request){return this.auth.activity(session(r));}
+  @Post('legal/accept') acceptLegal(@Req()r:Request,@Body()b:any){protectOrigin(r);return this.auth.acceptLegal(session(r),b);}
   @Post('change-password') changePassword(@Req()r:Request,@Body()b:any,@Res({passthrough:true})res:Response){protectOrigin(r);return this.auth.changePassword(r,session(r),b,res);}
   @Get('workspaces/:id/policy') policy(@Req()r:Request,@Param('id')id:string){return this.auth.workspacePolicy(session(r),id);}
   @Post('workspaces/:id/policy') setPolicy(@Req()r:Request,@Param('id')id:string,@Body()b:any){protectOrigin(r);return this.auth.setWorkspacePolicy(r,session(r),id,b);}

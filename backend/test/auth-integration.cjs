@@ -33,16 +33,30 @@ test('Milestone 7.5 local PostgreSQL auth, security and tenant integration',{tim
       process.env.AUTH_REGISTRATION_MODE='closed';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret})).status,403);
       process.env.AUTH_REGISTRATION_MODE='open';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:'short'})).status,400);
       process.env.AUTH_EMAIL_MODE='off';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret})).status,503);process.env.AUTH_EMAIL_MODE='capture';
-      process.env.AUTH_REGISTRATION_MODE='allowlist';process.env.AUTH_REGISTRATION_EMAILS='another@example.test';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret})).status,201);assert.equal(await db.user.count(),0);process.env.AUTH_REGISTRATION_MODE='open';
-      const r=await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret,name:'Test owner'});assert.equal(r.status,201);assert.equal(r.headers.get('set-cookie'),null);assert.equal((await request('owner','/auth/me')).status,401);
-      owner=await db.user.findUniqueOrThrow({where:{email:'owner@example.test'}});assert.equal(owner.legacyAccount,false);assert.equal(owner.emailVerifiedAt,null);assert.equal((await request('owner','/auth/login','POST',{email:owner.email,password:secret})).status,403);
-      const duplicate=await request('owner','/auth/signup','POST',{email:owner.email,password:secret});assert.deepEqual(duplicate.data,r.data);assert.equal(await db.user.count({where:{email:owner.email}}),1);
+      process.env.AUTH_REGISTRATION_MODE='allowlist';process.env.AUTH_REGISTRATION_EMAILS='another@example.test';assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret,acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION})).status,201);assert.equal(await db.user.count(),0);process.env.AUTH_REGISTRATION_MODE='open';
+      const legalVersion=require('../dist/legal/legal').LEGAL_VERSION;assert.equal((await request('owner','/auth/config')).data.legalVersion,legalVersion);
+      assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret})).status,400);assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret,acceptTerms:'yes',legalVersion})).status,400);
+      assert.equal((await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret,acceptTerms:true,legalVersion:'2000-01-01'})).status,409);assert.equal(await db.user.count(),0);
+      const r=await request('owner','/auth/signup','POST',{email:'owner@example.test',password:secret,name:'Test owner',acceptTerms:true,legalVersion});assert.equal(r.status,201);assert.equal(r.headers.get('set-cookie'),null);assert.equal((await request('owner','/auth/me')).status,401);
+      owner=await db.user.findUniqueOrThrow({where:{email:'owner@example.test'}});assert.equal(owner.legacyAccount,false);assert.equal(owner.legalVersion,legalVersion);assert.ok(owner.legalAcceptedAt);assert.deepEqual((await db.legalAcceptance.findMany({where:{userId:owner.id}})).map(a=>[a.version,a.context]),[[legalVersion,'REGISTRATION']]);assert.equal(owner.emailVerifiedAt,null);assert.equal((await request('owner','/auth/login','POST',{email:owner.email,password:secret})).status,403);
+      const duplicate=await request('owner','/auth/signup','POST',{email:owner.email,password:secret,acceptTerms:true,legalVersion});assert.deepEqual(duplicate.data,r.data);assert.equal(await db.legalAcceptance.count({where:{userId:owner.id}}),1);assert.equal(await db.user.count({where:{email:owner.email}}),1);
     });
     await t.test('verification single use, hashed storage and explicit confirmation',async()=>{
       const token=await delivery(owner.email,'verify-email'),stored=await db.authToken.findUniqueOrThrow({where:{tokenHash:crypto.createHash('sha256').update(token).digest('hex')}});assert.notEqual(stored.tokenHash,token);assert.equal(stored.purpose,'VERIFY');
       assert.equal((await request('owner','/auth/reset-password','POST',{token,password:secret})).status,400);
       assert.equal((await request('owner','/auth/verify-email','POST',{token})).status,201);assert.equal((await request('owner','/auth/verify-email','POST',{token})).status,400);
       const r=await request('owner','/auth/login','POST',{email:owner.email,password:secret});assert.equal(r.status,201);assert.match(r.headers.get('set-cookie'),/HttpOnly/);assert.match(r.headers.get('set-cookie'),/SameSite=Lax/);assert.equal(r.data.user.emailVerified,true);assert.equal(r.data.user.passwordHash,undefined);assert.equal(r.data.user.mfaSecret,undefined);
+    });
+    await t.test('legal acceptance: current users see their state, earlier users accept in-app, history is append-only',async()=>{
+      const legalVersion=require('../dist/legal/legal').LEGAL_VERSION;
+      assert.deepEqual({...(await good('owner','/auth/me')).user.legal,acceptedAt:null},{currentVersion:legalVersion,acceptedVersion:legalVersion,acceptedAt:null,acceptanceRequired:false});
+      await db.user.update({where:{id:owner.id},data:{legalVersion:null,legalAcceptedAt:null}});
+      assert.equal((await good('owner','/auth/me')).user.legal.acceptanceRequired,true);
+      assert.equal((await request('owner','/auth/legal/accept','POST',{})).status,400);assert.equal((await request('owner','/auth/legal/accept','POST',{acceptTerms:true,legalVersion:'2000-01-01'})).status,409);
+      assert.equal((await request('anonymous','/auth/legal/accept','POST',{acceptTerms:true,legalVersion})).status,401);
+      const accepted=await good('owner','/auth/legal/accept','POST',{acceptTerms:true,legalVersion});assert.equal(accepted.legal.acceptanceRequired,false);
+      await good('owner','/auth/legal/accept','POST',{acceptTerms:true,legalVersion});
+      assert.deepEqual((await db.legalAcceptance.findMany({where:{userId:owner.id},orderBy:{acceptedAt:'asc'}})).map(a=>a.context),['REGISTRATION','UPDATED_TERMS']);
     });
     await t.test('sessions rotate, cannot be fixed and enforce per-user revocation',async()=>{
       const first=cookies.owner;await good('second','/auth/login','POST',{email:owner.email,password:secret});assert.notEqual(cookies.second,first);

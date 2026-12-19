@@ -42,7 +42,7 @@ test('CampaignOS Milestone 1–3 HTTP integration against isolated PostgreSQL sc
   try{
     await t.test('signup, login, session, workspace creation and switching',async()=>{
       for(const actor of ['owner','editor','analyst','manager','admin','stranger'])await register(app,good,actor,{email:`${actor}@example.test`,password:'TestPassword!123',name:actor});
-      assert.equal((await request('duplicate','/auth/signup','POST',{email:'owner@example.test',password:'TestPassword!123'})).status,201);
+      assert.equal((await request('duplicate','/auth/signup','POST',{email:'owner@example.test',password:'TestPassword!123',acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION})).status,201);
       await good('owner','/auth/logout','POST');assert.equal((await request('owner','/auth/me')).status,401);
       await good('owner','/auth/login','POST',{email:'owner@example.test',password:'TestPassword!123'});
       assert.equal((await request('bad','/auth/login','POST',{email:'owner@example.test',password:'bad'})).status,401);

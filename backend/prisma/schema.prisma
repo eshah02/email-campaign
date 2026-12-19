@@ -121,6 +121,26 @@ model User {
   campaignSendJobs CampaignSendJob[]
   googleConnections GoogleEmailConnection[]
   googleOAuthStates GoogleOAuthState[]
+  legalVersion String?
+  legalAcceptedAt DateTime?
+  legalAcceptances LegalAcceptance[]
+}
+
+enum LegalAcceptanceContext {
+  REGISTRATION
+  CHECKOUT
+  UPDATED_TERMS
+}
+
+// Append-only record of every acceptance of the legal set (version, time, where it was accepted).
+model LegalAcceptance {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  version String
+  context LegalAcceptanceContext
+  acceptedAt DateTime @default(now())
+  @@index([userId, acceptedAt])
 }
 
 model AuthSession {

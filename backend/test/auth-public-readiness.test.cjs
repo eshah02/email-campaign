@@ -31,12 +31,13 @@ test('public production-mode registration, Resend verification and account acces
       assert.equal((await request('/config')).body.emailDeliveryAvailable,true);assert.equal(deliveries.length,0);
     });
     await t.test('public registration validates input and needs no invitation or allowlist match',async()=>{
-      assert.equal((await request('/signup','POST',{email:'invalid',password})).status,400);assert.equal((await request('/signup','POST',{email:address,password:'password1234'})).status,400);
-      const result=await request('/signup','POST',{email:address,password});assert.equal(result.status,201);assert.equal(result.headers.get('set-cookie'),null);assert.deepEqual(Object.keys(result.body),['message']);signupResponse=result.body;
+      assert.equal((await request('/signup','POST',{email:'invalid',password,acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION})).status,400);assert.equal((await request('/signup','POST',{email:address,password:'password1234',acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION})).status,400);
+      assert.equal((await request('/signup','POST',{email:address,password})).status,400);assert.equal(db.rows('user').length,0);
+      const result=await request('/signup','POST',{email:address,password,acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION});assert.equal(result.status,201);assert.equal(result.headers.get('set-cookie'),null);assert.deepEqual(Object.keys(result.body),['message']);signupResponse=result.body;assert.deepEqual(db.rows('legalAcceptance').map(r=>[r.version,r.context]),[[require('../dist/legal/legal').LEGAL_VERSION,'REGISTRATION']]);
       assert.equal(db.rows('user').length,1);assert.equal(db.rows('user')[0].legacyAccount,false);assert.equal(db.rows('user')[0].emailVerifiedAt,null);assert.equal(db.rows('authMail').length,1);assert.equal(deliveries.length,0);
     });
     await t.test('duplicate signup is neutral and preserves the original password and mail job',async()=>{
-      const hash=db.rows('user')[0].passwordHash;const result=await request('/signup','POST',{email:address,password:'Different synthetic passphrase'});assert.equal(result.status,201);assert.deepEqual(result.body,signupResponse);assert.equal(db.rows('user').length,1);assert.equal(db.rows('user')[0].passwordHash,hash);assert.equal(db.rows('authMail').length,1);
+      const hash=db.rows('user')[0].passwordHash;const result=await request('/signup','POST',{email:address,password:'Different synthetic passphrase',acceptTerms:true,legalVersion:require('../dist/legal/legal').LEGAL_VERSION});assert.equal(result.status,201);assert.deepEqual(result.body,signupResponse);assert.equal(db.rows('user').length,1);assert.equal(db.rows('user')[0].passwordHash,hash);assert.equal(db.rows('authMail').length,1);
     });
     await t.test('mock Resend sends an encrypted-outbox verification link on the intended frontend domain',async()=>{
       verification=await deliver('verify-email');assert.equal(deliveries.length,1);assert.equal(db.rows('authMail')[0].state,'DONE');assert.equal(db.rows('authMailEnvelope').length,1);assert.ok(!db.rows('authMailEnvelope')[0].payloadCiphertext.includes(verification));

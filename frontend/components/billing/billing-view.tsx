@@ -151,5 +151,6 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
             <td data-label="Status">{inv.status ? inv.status.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : '—'}</td>
             <td data-label="Links">{hosted && <a href={hosted} target="_blank" rel="noopener noreferrer" aria-label={`View ${label} online`}>View</a>}{hosted && pdf && ' · '}{pdf && <a href={pdf} target="_blank" rel="noopener noreferrer" aria-label={`Download ${label} as PDF`}>PDF</a>}{!hosted && !pdf && '—'}</td></tr>; })}</tbody></table></div>}
     </section>}
+    <p className="billing-legal muted">Subscriptions renew monthly until cancelled. See the <a href="/legal/terms" target="_blank" rel="noopener">Terms of Service</a> and the <a href="/legal/refunds" target="_blank" rel="noopener">Refund &amp; Cancellation Policy</a>.</p>
   </section>;
 }
