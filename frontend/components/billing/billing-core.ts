@@ -1,6 +1,6 @@
 // Shared billing types and wording. Amounts are never hardcoded: they come from the plans API (cents).
 export type Product = 'GOOGLE' | 'DOMAIN' | 'MANAGED' | 'COMPANY_STANDARD' | 'COMPANY_UNLIMITED';
-export type Plan = { product: Product; name: string; summary: string; company: boolean; includes: string[]; bonus: string[]; memberLimit?: number | null; amount: number | null; currency: string | null; interval: string | null; available: boolean; comingSoon: boolean };
+export type Plan = { product: Product; name: string; summary: string; company: boolean; includes: string[]; bonus: string[]; memberLimit?: number | null; amount: number | null; currency: string | null; interval: string | null; available: boolean; comingSoon: boolean; listAmount?: number | null; listCurrency?: string | null; listInterval?: string | null };
 export type SourceKind = 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS';
 export type MethodEntitlement = { name: string; active: boolean; sources: { kind: SourceKind; product?: string; plan?: string }[] };
 export type Entitlements = { methods: Partial<Record<'DOMAIN' | 'MANAGED' | 'GOOGLE', MethodEntitlement>>; company?: { active: boolean; tier?: string | null; memberLimit?: number | null } };
@@ -16,6 +16,13 @@ export function money(amount: number | null | undefined, currency: string | null
   if (amount === null || amount === undefined || !currency) return 'Price unavailable';
   try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency.toUpperCase() }).format(amount / 100); } catch { return `${(amount / 100).toFixed(2)} ${currency.toUpperCase()}`; }
 }
+/** The price to show for a plan: the payment provider's live price when known, otherwise EmailGenZ's approved list
+ *  price. Null when neither is known. Showing a price never makes a plan purchasable. */
+export function planPrice(plan: Pick<Plan, 'amount' | 'currency' | 'interval' | 'listAmount' | 'listCurrency' | 'listInterval'>): { text: string; interval: string } | null {
+  if (plan.amount !== null && plan.amount !== undefined && plan.currency) return { text: money(plan.amount, plan.currency), interval: plan.interval || 'month' };
+  if (plan.listAmount !== null && plan.listAmount !== undefined && plan.listCurrency) return { text: money(plan.listAmount, plan.listCurrency), interval: plan.listInterval || 'month' };
+  return null;
+}
 export function toDate(value: string | number | null | undefined): Date | null {
   if (value === null || value === undefined || value === '') return null;
   const date = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
@@ -29,7 +36,7 @@ export const safeLink = (url: string | null | undefined) => (url && /^https:\/\/
 /** Only follow checkout/portal URLs that are https (or this site, which tests and local development use). */
 export function safeRedirect(url: unknown): string | null {
   if (typeof url !== 'string') return null;
-  // Only Stripe's own Checkout and portal pages (or this site) are followed.
+  // Only the payment provider's own checkout and portal pages (or this site) are followed.
   try { const parsed = new URL(url, window.location.origin); return parsed.origin === window.location.origin || parsed.protocol === 'https:' && ['checkout.stripe.com', 'billing.stripe.com'].includes(parsed.hostname) ? parsed.toString() : null; } catch { return null; }
 }
 

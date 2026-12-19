@@ -128,9 +128,9 @@ test('overlapping Domain Sending (standalone and via Company) shows the multi-so
  await expect(page.getByText('Managed Sending — Not included')).toBeVisible();
 });
 
-test('returning from Stripe with ?checkout=success shows a success notice',async({page})=>{
+test('returning from checkout with ?checkout=success shows a success notice',async({page})=>{
  const log=await fixture(page);await page.goto('/#billing?checkout=success');
- await expect(page.getByRole('status').filter({hasText:'your plan activates as soon as Stripe confirms the payment'})).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'your plan activates as soon as the payment is confirmed'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Refresh now'})).toBeVisible();
  expect(log.errors).toEqual([]);
 });

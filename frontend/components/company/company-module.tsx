@@ -17,7 +17,7 @@ import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
 import { ContactsView } from './contacts';
 import { BillingView } from '../billing/billing-view';
-import { money, safeRedirect, type Plan } from '../billing/billing-core';
+import { planPrice, safeRedirect, type Plan } from '../billing/billing-core';
 import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
@@ -75,7 +75,7 @@ export function CompanyModule({ onExit, checkout }: { onExit?: () => void; check
   const waiting = pending.length > 0 && <PendingPurchases pending={pending} checkout={checkout} onReady={async (id, name) => { setNotice(copy.pending.ready(name)); await load(id); }} onRecheck={() => load()} />;
 
   if (wizard || !context.companies.length) {
-    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} /><JoinCompany onJoined={joined} /></>;
+    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} onSale={!!context.onSale} /><JoinCompany onJoined={joined} /></>;
     return <CreateCompanyWizard onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
   }
 
@@ -100,8 +100,8 @@ function Unavailable({ onExit }: { onExit?: () => void }) {
   </section>;
 }
 
-/** Companies bought but not yet confirmed by Stripe. After returning from a successful payment the page checks a few
- *  times on its own; "Check again" asks the server to re-read the subscription from Stripe. */
+/** Companies bought but not yet confirmed by the payment provider. After returning from a successful payment the page
+ *  checks a few times on its own; "Check again" asks the server to re-read the subscription from the provider. */
 function PendingPurchases({ pending, checkout, onReady, onRecheck }: { pending: Pending[]; checkout?: string; onReady: (id: string, name: string) => void; onRecheck: () => void }) {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(checkout === 'cancelled' ? copy.pending.cancelled : '');
@@ -114,7 +114,7 @@ function PendingPurchases({ pending, checkout, onReady, onRecheck }: { pending: 
     } catch (e) { if (!quiet) setMessage(errorText(e)); } finally { if (!quiet) setBusy(''); }
     return false;
   }, [onReady]);
-  // At most five automatic checks per return from Stripe (the callback is read through a ref, so re-renders do not
+  // At most five automatic checks per return from the payment page (the callback is read through a ref, so re-renders do not
   // restart the count).
   const recheck = useRef(onRecheck);
   recheck.current = onRecheck;
@@ -135,17 +135,47 @@ function PendingPurchases({ pending, checkout, onReady, onRecheck }: { pending: 
   </section>;
 }
 
-function Landing({ onStart, staff }: { onStart: () => void; staff: boolean }) {
-  return <section className="panel company-panel company-hero" aria-labelledby="company-title">
-    <p className="eyebrow">{copy.landing.eyebrow}</p>
-    <h2 id="company-title">{copy.landing.title}</h2>
-    <p>{copy.landing.body}</p>
-    <ul className="company-points">{copy.landing.points.map(point => <li key={point}><Icon name="check" /><span>{point}</span></li>)}</ul>
-    <button className="button button-primary" onClick={onStart}>{copy.landing.start}</button>
-    <p className="muted company-note">{copy.landing.planNote}</p>
-    {staff && <StaffGrants />}
-  </section>;
+const LANDING_ROLES = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER', 'EDITOR', 'ANALYST'] as const;
+
+/** What every signed-in user without a company sees: the real Company & Team offer, its packages and the five roles.
+ *  Seeing it grants nothing: a company and its Owner exist only after a confirmed payment. */
+function Landing({ onStart, staff, onSale }: { onStart: () => void; staff: boolean; onSale: boolean }) {
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    companyApi<{ plans: Plan[] }>('/billing/plans').then(r => { if (live) setPlans(r.plans.filter(p => p.company && !p.comingSoon)); }).catch(() => { if (live) setPlans([]); });
+    return () => { live = false; };
+  }, []);
+  return <div className="company-landing">
+    <section className="panel company-panel company-hero" aria-labelledby="company-title">
+      <p className="eyebrow">{copy.landing.eyebrow}</p>
+      <h2 id="company-title">{copy.landing.title}</h2>
+      <p>{copy.landing.body}</p>
+      <ul className="company-points">{copy.landing.points.map(point => <li key={point}><Icon name="check" /><span>{point}</span></li>)}</ul>
+      <button className="button button-primary" onClick={onStart}>{copy.landing.start}</button>
+      <p className="muted company-note">{onSale ? copy.landing.planNote : copy.landing.purchaseClosed}</p>
+      {staff && <StaffGrants />}
+    </section>
+    <section className="panel company-panel" aria-labelledby="company-packages-title">
+      <h2 id="company-packages-title">{copy.landing.packagesTitle}</h2>
+      <p className="muted">{copy.landing.packagesIntro}</p>
+      {!plans ? <p role="status">{copy.wizard.plansLoading}</p> : !plans.length ? <p className="muted">{copy.landing.packagesUnavailable}</p> :
+        <div className="company-packages">{plans.map(p => { const price = planPrice(p); return <article key={p.product} className="company-package" aria-labelledby={`company-package-${p.product}`}>
+          <h3 id={`company-package-${p.product}`}>{p.name}</h3>
+          <p className="company-package-price">{price ? <><strong>{price.text}</strong> / {price.interval}</> : <span className="muted">{copy.landing.priceUnknown}</span>}</p>
+          <p>{copy.wizard.planMembers(p.memberLimit ?? null)}</p>
+          <p className="muted">{p.summary}</p>
+        </article>; })}</div>}
+    </section>
+    <section className="panel company-panel" aria-labelledby="company-roles-title">
+      <h2 id="company-roles-title">{copy.landing.rolesTitle}</h2>
+      <dl className="company-roles">{LANDING_ROLES.map(r => <div key={r}><dt>{copy.roles[r]}</dt><dd>{copy.roleHelp[r]}</dd></div>)}</dl>
+      <p className="muted">{copy.landing.privacyNote}</p>
+    </section>
+  </div>;
 }
+
+function planLine(p: Plan) { const price = planPrice(p); return price ? `${price.text} / ${price.interval}` : copy.landing.priceUnknown; }
 
 function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: React.ReactNode }) {
   return <div className="company-field"><label htmlFor={id}>{label}</label>{children}{help && <small id={id + '-help'}>{help}</small>}</div>;
@@ -172,7 +202,7 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
     if (step < total) { setStep(step + 1); return; }
     setBusy(true);
     try {
-      // The company is created by the server only after Stripe confirms the payment; the buyer then becomes its Owner.
+      // The company is created by the server only after the payment provider confirms the payment; the buyer then becomes its Owner.
       const result = await companyApi<{ url?: string }>('/company/purchase', send('POST', { ...details(), product }));
       const target = safeRedirect(result.url);
       if (!target) throw new Error(copy.wizard.payFailed);
@@ -203,7 +233,7 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
       {step === PLAN_STEP && <fieldset className="company-plan-choice"><legend>{copy.wizard.planLabel}</legend><p className="muted">{copy.wizard.planIntro}</p>
         {!plans ? <p role="status">{copy.wizard.plansLoading}</p> : plans.map(p => <label key={p.product} className={`company-plan-option${product === p.product ? ' selected' : ''}`}>
           <input type="radio" name="company-plan" value={p.product} checked={product === p.product} onChange={() => setProduct(p.product)} />
-          <span><strong>{p.name}</strong> — {money(p.amount, p.currency)} / {p.interval || 'month'}<br /><small>{copy.wizard.planMembers(p.memberLimit ?? null)}. {p.summary}</small></span>
+          <span><strong>{p.name}</strong> — {planLine(p)}<br /><small>{copy.wizard.planMembers(p.memberLimit ?? null)}. {p.summary}</small></span>
         </label>)}
         {!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}
       </fieldset>}
@@ -213,7 +243,7 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
         <dt>{copy.settings.website}</dt><dd>{form.website || copy.wizard.notProvided}</dd>
         <dt>{copy.settings.address}</dt><dd>{form.postalAddress || copy.wizard.notProvided}</dd>
         <dt>{copy.settings.replyTo}</dt><dd>{form.defaultReplyTo || copy.wizard.notProvided}</dd>
-        <dt>{copy.wizard.planChosen}</dt><dd>{chosen ? `${chosen.name} — ${money(chosen.amount, chosen.currency)} / ${chosen.interval || 'month'}` : copy.wizard.notProvided}</dd>
+        <dt>{copy.wizard.planChosen}</dt><dd>{chosen ? `${chosen.name} — ${planLine(chosen)}` : copy.wizard.notProvided}</dd>
       </dl>{!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}</div>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="company-actions">

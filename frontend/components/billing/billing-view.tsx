@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui/primitives';
-import { BillingState, Invoice, Plan, PRODUCT_NAMES, billingErrorText, fmtDate, methodLine, money, renewsOrEnds, safeLink, safeRedirect, subscriptionStatus } from './billing-core';
+import { BillingState, Invoice, Plan, PRODUCT_NAMES, billingErrorText, fmtDate, methodLine, money, planPrice, renewsOrEnds, safeLink, safeRedirect, subscriptionStatus } from './billing-core';
 
 export type BillingCall = <T = any>(path: string, init?: RequestInit) => Promise<T>;
 type Props = { kind: 'workspace' | 'company'; id: string; call: BillingCall; checkout?: string; seatsUsed?: number | null };
@@ -50,7 +50,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
   }
   async function sync() {
     setBusy('sync'); setError(''); setNotice('');
-    try { await call(`${base}/sync`, post()); await load(); setNotice('Billing refreshed from Stripe.'); }
+    try { await call(`${base}/sync`, post()); await load(); setNotice('Billing refreshed.'); }
     catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
   }
 
@@ -71,12 +71,13 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
     const sources = methodKey ? entitlements?.methods[methodKey]?.sources || [] : [];
     const viaOther = !mine && sources.length > 0 && !sources.some(s => s.kind === 'STANDALONE') ? methodLine(entitlements?.methods[methodKey!], plan.name) : null;
     const purchasable = !state?.purchasable || state.purchasable.includes(plan.product);
+    const price = planPrice(plan);
     return <article key={plan.product} className={`panel billing-plan${plan.comingSoon ? ' billing-plan-soon' : ''}`} aria-labelledby={`plan-${plan.product}`}>
       <header>
         <h4 id={`plan-${plan.product}`}>{plan.name}</h4>
         {plan.comingSoon ? <span className="badge badge-pending">Coming soon</span> : mine ? <span className={`badge ${mine.status === 'PAST_DUE' ? 'badge-unsubscribed' : 'badge-subscribed'}`}>{mine.status === 'PAST_DUE' ? 'Payment failed' : 'Current plan'}</span> : null}
       </header>
-      <p className="billing-price">{plan.comingSoon && plan.amount === null ? <span className="muted">Pricing announced at launch</span> : plan.amount === null ? <span className="muted">Price unavailable</span> : <><strong>{money(plan.amount, plan.currency)}</strong><span> / {plan.interval || 'month'}</span></>}</p>
+      <p className="billing-price">{plan.comingSoon && plan.amount === null ? <span className="muted">Pricing announced at launch</span> : !price ? <span className="muted">Price unavailable</span> : <><strong>{price.text}</strong><span> / {price.interval}</span></>}</p>
       <p className="billing-summary">{plan.summary}</p>
       {plan.includes.length > 0 && <ul className="billing-points" aria-label={`${plan.name} includes`}>{plan.includes.map(item => <li key={item}><Icon name="check" /><span>{item}</span></li>)}</ul>}
       {plan.bonus.length > 0 && <ul className="billing-points billing-bonus" aria-label={`${plan.name} also includes`}>{plan.bonus.map(item => <li key={item}><Icon name="check" /><span><strong>{item}</strong> — Included, so you never pay twice for it.</span></li>)}</ul>}
@@ -96,7 +97,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
   };
 
   return <section className="billing" aria-label="Plans and billing" aria-busy={!!busy}>
-    {checkoutNote === 'success' && <div className="flash-message flash-success" role="status"><span>Thanks — your plan activates as soon as Stripe confirms the payment (usually a few seconds).{' '}<button className="button button-quiet" disabled={!!busy} onClick={() => { setCheckoutNote(''); sync(); }}>Refresh now</button></span><button aria-label="Dismiss message" onClick={() => setCheckoutNote('')}><Icon name="close" /></button></div>}
+    {checkoutNote === 'success' && <div className="flash-message flash-success" role="status"><span>Thanks — your plan activates as soon as the payment is confirmed (usually a few seconds).{' '}<button className="button button-quiet" disabled={!!busy} onClick={() => { setCheckoutNote(''); sync(); }}>Refresh now</button></span><button aria-label="Dismiss message" onClick={() => setCheckoutNote('')}><Icon name="close" /></button></div>}
     {checkoutNote === 'cancelled' && <div className="flash-message" role="status"><span>Checkout was cancelled. You have not been charged.</span><button aria-label="Dismiss message" onClick={() => setCheckoutNote('')}><Icon name="close" /></button></div>}
     {error && <div className="flash-message flash-error" role="alert">{error}<button aria-label="Dismiss message" onClick={() => setError('')}><Icon name="close" /></button></div>}
     {notice && <div className="flash-message flash-success" role="status">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><Icon name="close" /></button></div>}
