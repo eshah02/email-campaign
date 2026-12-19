@@ -124,6 +124,7 @@ model User {
   legalVersion String?
   legalAcceptedAt DateTime?
   legalAcceptances LegalAcceptance[]
+  paddleCustomers PaddleCustomer[]
 }
 
 enum LegalAcceptanceContext {
@@ -259,6 +260,7 @@ model Workspace {
   subscriptions   Subscription[]
   billingCustomer BillingCustomer?
   companyPurchase CompanyPurchase?
+  billingCheckouts BillingCheckout[]
   contacts        Contact[]
   tags            Tag[]
   segments        Segment[]
@@ -370,6 +372,10 @@ model Subscription {
   // Stripe test or live mode of this subscription. Test-mode subscriptions grant access only to pilot workspaces
   // while billing is in test mode, and never once a live key is configured (billing/entitlements.ts).
   livemode               Boolean   @default(false)
+  // Payment provider of this row. Rows written before Paddle are STRIPE and never grant access (entitlements.ts).
+  provider               BillingProvider @default(STRIPE)
+  providerPriceId        String?
+  nextBilledAt           DateTime?
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
   workspace              Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -426,6 +432,7 @@ model BillingAuditEvent {
   actorUserId    String?
   action         String
   stripeEventId  String?
+  providerEventId String?
   subscriptionId String?
   metadata       Json?
   createdAt      DateTime @default(now())
@@ -1363,6 +1370,63 @@ model AuditEvent {
   workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   actor        User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
   @@index([workspaceId, createdAt])
+}
+
+enum BillingProvider {
+  STRIPE
+  PADDLE
+}
+
+enum BillingCheckoutStatus {
+  OPEN
+  COMPLETED
+  CANCELED
+}
+
+// One Paddle customer per user and Paddle environment (Paddle customers are unique per email address).
+model PaddleCustomer {
+  userId           String
+  environment      String
+  paddleCustomerId String
+  createdAt        DateTime @default(now())
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([userId, environment])
+  @@unique([environment, paddleCustomerId])
+}
+
+// The trusted server record of a checkout: which workspace and purchaser a Paddle transaction (and the subscription
+// it creates) belongs to. A subscription grants access only through one of these rows, never through custom_data alone.
+model BillingCheckout {
+  id              String                @id @default(uuid())
+  workspaceId     String
+  workspace       Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  purchaserUserId String
+  product         BillingProduct
+  priceId         String
+  environment     String
+  customerId      String
+  transactionId   String                @unique
+  subscriptionId  String?               @unique
+  status          BillingCheckoutStatus @default(OPEN)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  @@index([workspaceId, status, createdAt])
+}
+
+// Verified Paddle notifications, stored before the 200 response and processed by the billing worker (at-least-once,
+// unordered delivery: each one only triggers a re-read of current state from the Paddle API). Only IDs are kept.
+model BillingNotification {
+  id             String    @id // Paddle event_id
+  eventType      String
+  subscriptionId String?
+  transactionId  String?
+  receivedAt     DateTime  @default(now())
+  processedAt    DateTime?
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  lastError      String?
+  failedAt       DateTime?
+  @@index([processedAt, failedAt, nextAttemptAt])
 }
 
 model BillingWebhookEvent {

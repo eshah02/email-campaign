@@ -1,6 +1,6 @@
-// Billing catalogue (PR1). Prices are never stored here: each product maps to a Stripe Price ID read from the
-// environment, and the amount shown to customers is read from Stripe. The expected amounts below are only used
-// by the staff readiness check to confirm the Stripe prices match the approved plan list.
+// Billing catalogue. Prices are never stored here: each product maps to a Paddle price ID (pri_…) read from the
+// environment, and the amount charged is Paddle's. The expected amounts below are the approved list prices: shown as
+// package information and used by the readiness check to confirm each Paddle price matches before checkout opens.
 
 export const BILLING_PRODUCTS = ['GOOGLE', 'DOMAIN', 'MANAGED', 'COMPANY_STANDARD', 'COMPANY_UNLIMITED'] as const;
 export type BillingProduct = typeof BILLING_PRODUCTS[number];
@@ -18,7 +18,7 @@ export type PlanDefinition = {
   /** Methods this plan includes as a bonus (shown as "included", never charged separately). */
   bonus: SendingMethod[];
   priceEnv: string;
-  /** Approved monthly amount in cents, used only to verify the Stripe price in the readiness check. */
+  /** Approved monthly amount in US cents: the list price, and the amount the Paddle price must match. */
   expectedMonthlyCents: number;
   company: boolean;
   /** Members allowed for company plans: a number, or null for no member limit. */
@@ -28,11 +28,11 @@ export type PlanDefinition = {
 };
 
 export const PLANS: Record<BillingProduct, PlanDefinition> = {
-  GOOGLE: { product: 'GOOGLE', name: 'Google Sending', summary: 'Send campaigns from your connected Google mailboxes.', includes: ['GOOGLE'], bonus: [], priceEnv: 'STRIPE_PRICE_GOOGLE', expectedMonthlyCents: 1000, company: false },
-  DOMAIN: { product: 'DOMAIN', name: 'Domain Sending', summary: 'Send from your own verified domain. You add the DNS records we give you; EmailGenZ delivers through its own email infrastructure. No email-provider account or API key needed.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'STRIPE_PRICE_DOMAIN', expectedMonthlyCents: 2000, company: false },
-  MANAGED: { product: 'MANAGED', name: 'Managed Sending', summary: 'Send without a domain of your own, from an EmailGenZ sending address with your name and your reply-to address.', includes: ['MANAGED'], bonus: ['GOOGLE'], priceEnv: 'STRIPE_PRICE_MANAGED', expectedMonthlyCents: 3000, company: false, unavailable: true },
-  COMPANY_STANDARD: { product: 'COMPANY_STANDARD', name: 'Company Standard', summary: 'Company & Team for up to 10 members, with Domain Sending for your company domains.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'STRIPE_PRICE_COMPANY_STANDARD', expectedMonthlyCents: 5000, company: true, memberLimit: 10 },
-  COMPANY_UNLIMITED: { product: 'COMPANY_UNLIMITED', name: 'Company Unlimited', summary: 'Company & Team with no member limit, with Domain Sending for your company domains. Sending limits still apply.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'STRIPE_PRICE_COMPANY_UNLIMITED', expectedMonthlyCents: 10000, company: true, memberLimit: null },
+  GOOGLE: { product: 'GOOGLE', name: 'Google Sending', summary: 'Send campaigns from your connected Google mailboxes.', includes: ['GOOGLE'], bonus: [], priceEnv: 'PADDLE_PRICE_GOOGLE', expectedMonthlyCents: 1000, company: false },
+  DOMAIN: { product: 'DOMAIN', name: 'Domain Sending', summary: 'Send from your own verified domain. You add the DNS records we give you; EmailGenZ delivers through its own email infrastructure. No email-provider account or API key needed.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_DOMAIN', expectedMonthlyCents: 2000, company: false },
+  MANAGED: { product: 'MANAGED', name: 'Managed Sending', summary: 'Send without a domain of your own, from an EmailGenZ sending address with your name and your reply-to address.', includes: ['MANAGED'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_MANAGED', expectedMonthlyCents: 3000, company: false, unavailable: true },
+  COMPANY_STANDARD: { product: 'COMPANY_STANDARD', name: 'Company Standard', summary: 'Company & Team for up to 10 members, with Domain Sending for your company domains.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_COMPANY_STANDARD', expectedMonthlyCents: 5000, company: true, memberLimit: 10 },
+  COMPANY_UNLIMITED: { product: 'COMPANY_UNLIMITED', name: 'Company Unlimited', summary: 'Company & Team with no member limit, with Domain Sending for your company domains. Sending limits still apply.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_COMPANY_UNLIMITED', expectedMonthlyCents: 10000, company: true, memberLimit: null },
 };
 
 export const METHOD_NAMES: Record<SendingMethod, string> = { DOMAIN: 'Domain Sending', MANAGED: 'Managed Sending', GOOGLE: 'Google Sending' };
@@ -41,12 +41,12 @@ export const METHOD_PLAN: Record<SendingMethod, BillingProduct> = { DOMAIN: 'DOM
 
 export function isBillingProduct(v: unknown): v is BillingProduct { return typeof v === 'string' && (BILLING_PRODUCTS as readonly string[]).includes(v); }
 
-const PRICE_ID = /^price_[A-Za-z0-9]{6,120}$/;
+const PRICE_ID = /^pri_[a-z0-9]{26}$/;
 export function priceId(product: BillingProduct, env: NodeJS.ProcessEnv = process.env): string | null {
   const v = (env[PLANS[product].priceEnv] || '').trim();
   return PRICE_ID.test(v) ? v : null;
 }
-/** Maps a Stripe price back to a product. Unknown prices never grant anything. */
+/** Maps a Paddle price back to a product. Unknown prices never grant anything. */
 export function productForPrice(price: unknown, env: NodeJS.ProcessEnv = process.env): BillingProduct | null {
   if (typeof price !== 'string' || !PRICE_ID.test(price)) return null;
   const hits = BILLING_PRODUCTS.filter(p => priceId(p, env) === price);
