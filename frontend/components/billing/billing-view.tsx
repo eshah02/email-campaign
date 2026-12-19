@@ -1,7 +1,9 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui/primitives';
-import { BillingState, Invoice, Plan, PRODUCT_NAMES, billingErrorText, fmtDate, methodLine, money, planPrice, renewsOrEnds, safeLink, safeRedirect, subscriptionStatus } from './billing-core';
+import { BillingState, Invoice, Plan, PlanChangePreview, PRODUCT_NAMES, Subscription, billingErrorText, fmtDate, methodLine, money, planPrice, renewsOrEnds, safeLink, safeRedirect, subscriptionStatus } from './billing-core';
+import { openPaddleCheckout, type PaddleSetup } from './paddle';
+import { LEGAL_VERSION } from '../../lib/legal';
 
 export type BillingCall = <T = any>(path: string, init?: RequestInit) => Promise<T>;
 type Props = { kind: 'workspace' | 'company'; id: string; call: BillingCall; checkout?: string; seatsUsed?: number | null };
@@ -22,6 +24,8 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [checkoutNote, setCheckoutNote] = useState(checkout || '');
+  const [accepted, setAccepted] = useState(false);
+  const [confirming, setConfirming] = useState<{ sub: Subscription; action: 'CANCEL' | 'CHANGE'; product?: string; preview?: PlanChangePreview } | null>(null);
 
   const load = useCallback(async () => {
     setLoadError(''); setForbidden(false);
@@ -51,6 +55,49 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
   async function sync() {
     setBusy('sync'); setError(''); setNotice('');
     try { await call(`${base}/sync`, post()); await load(); setNotice('Billing refreshed.'); }
+    catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
+  }
+  /** Paddle overlay checkout. The plan becomes active only once the backend has verified the payment with Paddle. */
+  async function buy(plan: Plan) {
+    if (!accepted) { setError('Accept the Terms of Service and the Refund & Cancellation Policy to subscribe.'); return; }
+    setBusy(`buy-${plan.product}`); setError(''); setNotice('');
+    try {
+      const setup = await call<PaddleSetup>(`${base}/checkout`, post({ product: plan.product, acceptTerms: true, legalVersion: LEGAL_VERSION }));
+      const outcome = await openPaddleCheckout(setup);
+      if (outcome !== 'completed') { setCheckoutNote('cancelled'); return; }
+      setCheckoutNote('success');
+      // The payment notification usually arrives within seconds; re-read a few times, then leave Refresh to the Owner.
+      for (let i = 0; i < 5; i++) {
+        await new Promise(r => setTimeout(r, 2000));
+        try { await call(`${base}/sync`, post()); } catch { /* the notification will still update billing */ }
+        const next = await call<BillingState>(base).catch(() => null);
+        if (next) setState(next);
+        if (next?.subscriptions.some(s => s.product === plan.product && s.paid)) { setCheckoutNote(''); setNotice(`${plan.name} is active.`); break; }
+      }
+    } catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
+  }
+  async function manage(sub: Subscription, action: 'CANCEL' | 'RESUME' | 'CHANGE', product?: string, confirmed = false) {
+    setError(''); setNotice('');
+    if (!confirmed && action !== 'RESUME') {
+      if (action === 'CHANGE') {
+        setBusy(`preview-${sub.id}`);
+        try { setConfirming({ sub, action, product, preview: await call<PlanChangePreview>(`${base}/change-plan`, post({ subscriptionId: sub.id, product, preview: true })) }); }
+        catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
+      } else setConfirming({ sub, action });
+      return;
+    }
+    setBusy(`${action}-${sub.id}`);
+    try {
+      if (action === 'CANCEL') await call(`${base}/cancel`, post({ subscriptionId: sub.id }));
+      if (action === 'RESUME') await call(`${base}/resume`, post({ subscriptionId: sub.id }));
+      if (action === 'CHANGE') await call(`${base}/change-plan`, post({ subscriptionId: sub.id, product }));
+      setConfirming(null); await load();
+      setNotice(action === 'CANCEL' ? `${sub.name} will end on ${fmtDate(sub.currentPeriodEnd)}. It stays active until then.` : action === 'RESUME' ? `${sub.name} will keep renewing.` : `Your plan is now ${PRODUCT_NAMES[product!] || product}.`);
+    } catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
+  }
+  async function download(inv: Invoice) {
+    setBusy(`pdf-${inv.id}`); setError('');
+    try { const r = await call<{ url: string }>(`${base}/invoices/${inv.id}/pdf`); const url = safeLink(r.url); if (!url) throw new Error('The invoice is not available yet.'); window.open(url, '_blank', 'noopener'); }
     catch (e) { setError(billingErrorText(e, noun)); } finally { setBusy(''); }
   }
 
@@ -87,11 +134,11 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
         {plan.comingSoon ? <p className="muted">Coming soon — not available to buy yet.</p>
           : plan.company && kind === 'workspace' ? <><p className="muted">Bought from inside a company workspace.</p><a className="button button-secondary" href="#company">Open Company workspace</a></>
           : mine ? <p className="muted">{subscriptionStatus(mine).note || 'You are subscribed to this plan.'}</p>
-          : plan.company && live.some(s => s.product === 'COMPANY_STANDARD' || s.product === 'COMPANY_UNLIMITED') ? <p className="muted">To switch Company plans, use Manage billing.</p>
+          : plan.company && live.some(s => s.product === 'COMPANY_STANDARD' || s.product === 'COMPANY_UNLIMITED') ? <p className="muted">To switch Company plans, use Change plan under My subscriptions.</p>
           : !enabled ? <p className="muted">Billing is not turned on yet.</p>
           : !owner ? <p className="muted">Only the {noun} Owner can subscribe.</p>
           : !(plan.available || (state?.onSale && plan.amount !== null)) || !purchasable ? <p className="muted">Not available to buy right now.</p>
-          : <button className="button button-primary" disabled={!!busy} aria-label={`Subscribe to ${plan.name}`} onClick={() => go(`buy-${plan.product}`, '/checkout', { product: plan.product })}>{busy === `buy-${plan.product}` ? 'Opening checkout…' : 'Subscribe'}</button>}
+          : <button className="button button-primary" disabled={!!busy} aria-label={`Subscribe to ${plan.name}`} onClick={() => buy(plan)}>{busy === `buy-${plan.product}` ? 'Opening checkout…' : 'Subscribe'}</button>}
       </div>
     </article>;
   };
@@ -108,7 +155,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
     {state && <div className="billing-actions">
       {owner ? <>
         <button className="button button-secondary" disabled={!!busy || !state.hasBillingAccount} aria-describedby={!state.hasBillingAccount ? 'billing-manage-hint' : undefined} onClick={() => go('portal', '/portal')}>{busy === 'portal' ? 'Opening…' : 'Manage billing'}</button>
-        <button className="button button-quiet" disabled={!!busy} onClick={sync}><Icon name="refresh" />{busy === 'sync' ? 'Refreshing…' : 'Refresh from Stripe'}</button>
+        <button className="button button-quiet" disabled={!!busy} onClick={sync}><Icon name="refresh" />{busy === 'sync' ? 'Refreshing…' : 'Refresh billing'}</button>
         {!state.hasBillingAccount && <small id="billing-manage-hint" className="muted">Manage billing is available after your first subscription.</small>}
       </> : <>
         <button className="button button-quiet" disabled={!!busy} onClick={load}><Icon name="refresh" />Refresh</button>
@@ -125,6 +172,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
     <section className="panel billing-panel" aria-labelledby="billing-plans-title">
       <h3 id="billing-plans-title">Plans</h3>
       <p className="muted">Prices are monthly. Domain, Managed and Company plans include Google Sending, so you never pay twice for Google.</p>
+      {owner && enabled && state?.onSale && <label className="billing-terms"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/legal/terms" target="_blank" rel="noopener">Terms of Service</a>, the <a href="/legal/refunds" target="_blank" rel="noopener">Refund &amp; Cancellation Policy</a> and the <a href="/legal/acceptable-use" target="_blank" rel="noopener">Acceptable Use Policy</a>. Plans renew monthly until cancelled. Payments are processed by Paddle.com, our Merchant of Record.</span></label>}
       {individual.length > 0 && <div className="billing-grid">{individual.map(card)}</div>}
       {company.length > 0 && <>{kind === 'workspace' && <h4 className="billing-subhead">Company plans</h4>}<div className="billing-grid">{company.map(card)}</div></>}
     </section>
@@ -132,24 +180,37 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
     {state && <section className="panel billing-panel" aria-labelledby="billing-subs-title">
       <h3 id="billing-subs-title">My subscriptions</h3>
       {!state.subscriptions.length ? <p className="muted">You have no subscriptions yet. Choose a plan above when you are ready to send.</p> :
-        <div className="table-wrap"><table className="data-table"><caption className="sr-only">Subscriptions</caption><thead><tr><th scope="col">Subscription</th><th scope="col">Status</th><th scope="col">Renews / ends</th><th scope="col">Included</th></tr></thead>
+        <div className="table-wrap"><table className="data-table"><caption className="sr-only">Subscriptions</caption><thead><tr><th scope="col">Subscription</th><th scope="col">Status</th><th scope="col">Renews / ends</th><th scope="col">Included</th>{owner && <th scope="col">Actions</th>}</tr></thead>
           <tbody>{state.subscriptions.map(s => { const st = subscriptionStatus(s); return <tr key={s.id}>
             <td data-label="Subscription"><strong>{s.name || PRODUCT_NAMES[s.product]}</strong></td>
             <td data-label="Status"><span className={`badge ${st.tone === 'ok' ? 'badge-subscribed' : st.tone === 'warn' ? 'badge-unsubscribed' : 'badge-pending'}`}>{st.label}</span>{st.note && <small className="billing-cell-note">{st.note}</small>}</td>
             <td data-label="Renews / ends">{renewsOrEnds(s)}</td>
-            <td data-label="Included">{s.includes.length ? s.includes.join(', ') : '—'}</td></tr>; })}</tbody></table></div>}
+            <td data-label="Included">{s.includes.length ? s.includes.join(', ') : '—'}</td>
+            {owner && <td data-label="Actions" className="billing-sub-actions">{(s.actions || []).map(action => action === 'CANCEL' ? <button key={action} className="button button-quiet" disabled={!!busy} onClick={() => manage(s, 'CANCEL')}>Cancel</button>
+              : action === 'RESUME' ? <button key={action} className="button button-secondary" disabled={!!busy} onClick={() => manage(s, 'RESUME')}>{busy === `RESUME-${s.id}` ? 'Saving…' : 'Keep subscription'}</button>
+              : <button key={action} className="button button-secondary" disabled={!!busy} onClick={() => manage(s, 'CHANGE', action.replace('CHANGE_TO_', ''))}>{busy === `preview-${s.id}` ? 'Checking price…' : `Change to ${PRODUCT_NAMES[action.replace('CHANGE_TO_', '')]}`}</button>)}{!(s.actions || []).length && '—'}</td>}</tr>; })}</tbody></table></div>}
+      {confirming && <div className="billing-confirm panel" role="alertdialog" aria-labelledby="billing-confirm-title">
+        <h4 id="billing-confirm-title">{confirming.action === 'CANCEL' ? `Cancel ${confirming.sub.name}?` : `Change to ${PRODUCT_NAMES[confirming.product!]}?`}</h4>
+        {confirming.action === 'CANCEL'
+          ? <p>Your plan stays active until {fmtDate(confirming.sub.currentPeriodEnd)}, then it ends and stops renewing. You will not be charged again. You can keep it any time before then.</p>
+          : confirming.preview && <p>{confirming.preview.upgrade ? <>You will be charged <strong>{money(confirming.preview.chargeNow, confirming.preview.currency)}</strong> now for the rest of this period.</> : <>The change applies now; the difference is credited on your next bill.</>}{confirming.preview.nextAmount !== null && <> From {fmtDate(confirming.preview.nextBilledAt)} you pay {money(confirming.preview.nextAmount, confirming.preview.currency)} per month.</>}</p>}
+        <div className="billing-confirm-actions">
+          <button className={`button ${confirming.action === 'CANCEL' ? 'button-danger' : 'button-primary'}`} disabled={!!busy} onClick={() => manage(confirming.sub, confirming.action, confirming.product, true)}>{busy ? 'Saving…' : confirming.action === 'CANCEL' ? 'Cancel at period end' : 'Confirm change'}</button>
+          <button className="button button-quiet" disabled={!!busy} onClick={() => setConfirming(null)}>Go back</button>
+        </div>
+      </div>}
     </section>}
 
     {state && invoices && <section className="panel billing-panel" aria-labelledby="billing-invoices-title">
       <h3 id="billing-invoices-title">Invoices</h3>
       {!invoices.length ? <p className="muted">No invoices yet.</p> :
-        <div className="table-wrap"><table className="data-table"><caption className="sr-only">Invoices</caption><thead><tr><th scope="col">Invoice</th><th scope="col">Date</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Links</th></tr></thead>
-          <tbody>{invoices.map(inv => { const hosted = safeLink(inv.hostedInvoiceUrl), pdf = safeLink(inv.pdfUrl); const label = inv.number || inv.description || 'Invoice'; return <tr key={inv.id}>
+        <div className="table-wrap"><table className="data-table"><caption className="sr-only">Invoices</caption><thead><tr><th scope="col">Invoice</th><th scope="col">Date</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">PDF</th></tr></thead>
+          <tbody>{invoices.map(inv => { const label = inv.number || inv.description || 'Payment'; return <tr key={inv.id}>
             <td data-label="Invoice">{label}{inv.number && inv.description ? <small className="billing-cell-note">{inv.description}</small> : null}</td>
             <td data-label="Date">{fmtDate(inv.created)}</td>
-            <td data-label="Amount">{money(inv.amountPaid || inv.amountDue, inv.currency)}</td>
+            <td data-label="Amount">{money(inv.amount, inv.currency)}</td>
             <td data-label="Status">{inv.status ? inv.status.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : '—'}</td>
-            <td data-label="Links">{hosted && <a href={hosted} target="_blank" rel="noopener noreferrer" aria-label={`View ${label} online`}>View</a>}{hosted && pdf && ' · '}{pdf && <a href={pdf} target="_blank" rel="noopener noreferrer" aria-label={`Download ${label} as PDF`}>PDF</a>}{!hosted && !pdf && '—'}</td></tr>; })}</tbody></table></div>}
+            <td data-label="PDF">{inv.invoiceAvailable ? <button className="button button-quiet" disabled={!!busy} aria-label={`Download ${label} as PDF`} onClick={() => download(inv)}>{busy === `pdf-${inv.id}` ? 'Opening…' : 'Download'}</button> : '—'}</td></tr>; })}</tbody></table></div>}
     </section>}
     <p className="billing-legal muted">Subscriptions renew monthly until cancelled. See the <a href="/legal/terms" target="_blank" rel="noopener">Terms of Service</a> and the <a href="/legal/refunds" target="_blank" rel="noopener">Refund &amp; Cancellation Policy</a>.</p>
   </section>;

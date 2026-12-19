@@ -1,7 +1,16 @@
 import {test,expect,type Page} from '@playwright/test';
 
 // Plans & billing (PR1 Billing Core) against a production build with mocked APIs only.
-// No Stripe, no network: checkout/portal answers are same-origin URLs recorded by the fixture.
+// No Paddle, no network: window.Paddle is a stub that records Checkout.open and reports the outcome the test chooses;
+// the portal answer is a same-origin URL recorded by the fixture.
+const TXN='txn_01hv8x0000000000000000qa01';
+async function paddleStub(page:Page,outcome:'completed'|'closed'='completed'){
+ await page.addInitScript(o=>{
+  const w=window as any;w.__paddle={env:null,token:null,opened:[]};
+  w.Paddle={Environment:{set:(e:string)=>{w.__paddle.env=e;}},Initialize:(opts:any)=>{w.__paddle.token=opts.token;w.__paddle.cb=opts.eventCallback;},
+   Checkout:{open:(opts:any)=>{w.__paddle.opened.push(opts);setTimeout(()=>w.__paddle.cb?.({name:o==='completed'?'checkout.completed':'checkout.closed'}),50);},close:()=>{}}};
+ },outcome);
+}
 const CID='11111111-1111-4111-8111-111111111111';
 const PLANS=[
  {product:'GOOGLE',name:'Google Sending',summary:'Send through your own Google account.',company:false,includes:['Google Sending'],bonus:[],amount:1000,currency:'usd',interval:'month',available:true,comingSoon:false},
@@ -14,9 +23,9 @@ const NONE={DOMAIN:{name:'Domain Sending',active:false,sources:[]},MANAGED:{name
 const sub=(over:any={})=>({id:'s1',product:'DOMAIN',name:'Domain Sending',status:'ACTIVE',currentPeriodEnd:'2027-02-15T00:00:00Z',cancelAtPeriodEnd:false,cancelAt:null,canceledAt:null,endedAt:null,latestInvoiceStatus:'paid',includes:['Google Sending'],paid:true,...over});
 const state=(over:any={})=>({billingEnabled:true,canManage:true,workspaceKind:'INDIVIDUAL',hasBillingAccount:false,purchasable:['GOOGLE','DOMAIN','COMPANY_STANDARD','COMPANY_UNLIMITED'],subscriptions:[],entitlements:{methods:NONE},...over});
 
-type Opts={role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number};
+type Opts={invoices?:any[];paidAfterSync?:boolean;role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number};
 async function fixture(page:Page,o:Opts={}){
- const log={writes:[] as {path:string;body:any}[],errors:[] as string[]};
+ const log={writes:[] as {path:string;body:any}[],errors:[] as string[]};let synced=false;
  page.on('pageerror',e=>log.errors.push(e.message));
  const role=o.role||'OWNER';
  const campaign={id:'c1',name:'Winter news',subject:'Hello',preheader:'',senderName:'QA sender',replyTo:'',senderAddressId:'a1',segmentId:'g1',templateId:null,systemTemplateKey:null,verificationFilter:'',status:'APPROVED',version:3,updatedAt:'2026-11-19T12:00:00Z',scheduledAt:null};
@@ -35,12 +44,17 @@ async function fixture(page:Page,o:Opts={}){
   if(p==='/api/billing/plans')return ok({billingEnabled:true,plans:PLANS});
   if(p==='/api/workspaces/ws1/billing'&&m==='GET'){
    if(role==='EDITOR')return route.fulfill({status:403,json:{statusCode:403,code:'BILLING_VIEW_NOT_ALLOWED',message:'Only the Owner or an Admin can view billing.'}});
-   return ok(o.billing||state({canManage:role==='OWNER'}));
+   if(synced&&o.paidAfterSync)return ok(state({canManage:true,onSale:true,hasBillingAccount:true,subscriptions:[sub()]}));
+   return ok(o.billing||state({canManage:role==='OWNER',onSale:true}));
   }
-  if(p==='/api/workspaces/ws1/billing/invoices')return ok({invoices:[]});
+  if(p==='/api/workspaces/ws1/billing/invoices')return ok({invoices:o.invoices||[]});
+  if(p==='/api/workspaces/ws1/billing/sync'&&m==='POST'){synced=true;return ok({synced:1});}
+  if(p==='/api/workspaces/ws1/billing/cancel'&&m==='POST')return ok({ok:true});
+  if(p==='/api/workspaces/ws1/billing/change-plan'&&m==='POST')return ok(body?.preview?{upgrade:false,chargeNow:0,currency:'usd',nextAmount:1000,nextBilledAt:'2027-02-15T00:00:00Z'}:{ok:true});
+  if(/^\/api\/workspaces\/ws1\/billing\/invoices\/txn_[a-z0-9]+\/pdf$/.test(p))return ok({url:'https://invoices.example.test/qa-invoice.pdf'});
   if(p==='/api/workspaces/ws1/billing/entitlements')return ok(o.entitlements||{methods:NONE});
-  if(p==='/api/workspaces/ws1/billing/checkout'&&m==='POST')return ok({url:'/?stripe-checkout-fixture=1#billing'});
-  if(p==='/api/workspaces/ws1/billing/portal'&&m==='POST')return ok({url:'/?stripe-portal-fixture=1#billing'});
+  if(p==='/api/workspaces/ws1/billing/checkout'&&m==='POST')return ok({transactionId:TXN,environment:'sandbox',clientToken:'test_qa_client_token_fixture'});
+  if(p==='/api/workspaces/ws1/billing/portal'&&m==='POST')return ok({url:'/?paddle-portal-fixture=1#billing'});
   // Campaign delivery (blocked send)
   if(p==='/api/workspaces/ws1/campaigns')return ok({items:[campaign],total:1,counts:{APPROVED:1}});
   if(p==='/api/workspaces/ws1/campaigns/c1'&&m==='GET')return ok(campaign);
@@ -85,14 +99,61 @@ test('plans page shows the five plans with prices from the API; Managed is comin
  expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
 });
 
-test('Owner subscribes: POST checkout with the product, then follows the returned URL',async({page})=>{
- const log=await fixture(page);await page.goto('/#billing');
- await expect(page.getByRole('button',{name:'Subscribe to Domain Sending'})).toBeVisible();
+test('Owner must accept the terms before Subscribe sends anything',async({page})=>{
+ await paddleStub(page);const log=await fixture(page);await page.goto('/#billing');
+ await page.getByRole('button',{name:'Subscribe to Domain Sending'}).click();
+ await expect(page.getByText('Accept the Terms of Service',{exact:false})).toBeVisible();
+ expect(log.writes).toEqual([]);
+ expect(await page.evaluate(()=>(window as any).__paddle.opened.length)).toBe(0);
+});
+
+test('Owner subscribes: POST checkout with product and terms version, opens the Paddle overlay, then confirms the plan',async({page})=>{
+ await paddleStub(page);const log=await fixture(page,{paidAfterSync:true});await page.goto('/#billing');
  await expect(page.getByRole('button',{name:'Subscribe to Managed Sending'})).toHaveCount(0);
- const nav=page.waitForURL(/stripe-checkout-fixture=1/);
- await page.getByRole('button',{name:'Subscribe to Domain Sending'}).click();await nav;
- expect(log.writes).toEqual([{path:'/api/workspaces/ws1/billing/checkout',body:{product:'DOMAIN'}}]);
+ await page.locator('.billing-terms input[type=checkbox]').check();
+ await page.getByRole('button',{name:'Subscribe to Domain Sending'}).click();
+ await expect(page.getByText('Domain Sending is active.')).toBeVisible({timeout:10000});
+ expect(log.writes[0]).toEqual({path:'/api/workspaces/ws1/billing/checkout',body:{product:'DOMAIN',acceptTerms:true,legalVersion:'2026-12-20'}});
+ expect(log.writes.slice(1).every(w=>w.path==='/api/workspaces/ws1/billing/sync')).toBe(true);
+ const paddle=await page.evaluate(()=>{const p=(window as any).__paddle;return {env:p.env,token:p.token,opened:p.opened.map((o:any)=>o.transactionId)};});
+ expect(paddle).toEqual({env:'sandbox',token:'test_qa_client_token_fixture',opened:[TXN]});
  expect(log.errors).toEqual([]);
+});
+
+test('closing the Paddle overlay without paying grants nothing and says so',async({page})=>{
+ await paddleStub(page,'closed');const log=await fixture(page);await page.goto('/#billing');
+ await page.locator('.billing-terms input[type=checkbox]').check();
+ await page.getByRole('button',{name:'Subscribe to Google Sending'}).click();
+ await expect(page.getByText('Checkout was cancelled. You have not been charged.')).toBeVisible();
+ expect(log.writes.map(w=>w.path)).toEqual(['/api/workspaces/ws1/billing/checkout']);
+});
+
+test('Owner cancels at period end only after confirming; plan changes show the Paddle preview first',async({page})=>{
+ const log=await fixture(page,{billing:state({onSale:true,hasBillingAccount:true,subscriptions:[sub({actions:['CANCEL','CHANGE_TO_GOOGLE']})]})});
+ await page.goto('/#billing');
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ const dialog=page.getByRole('alertdialog');
+ await expect(dialog).toContainText('Cancel Domain Sending?');await expect(dialog).toContainText(/stays active until/);
+ expect(log.writes).toEqual([]);
+ await dialog.getByRole('button',{name:'Cancel at period end'}).click();
+ await expect(page.getByText(/will end on/)).toBeVisible();
+ expect(log.writes).toEqual([{path:'/api/workspaces/ws1/billing/cancel',body:{subscriptionId:'s1'}}]);
+ await page.getByRole('button',{name:'Change to Google Sending'}).click();
+ await expect(page.getByRole('alertdialog')).toContainText(/\$10\.00 per month/);
+ expect(log.writes[1]).toEqual({path:'/api/workspaces/ws1/billing/change-plan',body:{subscriptionId:'s1',product:'GOOGLE',preview:true}});
+ await page.getByRole('button',{name:'Go back'}).click();
+ expect(log.writes).toHaveLength(2);expect(log.errors).toEqual([]);
+});
+
+test('invoices list amounts and download the PDF of this workspace transaction',async({page})=>{
+ const log=await fixture(page,{billing:state({onSale:true,hasBillingAccount:true,subscriptions:[sub()]}),invoices:[{id:TXN,number:'INV-0001',description:'Domain Sending',created:'2027-01-15T00:00:00Z',amount:2000,currency:'usd',status:'completed',invoiceAvailable:true}]});
+ await page.goto('/#billing');
+ const row=page.locator('section[aria-labelledby=billing-invoices-title] tbody tr');
+ await expect(row).toContainText('INV-0001');await expect(row).toContainText('$20.00');await expect(row).toContainText('Completed');
+ await page.evaluate(()=>{const w=window as any;w.__opened=[];w.open=(u:string)=>{w.__opened.push(u);return null;};});
+ await row.getByRole('button',{name:'Download INV-0001 as PDF'}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).__opened)).toEqual(['https://invoices.example.test/qa-invoice.pdf']);
+ expect(log.writes).toEqual([]);
 });
 
 test('Admin sees plans but no buy or manage buttons',async({page})=>{
@@ -110,7 +171,7 @@ test('an active subscription shows status, renewal date and Manage billing, whic
  const row=page.locator('table').filter({has:page.getByRole('columnheader',{name:'Status'})}).first().locator('tbody tr').first();
  await expect(row).toContainText('Domain Sending');await expect(row.getByText('Active')).toBeVisible();await expect(row).toContainText(/Renews .*2027/);
  await expect(planCard(page,'Domain Sending').getByText('Current plan')).toBeVisible();
- const nav=page.waitForURL(/stripe-portal-fixture=1/);
+ const nav=page.waitForURL(/paddle-portal-fixture=1/);
  await page.getByRole('button',{name:'Manage billing'}).click();await nav;
  expect(log.writes).toEqual([{path:'/api/workspaces/ws1/billing/portal',body:undefined}]);
 });
@@ -165,5 +226,5 @@ test('Company Standard billing shows seat usage (members plus pending invitation
  await page.getByRole('navigation',{name:'Acme'}).getByRole('button',{name:'Billing',exact:true}).click();
  await expect(page.getByText('Members: 8 of 10 used.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Subscribe to Company Unlimited'})).toHaveCount(0);
- await expect(page.getByText('To switch Company plans, use Manage billing.')).toBeVisible();
+ await expect(page.getByText('To switch Company plans, use Change plan under My subscriptions.')).toBeVisible();
 });

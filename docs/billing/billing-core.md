@@ -1,10 +1,10 @@
 # Billing core (PR1)
 
-How EmailGenZ subscriptions, sending entitlements and Stripe billing work, and what must be configured before they are used. Stripe **test mode** only. Managed Sending infrastructure (PR3) and company Google mailboxes (PR2) are not part of PR1.
+How EmailGenZ subscriptions, sending entitlements and Paddle billing work, and what must be configured before they are used. Paddle Billing (Merchant of Record) replaces the earlier Stripe integration. It is configured for the Paddle **sandbox** only; live needs Paddle's approval and the owner's (see [Sandbox and live never mix](#sandbox-and-live-never-mix)). Managed Sending infrastructure (PR3) and company Google mailboxes (PR2) are not part of PR1.
 
 ## Plans
 
-| Plan | Price (set in Stripe) | Unlocks | Bought in |
+| Plan | Price (set in Paddle) | Unlocks | Bought in |
 |---|---:|---|---|
 | Google Sending | $10 / month | Google mailbox sending | Individual workspace |
 | Domain Sending | $20 / month | Sending from the customer's own verified domain through EmailGenZ's Resend account, plus Google | Individual workspace |
@@ -12,17 +12,17 @@ How EmailGenZ subscriptions, sending entitlements and Stripe billing work, and w
 | Company Standard | $50 / month | Company & Team for up to 10 members, Domain Sending, Google | Company workspace |
 | Company Unlimited | $100 / month | Company & Team with no member limit, Domain Sending, Google | Company workspace |
 
-Each plan maps to a Stripe Price ID set in the environment, and screens show Stripe's own amount. The approved monthly amount of each plan is fixed in the code (`expectedMonthlyCents` in `backend/src/billing/catalog.ts`): the readiness and activation checks confirm each price is an active, monthly, USD price of exactly that amount, and checkout stays closed (`BILLING_NOT_READY`) if one doesn't match. Changing an amount is therefore a code change and a deploy, not only a Stripe change.
+Each plan maps to a Paddle price ID (`pri_…`) set in the environment, and screens show Paddle's own amount (the approved list price is shown until it is read). The approved monthly amount of each plan is fixed in the code (`expectedMonthlyCents` in `backend/src/billing/catalog.ts`): the readiness and activation checks confirm each price is an active, monthly (every 1 month), USD price of exactly that amount with no trial, and checkout stays closed (`BILLING_NOT_READY`) if one doesn't match. Changing an amount is therefore a code change and a deploy, not only a Paddle change.
 
 ## Entitlements
 
 Entitlements are calculated from the subscription rows at every check. They are never stored, so nothing can go stale.
 
 - A subscription counts as **paid** only if it is ACTIVE or TRIALING, has not ended, and its paid-through date is in the future. PAST_DUE, UNPAID, INCOMPLETE and CANCELED are never paid, so a failed payment blocks that source immediately.
-- **Renewal grace (24 hours).** Stripe renews a subscription at its period end and reports it by webhook moments later. An ACTIVE or TRIALING subscription that is set to renew keeps access for at most 24 hours after its stored period end, so a delayed webhook doesn't pause running campaigns. There is no grace for a failed payment (PAST_DUE), a cancellation that takes effect at or before the end of the current period, an ended subscription, or anything not ACTIVE/TRIALING. A cancellation scheduled for a later period doesn't remove the grace for the renewal that is due now, but the grace never runs past the cancellation date. After 24 hours without a renewal, access stops.
+- **Renewal grace (24 hours).** Paddle renews a subscription at its period end and reports it by notification moments later. An ACTIVE or TRIALING subscription that is set to renew keeps access for at most 24 hours after its stored period end, so a delayed notification doesn't pause running campaigns. There is no grace for a failed payment (PAST_DUE), a cancellation that takes effect at or before the end of the current period, an ended subscription, or anything not ACTIVE/TRIALING. A cancellation scheduled for a later period doesn't remove the grace for the renewal that is due now, but the grace never runs past the cancellation date. After 24 hours without a renewal, access stops.
 - **Domain** is granted by a Domain plan or a Company plan. **Managed** is granted only by a Managed plan. **Google** is granted by a Google plan, or included with Domain, Managed or a Company plan.
 - Each method lists every source that grants it, for example "Google: Standalone + Included with Domain Sending". Cancelling, failing or expiring one source removes only that source. Google stays available while any valid source remains.
-- Included Google access is never a Stripe subscription or a charge.
+- Included Google access is never a Paddle subscription or a charge.
 - A staff-issued Company early-access grant is **not** a paid plan and never grants a sending method. It still unlocks company features in the Company module, but campaign sending needs a paid plan while billing is enforced (no subscription-free sending).
 - If a company holds both tiers at once (for example during a portal switch), the larger tier applies.
 
@@ -85,17 +85,18 @@ Billed campaign sending starts only when the owner turns it on with `BILLING_SEN
 |---|---|---|---|---|
 | `BILLING_SENDING_ACTIVATED` unset or not exactly `true` (**default, and production today**) | Refused for everyone: `BILLING_NOT_ACTIVATED`, even with a paid plan | Refused: `LEGACY_CONNECTION_RETIRED` | Works | Open to every signed-in customer once the configuration is complete (see Public checkout). Paying does not lift the block. |
 | `true`, configuration incomplete | Refused for everyone: `BILLING_ACTIVATION_INCOMPLETE` | Refused | Works | Closed (the same configuration is incomplete) |
-| `true`, configuration complete | Needs a paid, applicable plan (an early-access grant is not enough) | Refused | Works | Open, if Stripe is fully configured (below) |
+| `true`, configuration complete | Needs a paid, applicable plan (an early-access grant is not enough) | Refused | Works | Open, if Paddle is fully configured (below) |
 
 Plans go on sale as soon as the billing configuration is complete, before billed sending is activated. A customer can then pay for a plan that cannot send yet; the plan's other features (Company & Team, members) work immediately.
 
 The **configuration** checked at every send, without network calls:
 
 - `BILLING_ENABLED=true`;
-- `STRIPE_SECRET_KEY` is a test key (a live key only with `BILLING_LIVE_MODE=true`, which isn't approved);
-- `STRIPE_WEBHOOK_SECRET` is set;
+- `PADDLE_ENVIRONMENT` and `PADDLE_API_KEY` agree (sandbox key with `sandbox`; a live key only with `production` **and** `BILLING_LIVE_MODE=true`, which isn't approved);
+- `PADDLE_CLIENT_TOKEN` matches that environment;
+- `PADDLE_WEBHOOK_SECRET` is set;
 - `APP_PUBLIC_URL` is a public HTTPS origin;
-- the four purchasable price IDs are set;
+- the four purchasable price IDs (`PADDLE_PRICE_*`) are set;
 - the Domain and Company daily and monthly caps are set;
 - `MANAGED_SENDING_ENABLED` isn't `true`;
 - the development-only override (`BILLING_ENFORCEMENT=off`) isn't in effect.
@@ -103,16 +104,17 @@ The **configuration** checked at every send, without network calls:
 These rules hold in every state:
 
 - **The global suspension still comes first.** `CAMPAIGN_SENDING_SUSPENDED` and the database platform suspension still block everything, whatever the switch says.
-- **Checkout needs the full Stripe configuration, not activation.** It refuses with 503 unless the billing configuration is complete (see Public checkout), the plan's Stripe price matches the approved monthly USD amount and the webhook endpoint exists, is enabled and receives every required event (`BILLING_NOT_READY`; read-only, a pass is reused for 5 minutes), and `BILLING_ENABLED`, a usable key, the webhook secret, the price and `APP_PUBLIC_URL` are all present.
+- **Checkout needs the full Paddle configuration, not activation.** It refuses with 503 unless the billing configuration is complete (see Public checkout; the refusal code is `BILLING_NOT_ACTIVATED`), the plan's Paddle price matches the approved monthly USD amount and a notification destination at the webhook URL exists, is active and receives every required event (`BILLING_NOT_READY`; read-only, a pass is reused for 5 minutes per plan).
 - **No state allows retired connections or sending without a plan.**
 
 ### Public checkout
 
-Plans are on sale to every signed-in customer as soon as the billing configuration is complete (`BILLING_ENABLED=true`, a usable Stripe key, the webhook secret, the four purchasable price IDs, `APP_PUBLIC_URL` and the plan caps). There is no user allowlist. `PLATFORM_ADMIN_USER_IDS` is for staff tools only and never restricts or opens checkout. Checkout does **not** depend on `BILLING_SENDING_ACTIVATED`:
+Plans are on sale to every signed-in customer as soon as the billing configuration is complete (`BILLING_ENABLED=true`, usable Paddle credentials, the client token, the webhook secret, the four purchasable price IDs, `APP_PUBLIC_URL` and the plan caps). There is no user allowlist. `PLATFORM_ADMIN_USER_IDS` is for staff tools only and never restricts or opens checkout. Checkout does **not** depend on `BILLING_SENDING_ACTIVATED`:
 
 - Buying a plan never lifts the sending block. Until billed sending is activated, every campaign send is refused (`BILLING_NOT_ACTIVATED`), and `CAMPAIGN_SENDING_SUSPENDED` applies on top.
-- Each subscription records Stripe's `livemode`. A test-mode subscription counts only while billing runs in Stripe test mode (a test key, `BILLING_LIVE_MODE` not `true`). With test-mode billing, a test card therefore unlocks plan features (Company & Team, members) for any customer, but never sending.
-- Once a live key is set, no test-mode subscription counts for anyone. Delete the test-mode rows before switching (`BillingCustomer`, `Subscription`, and any `CompanyPurchase` still `PENDING`): a leftover test subscription or test customer ID makes live Checkout fail for that workspace.
+- **A successful payment never lifts the sending suspension.** `CAMPAIGN_SENDING_SUSPENDED` (and the database platform hold) and `BILLING_SENDING_ACTIVATED` are independent of payment: paying for a plan changes neither.
+- Each subscription records whether it was bought in the Paddle sandbox or in production (`livemode`). A sandbox subscription counts only while billing runs in the Paddle sandbox. With sandbox billing, a Paddle test card therefore unlocks plan features (Company & Team, members) for any customer, but never sending.
+- Once production is configured, no sandbox subscription counts for anyone, and subscriptions from the retired Stripe integration never count. See [Moving from sandbox to live](#moving-from-sandbox-to-live) for what happens to sandbox data when switching.
 
 ### Development-only override
 
@@ -125,7 +127,7 @@ When it's ignored, the staff readiness check reports it as a blocker. The isolat
 
 ## Company & Team
 
-**Buying a company.** Company & Team is open to every signed-in user (`COMPANY_MODULE_ENABLED=false` is only an emergency off switch). A customer creates a company by buying a Company plan: `POST /api/company/purchase` creates a hidden company with **no members** and a `CompanyPurchase` (PENDING), then opens Checkout. When the verified webhook (or the purchaser's `POST /api/company/purchases/:id/refresh`) shows the Company plan paid, the buyer becomes Owner in the same transaction. This happens only if the paid subscription was bought by that user; a test-mode subscription counts only while billing runs in Stripe test mode. A guarded PENDING → ACTIVATED update means repeated or concurrent webhooks cannot add a second Owner. An unpaid, failed or abandoned first payment leaves the purchase pending; buying again reuses it. Direct creation without a plan (`POST /api/company`) is for EmailGenZ staff only.
+**Buying a company.** Company & Team is open to every signed-in user (`COMPANY_MODULE_ENABLED=false` is only an emergency off switch). A customer creates a company by buying a Company plan: `POST /api/company/purchase` creates a hidden company with **no members** and a `CompanyPurchase` (PENDING), then opens Checkout (the buyer accepts the legal terms there, and the acceptance is recorded). When the verified Paddle notification (or the purchaser's `POST /api/company/purchases/:id/refresh`) shows the Company plan paid, the buyer becomes Owner in the same transaction. This happens only if the paid subscription was bought by that user; a sandbox subscription counts only while billing runs in the Paddle sandbox. A guarded PENDING → ACTIVATED update means repeated or concurrent notifications cannot add a second Owner. An unpaid, failed or abandoned first payment leaves the purchase pending; buying again reuses it. Direct creation without a plan (`POST /api/company`) is for EmailGenZ staff only.
 
 - A paid Company plan is the `PLAN` source of the company entitlement. It provides:
   - every company feature;
@@ -193,114 +195,169 @@ The mailbox confirmation email is real email, so it needs the method's paid plan
 - only through a tested connection on a verified owned domain;
 - still subject to the platform, workspace and environment suspensions (during `CAMPAIGN_SENDING_SUSPENDED` only if `SENDER_CONFIRMATION_DURING_SUSPENSION=true` is set for Domain Sending).
 
-## Stripe
 
-**Checkout.** Hosted Checkout in `subscription` mode, one subscription per plan. Duplicate-payment protection:
+## Paddle
 
-- **One attempt at a time:** checkout attempts for a workspace are serialized with a short per-workspace lease (a row in `SendRateBucket` keyed `billing-checkout-lease:<workspace>`, holding a random token and an expiry). **No database transaction is held open during Stripe requests.** The lease lasts 3 minutes and is renewed before every Stripe call; each call is bounded (15 seconds, two retries), so it can't lapse mid-call. It's confirmed immediately before the session is created. A second tab waits up to 25 seconds, then reuses the first tab's session; after that it gets `CHECKOUT_IN_PROGRESS`. A crashed attempt's lease simply expires.
-- **Already subscribed:** a product the workspace already holds is refused with `ALREADY_SUBSCRIBED` (one company tier at a time). This uses both the stored rows and **Stripe's own subscription list**, read page by page in full, so a payment that completed before its webhook arrived still counts. A list that can't be read completely refuses with 503 (`BILLING_STRIPE_UNREADABLE`) and changes nothing.
-- **One open session per conflicting plan:** an open session for the same plan is reused (a double click opens one session). An open session for a conflicting plan (the other company tier) is expired before a new one is created (audited as `billing.checkout.session_expired`); sessions for unrelated plans, such as Google while buying Domain, are left alone. If a session was expired, Stripe's subscriptions are read again before the new session is created: a payment that completed in the expired session's tab gives `ALREADY_SUBSCRIBED`, and a new unfinished one gives `PAYMENT_IN_PROGRESS`. Sessions expire after 30 minutes.
-- **Mispriced subscriptions still count:** a subscription is matched to a plan by its price or by the product EmailGenZ wrote into its metadata, so a misconfigured price (see L4 below) never hides it from the duplicate check.
-- **Unique attempt keys:** each attempt has its own Stripe idempotency key. The SDK reuses it only for network retries of that one call, so switching plans and retrying never collides.
-- **Unfinished first payments (`incomplete`) are never cancelled while money could move.** Before buying again, each one is re-read from Stripe: the subscription, its latest invoice, every payment on that invoice, and each PaymentIntent. It's cancelled only if **all** of these hold:
-  - it's still `incomplete`;
-  - it's older than the Checkout lifetime plus a 60-minute margin (90 minutes in total);
-  - its invoice isn't paid and nothing has been paid on it;
-  - every payment on it is a PaymentIntent in `requires_payment_method` (declined or never completed) or `canceled`.
+Paddle Billing is the payment provider. Paddle is the Merchant of Record: it runs checkout, tax, receipts, invoices, failed-payment retries (dunning) and the customer portal. EmailGenZ stores only Paddle IDs and subscription state, never card details. The backend talks to Paddle's REST API with a plain HTTP client (no SDK): every call is bounded to 15 seconds, and errors carry only the HTTP status and Paddle's error code, never the API key or customer data. The base URL is `sandbox-api.paddle.com` for the sandbox and `api.paddle.com` for production.
 
-  Anything else blocks the new attempt with `PAYMENT_IN_PROGRESS` and a message asking the customer to finish or wait for the payment: a 3D Secure or bank verification in progress (`requires_action`), a delayed bank payment such as ACH or SEPA (`processing`), `requires_confirmation`, `requires_capture`, `succeeded`, an unrecognised payment type, or a state that can't be read. Nothing is cancelled in that case, and this is audited as `billing.checkout.payment_in_progress`, with the reason. A subscription that Stripe now reports active counts as already subscribed. A provably abandoned one is **re-assessed immediately before anything changes**; then its invoice, if still open or marked uncollectible (both can still be paid), is **voided first** and only then is the subscription cancelled, both with fixed idempotency keys. Stripe refuses to void an invoice with a payment under way, so a payment that begins in this window stops the cancellation (`PAYMENT_IN_PROGRESS`, audited as `billing.checkout.abandoned_void_refused`) instead of being orphaned by it. The void and the cancel are each audited as soon as they happen (`billing.checkout.abandoned_invoice_voided`, `billing.checkout.incomplete_cancelled`).
-- **Audit records are kept.** Each step is recorded as it happens, outside any transaction, so a later refusal or failure doesn't erase it.
-- **Nothing granted:** opening Checkout grants nothing.
+### Sandbox and live never mix
 
-**Residual risk:** a payment would have to start between the final re-assessment and the void, on a subscription whose Checkout closed at least an hour earlier; the void would then be refused and nothing cancelled. A voided invoice can't be paid afterwards. Stripe's refusal to void an invoice with a payment in progress should be confirmed once in Stripe test mode before activation.
+The code enforces this in five places:
 
-**Customer portal.** Handles payment methods, invoices, cancel at period end, and switching between the two company tiers.
+1. **Credentials must agree.** `PADDLE_ENVIRONMENT=sandbox` is valid only with an API key of the form `pdl_sdbx_apikey_…`; `production` only with `pdl_live_apikey_…`. Anything else is `INVALID` and billing stays off. The client token must match too (`test_…` for sandbox, `live_…` for production), otherwise it is withheld and checkout does not open.
+2. **Live needs the owner's switch.** Production credentials are usable only with `BILLING_LIVE_MODE=true`. The reverse is refused as well: a sandbox setup with `BILLING_LIVE_MODE=true` is unusable (staff readiness reports it as a blocker), because sandbox purchases would then grant nothing.
+3. **Customers are per environment.** A Paddle customer is stored per user **and** environment (`PaddleCustomer`), so a sandbox customer ID is never used against production.
+4. **Every purchase records its environment.** Each checkout stores the environment it was created in, and a subscription is linked to a checkout only when that environment matches the one currently configured. `Subscription.livemode` is true only for production purchases.
+5. **Entitlements honour the right rows.** While billing runs in the sandbox, `PADDLE` subscriptions count. Once production is configured (or no usable setup exists), only `livemode=true` subscriptions count: no sandbox subscription grants anything to anyone. Rows from the retired Stripe integration never count in either case.
 
-**Webhook.** `POST /api/webhooks/billing/stripe`.
+Live additionally needs Paddle's own approval of the account and the website domain, and the owner's approval. Neither is assumed: until the owner has both and sets `BILLING_LIVE_MODE=true`, production credentials do nothing.
 
-- The signature is verified over the raw body, and events are deduplicated by event ID.
-- For every event, the subscription is fetched from Stripe and written in one transaction, so event order doesn't matter.
-- A subscription is ignored, with an audit record and no grant, if any of these apply:
-  - the customer is unknown;
-  - the workspace in its metadata doesn't match;
-  - it has more than one item;
-  - its price isn't configured;
-  - it's a company plan in an individual workspace, or the reverse;
-  - its plan isn't available yet (Managed Sending in PR1).
-- If a subscription that already has a row is later refused (for example, it was switched to an unknown price in the portal), the row is marked ended at once, so it stops granting access immediately. The change is audited as `billing.subscription.revoked`. A later valid state restores it.
-- Writes to one subscription are serialized with a per-subscription advisory lock. A state fetched from Stripe before the stored state (`syncedAt`) is never written over it.
-- Only a concurrent delivery of the same event counts as a duplicate. Any other write conflict returns an error, so Stripe retries.
+### Checkout
 
-**Refresh from Stripe.** An Owner-only button re-reads all of the workspace's subscriptions, to repair missed webhooks.
+Checkout is created by the backend and paid in Paddle's overlay. Opening checkout grants nothing.
+
+1. **Legal acceptance.** The Owner ticks the box accepting the Terms of Service, Refund & Cancellation Policy and Acceptable Use Policy. The browser sends `acceptTerms: true` and the exact `legalVersion` it showed. A missing acceptance is refused (400), and an out-of-date version is refused (409) so nobody is recorded as accepting text they never saw. After the other checks pass, the acceptance is recorded (`User.legalVersion` / `legalAcceptedAt` and a `LegalAcceptance` row with context `CHECKOUT`).
+2. **Backend creates the transaction.** After the readiness checks below, the backend finds or creates the Paddle customer for the buyer (one per user and environment; an existing Paddle customer with the same email is reused) and creates a Paddle transaction for the plan's price with `collection_mode: automatic` and `custom_data` (`checkoutId`, `workspaceId`, `product`, `purchasedBy`). It stores a `BillingCheckout` row (status `OPEN`) and returns the transaction ID, the Paddle environment and the public client token.
+3. **Paddle.js overlay.** The browser loads Paddle.js from `cdn.paddle.com` only when a checkout is opened, and opens the overlay for that transaction. The client token comes from the public `GET /api/billing/client-config`, and only while checkout is open.
+4. **Access starts only after the backend has verified the payment with Paddle.** The subscription is written when a Paddle notification arrives (or when the Owner presses **Refresh**, or the Company purchaser's refresh): the backend re-reads the subscription from Paddle and links it to the `BillingCheckout` that created it. The checkout ID in `custom_data` is only a lookup key: the link is accepted only if that transaction belongs to the same Paddle customer, created that subscription, and was made in the current environment. A subscription that cannot be traced to one of EmailGenZ's own checkouts grants nothing (`billing.subscription.ignored`, reason `UNKNOWN_CHECKOUT`). After the overlay reports completion the screen polls for the plan to show as paid and offers **Refresh now**.
+5. **Default payment link.** Paddle's emailed payment links go to `<APP_PUBLIC_URL>/billing/pay?_ptxn=<transaction id>`. That page opens the same overlay for a transaction EmailGenZ created. It grants nothing by itself either.
+
+**Before a transaction is created** (all read-only against Paddle until the last step):
+
+- Billing must be enabled and fully configured, or the call is refused with 503 `BILLING_NOT_ACTIVATED` (the code name is historical: it means "billing configuration incomplete", see Public checkout). Only the Owner may buy (`BILLING_OWNER_REQUIRED`), and the plan must be purchasable for that workspace kind (individual plans in a personal workspace, Company plans in a company).
+- **Readiness of the plan** (`BILLING_NOT_READY`, 503): the plan's Paddle price must be active, monthly (every 1 month), USD, exactly the approved amount, and have no trial. A notification destination must exist at `<APP_PUBLIC_URL>/api/webhooks/billing/paddle`, be active, and subscribe to every required event. A pass is reused for 5 minutes per plan; a failure is re-checked on the next attempt.
+- **Rate limit:** 10 checkout attempts per workspace per hour.
+
+**Duplicate-payment protection:**
+
+- **One attempt at a time.** Attempts for a workspace are serialized with a short lease (a `SendRateBucket` row `billing-checkout-lease:<workspace>` holding a random token and an expiry). No database transaction is held open during Paddle requests. The lease lasts 3 minutes and is renewed before each Paddle step. A second tab waits up to 25 seconds, then gets `CHECKOUT_IN_PROGRESS`. A crashed attempt's lease simply expires.
+- **Already subscribed.** A plan the workspace already holds (status active, trialing, past due or paused, not ended) is refused with `ALREADY_SUBSCRIBED`; a company can hold one Company tier at a time. This checks both the stored rows and **Paddle's own subscription list** for the buyer's customer (read page by page in full), so a payment that completed before its notification arrived still counts, and that subscription is synced first. A list that cannot be read completely fails with 503 and nothing is created.
+- **Earlier open checkouts.** Each earlier `OPEN` checkout of the workspace for the same plan (or either Company tier) is read from Paddle. If its transaction is `draft` or `ready` it is cancelled at Paddle and marked superseded (`billing.checkout.superseded`). If Paddle refuses to cancel it (a payment is under way), or its status is `paid`, `completed`, `billed`, `past_due` or anything unrecognised, the new attempt is refused with `PAYMENT_IN_PROGRESS` (audited as `billing.checkout.payment_in_progress` with the reason) and nothing new is created. A paid one is synced first so the plan appears.
+- **Mispriced subscriptions still count.** A subscription is matched to a plan by its price **or** by the product EmailGenZ wrote into its `custom_data`, so a misconfigured price ID never hides it from the duplicate check.
+- Each step is audited as it happens, outside any transaction, so a later refusal doesn't erase it.
+
+### Notifications (webhooks)
+
+Paddle's notification destination calls `POST /api/webhooks/billing/paddle`.
+
+1. **Signature verification.** The `Paddle-Signature` header has the form `ts=<unix seconds>;h1=<hex>`. The backend computes HMAC-SHA256 of `<ts>:<raw body>` with `PADDLE_WEBHOOK_SECRET` over the exact raw bytes (the route keeps the body as a buffer, limit 512 KB) and compares in constant time. Several `h1` values are accepted so a secret can be rotated. The timestamp must be within **5 minutes (300 seconds)** of the server clock, which blocks replays. A missing or bad signature gets 400 `INVALID_SIGNATURE`; a missing secret gets 503.
+2. **Stored, then answered.** A verified notification must carry an `evt_…` event ID. It is stored in `BillingNotification` with only its IDs (event type, subscription ID, transaction ID), never the payload, and the endpoint answers 200 at once. Processing happens afterwards, so a slow Paddle API call never makes Paddle retry. Event types with no subscription or transaction are stored already processed.
+3. **Duplicate protection.** The event ID is the primary key. A second delivery of the same event is acknowledged with 200 and ignored. Because processing always re-reads the current state from Paddle, duplicate and out-of-order deliveries cannot move a subscription backwards.
+4. **Worker.** A timer runs every 5 seconds (and is kicked on each arrival). It claims up to 10 due notifications at a time with `FOR UPDATE SKIP LOCKED` (so several backend processes never process the same one), re-reads the transaction and/or subscription from Paddle, and writes the subscription in one transaction.
+5. **Retry and backoff.** A claim counts as an attempt and reserves the notification for 2 minutes. On failure the notification is retried after `min(30 s × 2^(attempt−1), 1 hour)`: 30 s, 1, 2, 4, 8, 16, 32 minutes, then hourly. After **12 attempts** (about 5 hours) it is marked failed and no longer retried. `lastError` keeps only a short code (for example `PADDLE_404`), never a response body.
+6. **Failure alert.** A notification that exhausts its attempts writes the audit event `billing.notification.failed` and adds a blocker to the staff readiness check ("N Paddle notification(s) failed processing after 12 attempts in the last 7 days"), which also keeps `readyToActivate` false. Only failures of the last 7 days count; older ones stay in the audit log. The affected workspace is repaired by the Owner pressing **Refresh from Paddle** (see the runbook).
+
+**What a notification does when processed:**
+
+- The subscription is written only when it belongs to a known checkout, its Paddle customer matches the checkout's, it has exactly one item, and that item's price is one of the configured plan prices, the plan is available (Managed Sending is not yet) and matches the workspace kind (company plan in a company workspace, individual plan otherwise). Otherwise it is ignored with an audit record (`billing.subscription.ignored`, with a reason such as `UNKNOWN_CHECKOUT`, `CUSTOMER_MISMATCH`, `UNKNOWN_PRICE`, `UNEXPECTED_ITEMS`, `PLAN_NOT_AVAILABLE`, `PLAN_NOT_FOR_WORKSPACE`, `WORKSPACE_MISMATCH` or `STALE_STATE`).
+- If a subscription that already has a row is later refused for one of the reasons above (for example it was moved to an unknown price), the row is marked ended at once so it stops granting access, audited as `billing.subscription.revoked`. A later valid state restores it.
+- Writes to one subscription are serialized with a per-subscription advisory lock, and a state read from Paddle before the stored state (`syncedAt`) is never written over it.
+- A failed or past-due transaction is audited as `billing.payment.failed`. A transaction that Paddle reports as cancelled closes its `OPEN` checkout.
+
+### Notification events to enable
+
+The notification destination must subscribe to exactly these events (the readiness check compares against this list). Each event only triggers a re-read from the Paddle API.
+
+- `subscription.created`
+- `subscription.activated`
+- `subscription.updated`
+- `subscription.canceled`
+- `subscription.past_due`
+- `subscription.paused`
+- `subscription.resumed`
+- `subscription.trialing`
+- `transaction.completed`
+- `transaction.paid`
+- `transaction.payment_failed`
+- `transaction.past_due`
+
+### Managing a subscription
+
+All of these are Owner-only (company: the company Owner) unless stated, require billing to be enabled, and apply only to the workspace's own `PADDLE` subscriptions. Management calls are rate-limited (30 per workspace per hour; invoices 60; refresh 10). After each change the subscription is re-read from Paddle and stored.
+
+- **Plan changes.** Within a family only: Google Sending and Domain Sending, or Company Standard and Company Unlimited (Managed Sending is not available). The subscription must be `ACTIVE` and not set to cancel; the target plan must not already be held; a move to Company Standard is refused while the company has more than 10 active members (`MEMBER_LIMIT_EXCEEDED`); and the target price must pass the same readiness check as a purchase. An **upgrade** is charged now, prorated (`prorated_immediately`). A **downgrade** takes effect now and the difference is credited on the next bill (`prorated_next_billing_period`). A preview request asks Paddle what would be charged (charge now, next amount, next billing date) and changes nothing.
+- **Cancel at period end.** Asks Paddle to cancel at the next billing period. Access continues until the paid-through date, then the subscription ends. Nothing renews. Repeating the request is harmless.
+- **Resume.** Removes a scheduled cancellation before it takes effect.
+- **Customer portal.** Creates a temporary Paddle portal session on demand (never stored) for the workspace's subscriptions; the Owner uses it for payment methods and receipts. The returned URL must be an https `paddle.com` address, otherwise it is refused.
+- **Invoices (Owner or Admin).** Lists the Paddle transactions of the workspace's subscriptions, newest first (up to 30): number, status, amount, period, plan. A **PDF** link is offered only for paid or completed transactions that have an invoice number. The PDF link is fetched from Paddle on request after confirming the transaction belongs to this workspace, is temporary, and must be https.
+- **Refresh from Paddle.** An Owner-only button re-reads all of the workspace's subscriptions and open checkouts from Paddle, to repair a missed or exhausted notification.
+- **Payment failure.** When a renewal payment fails Paddle reports the subscription as `past_due`. It is stored as `PAST_DUE`, which is never paid, so the source stops granting access immediately and `latestInvoiceStatus` shows `payment_failed`. Retrying the payment (dunning) and customer emails are run by Paddle and must be enabled in the Paddle dashboard. When a retry succeeds Paddle reports the subscription active again and access returns on the next notification or refresh. A `paused` subscription is stored as `UNPAID` and likewise grants nothing.
+- **Renewal.** Paddle renews at the period end and reports it by notification. The stored period end advances when that notification is processed; the 24-hour renewal grace (see Entitlements) covers a delayed notification.
+- **Expiration.** A cancelled subscription is stored as `CANCELED` and marked ended (the cancellation date, or the time it was read), so it stops counting.
 
 **History.** Every change is written to `BillingAuditEvent`, which is append-only.
-
-### Webhook events to enable
-
-- `checkout.session.completed`
-- `checkout.session.async_payment_succeeded`
-- `checkout.session.async_payment_failed`
-- `customer.subscription.created`
-- `customer.subscription.updated`
-- `customer.subscription.deleted`
-- `customer.subscription.paused`
-- `customer.subscription.resumed`
-- `invoice.paid`
-- `invoice.payment_succeeded`
-- `invoice.payment_failed`
-- `invoice.payment_action_required`
 
 ## API
 
 | Route | Who |
 |---|---|
 | `GET /api/billing/plans` | Any signed-in user |
-| `GET /api/workspaces/:w/billing`, `GET …/billing/invoices` | Owner and Admin |
+| `GET /api/billing/client-config` | Public (Paddle environment and public client token, only while checkout is open) |
+| `GET /api/workspaces/:w/billing` | Owner and Admin |
 | `GET /api/workspaces/:w/billing/entitlements` | Any active member (sending methods only, no billing details) |
-| `POST /api/workspaces/:w/billing/checkout`, `…/portal`, `…/sync` | Owner |
+| `GET …/billing/invoices`, `GET …/billing/invoices/:t/pdf` | Owner and Admin |
+| `POST …/billing/checkout`, `…/portal`, `…/sync`, `…/cancel`, `…/resume`, `…/change-plan` | Owner |
 | `/api/company/:c/billing…` (same routes) | Company Owner manages; Admin views |
-| `POST /api/webhooks/billing/stripe` | Stripe, authenticated by signature |
+| `POST /api/company/purchase` | Any signed-in user (creates a pending company and opens checkout) |
+| `POST /api/company/purchases/:c/refresh` | The purchaser of that pending company |
+| `POST /api/webhooks/billing/paddle` | Paddle, authenticated by signature |
 | `GET /api/platform/billing/readiness`, `GET /api/platform/billing/activation-check`, `GET /api/platform/billing/workspaces/:w` | EmailGenZ staff (`PLATFORM_ADMIN_USER_IDS`), read-only |
 
 ## Configuration
 
-Values are never committed or shared in chat.
+Values are never committed or shared in chat. Everything below is set in the Railway backend service. Vercel (the frontend) needs **no** billing variable: the browser receives the public client token from `GET /api/billing/client-config`, and only while checkout is open.
 
-| Where | Variable | Notes |
-|---|---|---|
-| Railway | `BILLING_SENDING_ACTIVATED` | Unset (default): billed campaign sending is off and every send is refused. Checkout is unaffected. `true` only after the activation check passes and the owner approves. |
-| Railway | `BILLING_ENABLED` | `true` enables Checkout for every signed-in customer (once the rest of the configuration is complete), the portal and invoices. |
-| Railway | `STRIPE_SECRET_KEY` | `sk_test_…` (or a restricted `rk_test_…`). A live key is refused unless `BILLING_LIVE_MODE=true`, which is not approved. |
-| Railway | `STRIPE_WEBHOOK_SECRET` | `whsec_…` of the endpoint below. |
-| Railway | `STRIPE_PRICE_GOOGLE`, `STRIPE_PRICE_DOMAIN`, `STRIPE_PRICE_MANAGED`, `STRIPE_PRICE_COMPANY_STANDARD`, `STRIPE_PRICE_COMPANY_UNLIMITED` | Test-mode monthly USD prices: $10, $20, $30, $50 and $100. |
-| Railway | `APP_PUBLIC_URL` | The public HTTPS app origin, for example `https://email-campaign-os.vercel.app`. |
-| Railway | `DOMAIN_DAILY_SEND_LIMIT`, `DOMAIN_MONTHLY_SEND_LIMIT`, `COMPANY_DAILY_SEND_LIMIT`, `COMPANY_MONTHLY_SEND_LIMIT`, (`MANAGED_*` for PR3) | Owner decision. Unset means that family cannot send. |
-| Railway | `RESEND_DOMAIN_CAPACITY` | The domain limit of the existing Resend account's tier. Unset means new domains are refused. |
-| Railway | `COMPANY_PLAN_MAX_DOMAINS` | Optional (default 3). |
-| Railway | `MANAGED_SENDING_ENABLED` | Must stay `false` until PR3 is approved. |
-| Never on Railway | `BILLING_ENFORCEMENT=off` | Development-only. Ignored on any Railway deployment and with `NODE_ENV=production`. |
-| Vercel | None | Checkout is a server-side redirect, so no publishable key is used. |
+| Variable | Purpose | Sandbox value | Production value | Required | Secret? |
+|---|---|---|---|---|---|
+| `BILLING_ENABLED` | Turns billing on: checkout, portal, invoices. | `true` | `true` | Yes, to sell | No |
+| `PADDLE_ENVIRONMENT` | Which Paddle environment the credentials belong to. | `sandbox` | `production` | Yes | No |
+| `PADDLE_API_KEY` | Server-side Paddle API key. | `pdl_sdbx_apikey_…` | `pdl_live_apikey_…` | Yes | **Secret** |
+| `PADDLE_CLIENT_TOKEN` | Client-side token for Paddle.js. | `test_…` | `live_…` | Yes | Public by design |
+| `PADDLE_WEBHOOK_SECRET` | Secret key of the notification destination; verifies signatures. | `pdl_ntfset_…` | `pdl_ntfset_…` (the live destination's own secret) | Yes | **Secret** |
+| `PADDLE_PRICE_GOOGLE`, `PADDLE_PRICE_DOMAIN`, `PADDLE_PRICE_COMPANY_STANDARD`, `PADDLE_PRICE_COMPANY_UNLIMITED` | Paddle price IDs of the four purchasable plans. | `pri_…` of the sandbox monthly USD prices: $10, $20, $50, $100 | `pri_…` of the live prices | Yes (all four) | No |
+| `PADDLE_PRICE_MANAGED` | Price ID for Managed Sending. | Leave unset until PR3 | Leave unset until PR3 | No | No |
+| `APP_PUBLIC_URL` | Public HTTPS origin of the app, no path, for example `https://email-campaign-os.vercel.app`. Used for the webhook URL check and the default payment link. | The public origin | The public origin | Yes | No |
+| `BILLING_LIVE_MODE` | Owner's switch for live payments. Production credentials are refused unless exactly `true`; with sandbox credentials it must be unset. | Unset | `true`, only after Paddle approval and the owner's approval | Only for live | No |
+| `BILLING_SENDING_ACTIVATED` | Starts billed campaign sending. Unset: every send is refused. Independent of payment. | Unset until the activation check passes and the owner approves | Same | Only to send | No |
+| `BILLING_ENFORCEMENT` | Development-only override (`off`). Ignored on any Railway deployment and with `NODE_ENV=production`. | Never set on Railway | Never set on Railway | No | No |
+| `DOMAIN_DAILY_SEND_LIMIT`, `DOMAIN_MONTHLY_SEND_LIMIT`, `COMPANY_DAILY_SEND_LIMIT`, `COMPANY_MONTHLY_SEND_LIMIT` | Plan sending caps (owner decision). Unset means that family cannot send. They are part of the billing configuration, so checkout stays closed while any is unset. | Positive whole numbers | Same | Yes | No |
+| `MANAGED_DAILY_SEND_LIMIT`, `MANAGED_MONTHLY_SEND_LIMIT` | Managed caps, used from PR3. | Optional | Optional | No | No |
+| `RESEND_DOMAIN_CAPACITY` | Domain limit of the existing Resend account's tier. Unset means new domains are refused. A readiness blocker, not part of checkout. | Number from the Resend dashboard | Same | For Domain Sending | No |
+| `COMPANY_PLAN_MAX_DOMAINS` | Domains a company plan may connect (default 3). | Optional | Optional | No | No |
+| `MANAGED_SENDING_ENABLED` | Must stay `false` until PR3 is approved; `true` blocks checkout and activation. | `false` | `false` | Keep `false` | No |
 
-### Stripe Dashboard (test mode)
+**Checkout opens only when** `BILLING_ENABLED=true`, the Paddle credentials agree (usable mode), the client token matches, the webhook secret is set, `APP_PUBLIC_URL` is a public HTTPS origin, the four purchasable price IDs are set, the Domain and Company caps are set, `MANAGED_SENDING_ENABLED` is not `true` and the development override is not in effect. The plan's price and the notification destination are then verified live (see Checkout). There is no user allowlist.
 
-1. Create five products, each with one recurring monthly USD price at the approved amount. Copy each price ID into the matching variable.
-2. Add a webhook endpoint `https://<public app origin>/api/webhooks/billing/stripe` with the events listed above, and copy its signing secret.
-3. Configure the customer portal:
-   - allow updating payment methods;
-   - allow viewing invoices;
-   - set cancellation to **at period end**;
-   - allow switching only between the two Company prices.
-4. Call `GET /api/platform/billing/readiness` as staff. It must report `ready: true`. Then follow the [activation procedure](#activating-billed-sending). Both checks are read-only and create nothing.
+The price IDs, API key, client token and notification destination must all come from the **same** Paddle environment. The code verifies the key and token formats; the webhook secret and the price IDs are confirmed only by the live readiness check (a price from the wrong environment is not found, so it fails).
+
+### Paddle dashboard setup (sandbox)
+
+Do this in the Paddle **sandbox** account. Live is separate, with its own prices, keys and destination, and needs Paddle's verification and approval first.
+
+1. **Products and prices.** Create the plans as products, each with one recurring **monthly** USD price at the approved amount and **no trial**: Google Sending $10, Domain Sending $20, Company Standard $50, Company Unlimited $100 (the amounts in `backend/src/billing/catalog.ts`). Copy each `pri_…` ID into the matching `PADDLE_PRICE_*` variable. Managed Sending ($30) is not sold yet; leave its variable unset.
+2. **Client-side token.** Create a client-side token (it starts with `test_` in the sandbox) and set `PADDLE_CLIENT_TOKEN`.
+3. **API key.** Create a server-side API key (`pdl_sdbx_apikey_…`) and set `PADDLE_API_KEY`. The backend needs: read and create customers; read, create and update transactions (it creates a transaction per checkout and cancels unpaid ones); read and update subscriptions (cancel, resume, change plan, preview); read prices; read notification settings; create customer portal sessions. Grant these and nothing broader (the exact permission names in Paddle's dashboard may differ slightly).
+4. **Notification destination.** Add a destination of type URL: `<APP_PUBLIC_URL>/api/webhooks/billing/paddle`, active, subscribed to exactly the events in [Notification events to enable](#notification-events-to-enable). Copy its secret key into `PADDLE_WEBHOOK_SECRET`.
+5. **Default payment link.** In Paddle's checkout settings set the default payment link to `<APP_PUBLIC_URL>/billing/pay`. Paddle exposes no API to read this setting, so confirm it by eye.
+6. **Customer portal and emails.** Enable the customer portal, customer emails and receipts, and failed-payment retries (dunning) in Paddle. These are also not readable through the API: the staff readiness check lists them as manual checks.
+7. **Check.** Set `BILLING_ENABLED=true` and the other variables above, leaving `BILLING_SENDING_ACTIVATED` unset. Call `GET /api/platform/billing/readiness` as staff. It must report `ready: true` and an empty `blockers` list. Then follow the [activation procedure](#activating-billed-sending). Both checks are read-only and create nothing in Paddle or Resend.
+8. **Pay with a Paddle test card** in the sandbox only. A sandbox purchase unlocks plan features (Company & Team, members) but never sending.
+
+**Going live (owner decision, not automatic).** Paddle must first verify the account and approve the website domain; Paddle's approval is not guaranteed and is outside EmailGenZ's control. With approval and the owner's go-ahead: create the live products, prices, client token, API key and notification destination, replace every variable with the live value, set `PADDLE_ENVIRONMENT=production` **and** `BILLING_LIVE_MODE=true`, then run the readiness check again. See the runbook for clearing sandbox data first.
 
 ## Database
 
-Migration `20261217120000_billing_core` only adds; nothing is deleted.
+Migration `20261221120000_paddle_billing` only adds; nothing is deleted. It runs as one atomic block with a 5-second lock timeout.
 
-- **New tables:** `BillingCustomer` (one Stripe customer per workspace) and `BillingAuditEvent`.
-- **`Subscription` gains:** `product`, `stripePriceId`, `providerStatus`, `cancelAt`, `canceledAt`, `endedAt`, `latestInvoiceStatus`, `purchasedByUserId` and `syncedAt`.
-- **`Subscription` loosens two rules:**
-  - `planId` becomes optional, since the legacy `Plan` table is unused;
-  - `billingCustomerId` is no longer unique (the unique index is dropped and the values are kept), so one customer can hold several subscriptions.
+- **New enums:** `BillingProvider` (`STRIPE`, `PADDLE`) and `BillingCheckoutStatus` (`OPEN`, `COMPLETED`, `CANCELED`).
+- **`Subscription` gains** `provider` (not null, default `STRIPE`), `providerPriceId` and `nextBilledAt`. Every pre-existing row therefore becomes `STRIPE`, and **only `PADDLE` rows are honoured when billing is enforced**: Stripe rows never grant access. Rows written by the Paddle integration are `PADDLE`.
+- **`BillingAuditEvent` gains** `providerEventId`.
+- **New tables:** `PaddleCustomer` (one Paddle customer per user and environment), `BillingCheckout` (the trusted record of each checkout: workspace, purchaser, product, price, environment, customer, transaction, linked subscription, status) and `BillingNotification` (the notification queue: event ID as primary key, attempts, next attempt, last error, processed and failed times).
+- **Retained, unused:** the legacy Stripe columns (`Subscription.stripePriceId`, the `BillingCustomer` table and its `stripeCustomerId`) stay until a later, separately approved clean-up.
+
+Earlier billing migration `20261217120000_billing_core` (also additive) introduced `BillingCustomer`, `BillingAuditEvent` and the `Subscription` product, status and cancellation columns, and made `planId` optional and `billingCustomerId` non-unique so one customer can hold several subscriptions.
+
+Migration `20261220120000_legal_acceptance` is also additive and supports the checkout acceptance: it adds `User.legalVersion` and `legalAcceptedAt`, the `LegalAcceptanceContext` enum (`REGISTRATION`, `CHECKOUT`, `UPDATED_TERMS`) and the `LegalAcceptance` table. Existing users keep NULL and are asked to accept the current version at their next sign-in.
 
 ## Runbook
 
@@ -308,49 +365,76 @@ Migration `20261217120000_billing_core` only adds; nothing is deleted.
 
 Every step needs the owner's approval. Changing Railway variables is a production change.
 
-1. Configure Stripe test mode and the variables in [Configuration](#configuration), leaving `BILLING_SENDING_ACTIVATED` **unset**. Campaign sending stays refused (`BILLING_NOT_ACTIVATED`), and the global suspension stays on.
-2. Call `GET /api/platform/billing/activation-check` as staff. It runs every static check plus the live checks (Stripe prices, webhook endpoint and events, customer portal, Resend capacity, caps, safety settings). It changes nothing and returns no secrets.
-3. Continue only if `readyToActivate` is `true`. Each failing item is listed in `checks`.
-4. With approval, set `BILLING_SENDING_ACTIVATED=true` and redeploy. Run the activation check again: `activation.state` must be `ACTIVE`. **This also opens Checkout to customers**, so it's the public launch of paid plans.
-5. Campaign sending still needs the global suspension lifted (`CAMPAIGN_SENDING_SUSPENDED` and the database hold). That is a separate decision.
+1. Configure the Paddle sandbox and the variables in [Configuration](#configuration), leaving `BILLING_SENDING_ACTIVATED` **unset**. Campaign sending stays refused (`BILLING_NOT_ACTIVATED`), and the global suspension stays on.
+2. Call `GET /api/platform/billing/activation-check` as staff. It runs every static check plus the live checks (Paddle prices, the notification destination and its events, failed notifications, Resend capacity, caps, safety settings). It changes nothing and returns no secrets.
+3. Continue only if `readyToActivate` is `true`. Each failing item is listed in `checks`. Also confirm the manual checks listed by the readiness endpoint (default payment link, customer portal, emails and dunning), which Paddle does not expose.
+4. With approval, set `BILLING_SENDING_ACTIVATED=true` and redeploy. Run the activation check again: `activation.state` must be `ACTIVE`. Checkout does **not** change at this step: plans are already on sale once the billing configuration is complete. This step only lets paid plans send.
+5. **Payment and sending are independent.** `CAMPAIGN_SENDING_SUSPENDED` (and the database platform hold) and `BILLING_SENDING_ACTIVATED` are separate switches that payment never touches. A successful payment never lifts the sending suspension and never turns billed sending on. Campaign sending needs the suspension lifted, billed sending activated **and** a paid plan: three separate decisions.
 
 **To stop billed sending**, unset `BILLING_SENDING_ACTIVATED` (or set it to anything other than `true`). Every send is then refused at the next check: queued jobs pause at their next claim, and nothing resumes automatically. Subscriptions and billing data are unchanged.
 
-### A misconfigured Stripe price removes access (L4)
+### A misconfigured Paddle price removes access (L4)
 
-**Symptom:** subscribers lose access after a Stripe event. Staff see `billing.subscription.ignored` with reason `UNKNOWN_PRICE`, followed by `billing.subscription.revoked`, in `GET /api/platform/billing/workspaces/:w`.
+**Symptom:** subscribers lose access after a Paddle notification. Staff see `billing.subscription.ignored` with reason `UNKNOWN_PRICE`, followed by `billing.subscription.revoked`, in `GET /api/platform/billing/workspaces/:w`.
 
-**Cause:** a `STRIPE_PRICE_*` value doesn't match the price on the subscriptions. For example, it was mistyped, or a price was replaced in Stripe. The mismatch fails closed: an unrecognised price never grants anything, and an existing row stops counting.
+**Cause:** a `PADDLE_PRICE_*` value doesn't match the price on the subscriptions. For example, it was mistyped, or a price was replaced in Paddle. The mismatch fails closed: an unrecognised price never grants anything, and an existing row stops counting.
 
 **Recovery:**
 
 1. Correct the variable so it is the subscriptions' actual price ID, and redeploy. Never point it at a different price to "make it match".
 2. Confirm with the activation check that every price matches.
-3. Restore each affected workspace by re-reading Stripe. The workspace Owner presses **Refresh from Stripe** (`POST …/billing/sync`), or the next Stripe event for the subscription does it. A valid state clears `endedAt` and access returns at once.
+3. Restore each affected workspace by re-reading Paddle. The workspace Owner presses **Refresh from Paddle** (`POST …/billing/sync`), or the next notification for the subscription does it. A valid state clears `endedAt` and access returns at once.
 4. Queued jobs that paused meanwhile stay paused until someone resumes them. Nothing resends automatically.
 
-**Never change a `STRIPE_PRICE_*` value while any subscriber is on the old price.** Every subscription on the old price would stop counting at its next Stripe event (`UNKNOWN_PRICE`, sending stops), and the customer couldn't buy again either: the old subscription still blocks a duplicate purchase through its EmailGenZ product metadata.
+**Never change a `PADDLE_PRICE_*` value while any subscriber is on the old price.** Every subscription on the old price would stop counting at its next notification (`UNKNOWN_PRICE`, sending stops), and the customer couldn't buy again either: the old subscription still blocks a duplicate purchase through the product EmailGenZ wrote into its `custom_data`.
 
-**Changing a plan's price (planned migration).** EmailGenZ recognises exactly one Stripe price per plan (`STRIPE_PRICE_*`). There is no order of steps that avoids a short interruption: a subscription moved to the new price before the variable changes is not recognised (`UNKNOWN_PRICE`), and one still on the old price after the variable changes isn't either. Each affected workspace stops sending until it is re-read from Stripe with the new configuration active. No money is at risk. Plan it for a quiet period, with the owner's approval (changing the variable is a production change):
+**Changing a plan's price (planned migration).** EmailGenZ recognises exactly one Paddle price per plan (`PADDLE_PRICE_*`). There is no order of steps that avoids a short interruption: a subscription moved to the new price before the variable changes is not recognised (`UNKNOWN_PRICE`), and one still on the old price after the variable changes isn't either. Each affected workspace stops sending until it is re-read from Paddle with the new configuration active. No money is at risk. Plan it for a quiet period, with the owner's approval (changing the variable is a production change):
 
-1. Create the new price in Stripe (test mode first). Leave `STRIPE_PRICE_*` unchanged.
-2. Move each subscription to the new price in Stripe, **without proration** (`proration_behavior: none`) unless the owner approves otherwise, so nobody is charged or credited mid-period. From that moment its workspace's sending stops (`UNKNOWN_PRICE`, audited as `billing.subscription.revoked`); this is the expected temporary interruption.
+1. Create the new price in Paddle (sandbox first). Leave `PADDLE_PRICE_*` unchanged.
+2. Move each subscription to the new price in Paddle, **without proration** unless the owner approves otherwise, so nobody is charged or credited mid-period. From the next notification its workspace's sending stops (`UNKNOWN_PRICE`, audited as `billing.subscription.revoked`); this is the expected temporary interruption.
 3. Confirm no subscription remains on the old price.
-4. Set `STRIPE_PRICE_*` to the new price and redeploy. **If the new price has a different amount**, the code change to that plan's `expectedMonthlyCents` in `backend/src/billing/catalog.ts` must go live in the same release as the variable: review it in advance, but merge it only at this step (the backend deploys from `main`), so the deploy carries both. Until both are live, the activation check fails and checkout refuses new buyers with `BILLING_NOT_READY`; existing subscribers are not affected by that check. Run the activation check: every price must match.
-5. **Recovery:** for every moved workspace, re-read it from Stripe: the workspace Owner presses **Refresh from Stripe** (`POST …/billing/sync`), or the next Stripe event for the subscription does it. Its access returns at once. Don't wait for Owners or for the next renewal (up to a month): **staff** trigger the re-read for each moved subscription by making a harmless edit in the Stripe Dashboard, such as adding a metadata key `resync` with the date (never change or remove the existing `workspaceId` and `product` keys: EmailGenZ uses them to find the workspace). Stripe then sends `customer.subscription.updated` and the webhook restores access. To find every affected workspace, run a read-only database query on the audit log for action `billing.subscription.revoked` with metadata reason `UNKNOWN_PRICE` since the migration started; there is no cross-workspace staff screen for this. Afterwards check each listed workspace: it is done when every one has an active subscription again (a later `billing.subscription.updated` entry).
+4. Set `PADDLE_PRICE_*` to the new price and redeploy. **If the new price has a different amount**, the code change to that plan's `expectedMonthlyCents` in `backend/src/billing/catalog.ts` must go live in the same release as the variable: review it in advance, but merge it only at this step (the backend deploys from `main`), so the deploy carries both. Until both are live, the activation check fails and checkout refuses new buyers with `BILLING_NOT_READY`; existing subscribers are not affected by that check. Run the activation check: every price must match.
+5. **Recovery:** for every moved workspace, re-read it from Paddle: the workspace Owner presses **Refresh from Paddle** (`POST …/billing/sync`), or the next notification for the subscription does it (a renewal, or a further change to the subscription in Paddle). Its access returns at once. Never change or remove the `custom_data` keys EmailGenZ wrote (`checkoutId`, `workspaceId`, `product`, `purchasedBy`). To find every affected workspace, run a read-only database query on the audit log for action `billing.subscription.revoked` with metadata reason `UNKNOWN_PRICE` since the migration started; there is no cross-workspace staff screen for this. Afterwards check each listed workspace: it is done when every one has an active subscription again (a later `billing.subscription.updated` entry).
 6. Resume any campaign jobs that paused meanwhile. Nothing resumes or resends automatically.
 
 Until step 4, keep the old price ID configured.
 
+### Paddle notifications are failing
+
+**Symptom:** the readiness check reports "N Paddle notification(s) failed processing after 12 attempts in the last 7 days", or customers pay and their plan doesn't appear. Staff see `billing.notification.failed` in the billing audit log with the event ID, event type and a short error code (for example `PADDLE_401`, `PADDLE_404` or `BILLING_PROVIDER_UNAVAILABLE`).
+
+**Likely causes:** the API key was rotated or lacks a permission, Paddle was unreachable for hours, the price or credentials belong to the other environment, or `PADDLE_API_KEY` was unset while notifications still arrive.
+
+**Recovery:**
+
+1. Fix the cause (key, permissions, environment) and redeploy if a variable changed. Notifications still waiting (not yet failed) retry on their own with backoff.
+2. For each affected workspace the Owner presses **Refresh from Paddle**, which re-reads every subscription and open checkout directly from Paddle. A Company purchaser uses the pending-company refresh. Nothing is lost by a failed notification: Paddle remains the source of truth.
+3. Failed notifications are not retried after 12 attempts. The readiness blocker counts only failures of the last 7 days, so it clears on its own a week after the last failure; never edit the failed rows in the database. Confirm step 2 has repaired every affected workspace before relying on the blocker clearing.
+4. If Paddle itself reports 400 responses, the signature check is failing: `PADDLE_WEBHOOK_SECRET` doesn't match the destination's secret, or the server clock is more than 5 minutes off.
+
+### A customer paid but has no plan
+
+1. Ask the Owner to press **Refresh from Paddle** (a Company purchaser: the refresh on the pending company). A valid, traceable paid subscription appears at once.
+2. If it doesn't, read `GET /api/platform/billing/workspaces/:w` and look for `billing.subscription.ignored`. `UNKNOWN_CHECKOUT` means the subscription could not be traced to a checkout EmailGenZ created (for example it was created outside EmailGenZ's checkout); `UNKNOWN_PRICE`, `UNEXPECTED_ITEMS`, `CUSTOMER_MISMATCH` and `PLAN_NOT_FOR_WORKSPACE` are described above. Failing closed is deliberate: nothing is granted without a traceable checkout and a recognised price.
+3. Check the notification queue (failed notifications, above) and that the notification destination is active with every event.
+
+### Moving from sandbox to live
+
+Sandbox data never grants live access and does not get in the way of live purchases: the duplicate-subscription check counts only subscriptions of the current environment (`livemode`), and earlier open checkouts are looked up only in the current environment, so a sandbox transaction is never queried against the live API. No database clean-up is needed to go live.
+
+- Sandbox subscriptions stay in the database as history. Leave them; cancel the test subscriptions in the Paddle sandbox dashboard if you want Paddle to stop renewing them there.
+- Staff can see both under `GET /api/platform/billing/workspaces/:w`.
+- Customers are stored per environment, so no sandbox customer ID is reused in live.
+
 ### The migration times out on a lock
 
-Migration `20261217120000_billing_core` runs as one atomic block with a 5-second lock timeout. If a long transaction holds `Subscription` or `Workspace`, the migration stops and **nothing is applied**, but Prisma records the attempt as failed and refuses later deploys. To recover:
+Migrations `20261217120000_billing_core` and `20261221120000_paddle_billing` each run as one atomic block with a 5-second lock timeout. If a long transaction holds a table they touch (`Subscription`, `Workspace`, `User` or `BillingAuditEvent`), the migration stops and **nothing is applied**, but Prisma records the attempt as failed and refuses later deploys. To recover:
 
 1. Find and end the blocking transaction, or wait for it.
-2. Run `npx prisma migrate resolve --rolled-back 20261217120000_billing_core`.
+2. Run `npx prisma migrate resolve --rolled-back <migration name>`, naming the migration that failed.
 3. Redeploy.
 
-Don't re-create the old unique index on `Subscription.billingCustomerId` once any Stripe customer has more than one subscription; it would fail.
+Don't re-create the old unique index on `Subscription.billingCustomerId` once any customer has more than one subscription; it would fail.
 
 ### A domain onboarding stuck "in flight"
 
@@ -358,11 +442,21 @@ A process that stops after reserving a slot leaves its binding in `DOMAIN_IN_FLI
 
 ### A customer sees "payment in progress" (`PAYMENT_IN_PROGRESS`)
 
-A previous first payment for the plan is still in progress or waiting for the customer: a 3D Secure or bank verification, an ACH or SEPA debit that is still processing, or an attempt less than 90 minutes old. Staff can see the reason in `billing.checkout.payment_in_progress` (`GET /api/platform/billing/workspaces/:w`).
+An earlier checkout of the workspace for the same plan (or, for a company, either Company tier) has a transaction that is being paid or has been paid. Paddle reports it as `paid`, `completed`, `billed` or `past_due`, or refused to cancel it because a payment is under way, or its status is one EmailGenZ doesn't recognise. Staff can see the reason in `billing.checkout.payment_in_progress` (`GET /api/platform/billing/workspaces/:w`), including the transaction ID and status.
 
-- Ask the customer to finish the open payment, or wait. A delayed bank payment can take several business days, and when it succeeds the plan activates through the webhook.
-- If it fails, its PaymentIntent returns to `requires_payment_method`. Once the subscription is older than 90 minutes, the next checkout attempt cancels it and starts a new one.
-- Never cancel it by hand in the Stripe Dashboard while a payment is `processing`.
+- Ask the customer to finish the open payment, or wait a minute. When it succeeds the plan activates through the notification; if the transaction was already paid, the next checkout attempt syncs the subscription and then reports `ALREADY_SUBSCRIBED`. The Owner can also press **Refresh from Paddle**.
+- A transaction that is only `draft` or `ready` is **not** blocking: the next attempt cancels it at Paddle and starts a new one.
+- Never cancel the transaction by hand in the Paddle dashboard while a payment is in progress.
+
+### Other checkout refusals
+
+| Code | Meaning | Action |
+|---|---|---|
+| `BILLING_NOT_ACTIVATED` (503) | Billing configuration is incomplete: some variable, token, price ID or cap is missing, or the credentials disagree. | Run the readiness check and fix what it lists. |
+| `BILLING_NOT_READY` (503) | A plan's Paddle price isn't active monthly USD at the approved amount without a trial, or there is no active notification destination with every event. | Fix in Paddle, or see the price migration above. |
+| `BILLING_PROVIDER_UNAVAILABLE` (503) | Paddle couldn't be reached, or returned an error. | Retry shortly; check the API key and Paddle status. |
+| `CHECKOUT_IN_PROGRESS` | Another checkout for this workspace is being opened. | Wait and retry. |
+| `ALREADY_SUBSCRIBED` | The workspace already holds this plan (or a Company tier). | Use Manage billing or Change plan. |
 
 ### Deploying while billed sending is not activated
 
@@ -371,7 +465,7 @@ With `BILLING_SENDING_ACTIVATED` unset, a deploy is fail-closed. The global susp
 - `CAMPAIGN_SENDING_SUSPENDED=true`, or the database platform hold, makes the job processor claim nothing at all (`SendingService` claim loop), and every dispatch check reports `PLATFORM_SUSPENDED` (`SendingService.problems()`). That holds regardless of billing.
 - Production was last recorded with `CAMPAIGN_SENDING_SUSPENDED=true` (2026-12-16). That record was not re-read for this change. **Confirm it before deploying.** While it holds, deploying this branch changes no sending behaviour: campaigns were already blocked, and they additionally report `BILLING_NOT_ACTIVATED`.
 - If the suspension were lifted while the switch is unset, every Domain and Google campaign send is refused with `BILLING_NOT_ACTIVATED`: queued jobs pause at their next claim and nothing is delivered. Customer SMTP and own-key connections stay retired. Nothing sends without a plan in any combination.
-- Checkout stays closed (`BILLING_NOT_ACTIVATED`) until activation, so no one can pay in the meantime.
+- Checkout is **not** tied to activation: once the billing configuration is complete, customers can pay (sandbox only while live is unapproved) even though no billed send can happen. Paying never lifts `BILLING_NOT_ACTIVATED` or the global suspension.
 - **Not covered by the campaign suspension:** mailbox confirmation emails through Domain Sending, when `SENDER_CONFIRMATION_DURING_SUSPENSION=true` is set. With billing enforced they need the Domain plan, so existing workspaces without one can't send confirmations after this deploy.
 
 ### Rollback
@@ -383,79 +477,13 @@ With `BILLING_SENDING_ACTIVATED` unset, a deploy is fail-closed. The global susp
 
 ## Tests
 
-| Suite | Coverage |
+No test talks to Paddle: a fake Paddle API in the PostgreSQL suite answers with Paddle's data shapes, and notifications are signed with real `Paddle-Signature` HMACs and sent through the real webhook route. The browser tests replace Paddle.js with a stub, so nothing is loaded from Paddle's CDN.
+
+| Suite | Covers |
 |---|---|
-| `backend/test/billing-entitlements.test.cjs` (unit) | See the list below. |
-| `backend/test/billing-postgres.cjs` (isolated PostgreSQL, fake Stripe, real signatures) | See the list below. |
-| `backend/test/domain-onboarding-postgres.cjs` (isolated PostgreSQL, mock Resend) | See the list below. |
+| `backend/test/billing-entitlements.test.cjs` (unit, in `npm test`) | Sandbox/live modes and their mismatches, client-token and webhook-secret formats, `verifyPaddleSignature` (valid, tampered, expired, rotated `h1`), `pri_` price IDs, retired `STRIPE_*` variables ignored, the provider and `livemode` filters, `checkoutOpen`. |
+| `backend/test/billing-postgres.cjs` (isolated PostgreSQL) | Checkout with legal acceptance; duplicate protection (stored rows, Paddle's list including page 2, earlier open checkouts cancelled or blocking with `PAYMENT_IN_PROGRESS`, concurrent attempts); signature refusals and duplicate events; the stored queue, retries, failure after 12 attempts and the readiness blocker; ownership checks (foreign customer, forged `workspaceId`, a transaction that did not create the subscription); cancel, resume, renewal, failed payment and recovery; plan-change preview, proration and the 10-member limit; portal URL validation; invoices and PDFs limited to the workspace (an ID unknown to Paddle is 404); Company purchase; sandbox and production rows never mixing; Stripe rows never granting access; sending enforcement and caps. |
+| `backend/test/domain-onboarding-postgres.cjs`, `company-phase-b-postgres.cjs` | Billing gates on domain onboarding and Company features with Paddle-provider rows. |
+| `frontend/test/billing.spec.ts`, `company-module.spec.ts` (Playwright) | Terms required before checkout, the Paddle overlay (completed and closed), confirmation before cancel, the plan-change preview, invoice PDF download, the Company purchase journey up to "Waiting for payment confirmation". |
 
-`billing-entitlements.test.cjs` covers:
-
-- the plan matrix and every Google-source case;
-- the paid/PAST_DUE rules and renewal grace (normal, delayed, bounded, failed payment, cancellation in this period or a later one, capped at the cancellation date, ended);
-- the activation check's "development override not in effect" item;
-- company tiers;
-- the development-only override (refused on any Railway deployment and with `NODE_ENV=production`);
-- every activation state, including that no state allows legacy or subscription-free sending;
-- method detection, the price mapping and caps;
-- Stripe key modes and webhook signatures.
-
-`billing-postgres.cjs` covers:
-
-- **Access:** Owner, Admin, other-role and outsider access, plus cross-workspace and cross-origin refusals.
-- **Checkout:**
-  - it grants nothing and creates exactly one customer;
-  - a double click opens one session;
-  - unique attempt keys;
-  - retry after switching plans;
-  - Stripe-side duplicates refused before the webhook;
-  - no checkout without the webhook secret, or before billed sending is activated (and no plan shown as available);
-  - unfinished first payments: refused with `PAYMENT_IN_PROGRESS` and never cancelled when recent (inside 90 minutes), 3D Secure or ACH verification pending, ACH or SEPA processing, awaiting confirmation or capture, succeeded, invoice paid or partly paid, an unrecognised payment kind, a processing payment on the second page of payments, or Stripe unreadable (503); reported as already subscribed when Stripe now says active;
-  - genuinely abandoned payments (declined or cancelled attempts, or a void invoice, older than 90 minutes) cancelled, and their open invoice voided, with fixed idempotency keys;
-  - the cancel audit kept when Checkout then fails;
-  - three simultaneous tabs: one Checkout, and no database transaction open while Stripe is called;
-  - a held lease gives `CHECKOUT_IN_PROGRESS`, a crashed attempt's lease expires;
-  - an active subscription on the second page of Stripe's list is still found.
-  - a payment that starts between the check and the cancel blocks it (nothing voided or cancelled); a refused void cancels nothing and is audited; the invoice is voided before the subscription is cancelled;
-  - the other company tier's session is expired, Stripe is read again, and a payment completing in that tab blocks the new tier (in progress, then already subscribed);
-  - Checkout refuses (`BILLING_NOT_READY`, nothing created) without a matching webhook endpoint (missing, missing events, disabled, elsewhere) or with a price amount that differs;
-  - a subscription on a misconfigured price still blocks buying the same plan;
-  - a company with only an early-access grant can't send.
-- **Webhooks:**
-  - invalid or missing signatures, and duplicates;
-  - out-of-order and stale events;
-  - payment failure and recovery;
-  - renewal, renewal grace, cancel at period end, and expiry;
-  - unknown prices, foreign customers, workspace mismatches and extra items;
-  - refused updates revoking access.
-- **Billing management:** the portal, invoices (unsafe links dropped) and sync.
-- **Dispatch:**
-  - start, claim and the final provider check for Domain and Google jobs;
-  - each activation state;
-  - legacy connections;
-  - one method never unlocking another;
-  - capture never blocked;
-  - the override refused on Railway and with `NODE_ENV=production`.
-- **Caps:** fail closed when unset; a full daily bucket blocks.
-- **Company plans:** Owner-only purchase; Company Standard seats, including suspended members, reactivation and downgrade; a company plan lapse blocking company sending.
-- **Domain capacity:** OK, full, unknown tier, unreadable count, and no entitlement; a live reservation counts and an expired one doesn't; a lapsed setup lease can't reserve; the capacity lease wait is bounded and holds no transaction, a lapsed capacity lease no longer blocks, a capacity lease lost during the count reserves nothing, and a rate-limited count reports busy (`PROVIDER_SETUP_BUSY`, nothing reserved).
-- **Connections:**
-  - Domain Sending connections can be renamed and disabled;
-  - managed settings are refused;
-  - customer connections stay retired;
-  - mailbox confirmation needs the plan (the actual submission is tested in `domain-onboarding-postgres`).
-- **Staff checks:** readiness and the activation check are staff-only, read-only, report what's missing, and include no secrets.
-
-`domain-onboarding-postgres.cjs` (billing tests) covers:
-
-- **The full job processor flow:**
-  - not activated: refused at start;
-  - no plan: refused;
-  - plan: one message submitted;
-  - activation withdrawn: paused at claim;
-  - payment failure: paused at claim;
-  - renewal 1 hour late: sent;
-  - renewal 25 hours late: paused.
-- **Adoption:** adopting an existing provider domain needs the plan, with no provider write or connection without it.
-- **Concurrency:** concurrent onboardings with one free slot create exactly one domain, the other is refused with `DOMAIN_CAPACITY_REACHED`, and in-flight reservations with a live lease hold their slot. A reservation whose lease lapsed frees it. A check that has to wait for the capacity lock submits nothing while waiting and then proceeds. The test fails if the capacity lock is removed.
-- **Mailbox confirmation:** without the Domain plan it's refused (403) and nothing is submitted. With the plan, and billed campaign sending **not** activated, the confirmation email is really submitted to the mock provider, with a new link, and is still limited to one per minute.
+Run the isolated suites from PowerShell with `node backend/scripts/run-webhook-recovery-isolated.cjs [--suite <name>]`.

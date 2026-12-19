@@ -560,7 +560,7 @@ test('Company Campaign Sending Phase B uses an isolated database only',{timeout:
     assert.equal((await s.fetch('https://api.resend.com/audiences',{method:'GET'})).status,404,'unknown provider operations are refused');
     // On a Railway host billing is enforced (the development override is refused), so domain setup needs a paid plan:
     // an early-access grant is not one. A paid Company plan row is present for this check only.
-    simPlan=await db.subscription.create({data:{workspaceId:company.id,product:'COMPANY_STANDARD',status:'ACTIVE',livemode:true,billingSubscriptionId:'sub_sim_'+randomUUID().slice(0,8),currentPeriodEnd:new Date(Date.now()+30*86400000)}});
+    simPlan=await db.subscription.create({data:{workspaceId:company.id,product:'COMPANY_STANDARD',status:'ACTIVE',provider:'PADDLE',livemode:true,billingSubscriptionId:'sub_sim_'+randomUUID().slice(0,8),currentPeriodEnd:new Date(Date.now()+30*86400000)}});
     owned=true;const dp=cp+'/domains',name='sim.pb.example.test';
     let d=await good('owner',dp,'POST',{domain:name});
     const check=async()=>{await resetLimits();d=await good('owner',dp+'/'+d.id+'/check','POST');return d};

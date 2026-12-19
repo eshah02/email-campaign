@@ -150,7 +150,7 @@ export default function CampaignDashboard() {
   const [suppressionReason, setSuppressionReason] = useState('manual');
   const [workspaceRole, setWorkspaceRole] = useState('');
   const [accountMenu, setAccountMenu] = useState(false);
-  // Stripe returns to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
+  // After a checkout the app moves to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
   const [checkout, setCheckout] = useState('');
 
   const workspace = useMemo(() => workspaces.find(item => item.workspace.id === active), [workspaces, active]);

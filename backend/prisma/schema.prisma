@@ -347,9 +347,9 @@ model Plan {
   subscriptions        Subscription[]
 }
 
-// Billing core (PR1). One row per Stripe subscription; a workspace may hold several, one per product.
+// Billing core. One row per provider subscription (Paddle; legacy rows are STRIPE); a workspace may hold several, one per product.
 // Entitlements are calculated from these rows at every check and are never stored separately.
-// planId is the legacy (unused) plan link and is null for Stripe subscriptions.
+// planId is the legacy (unused) plan link and is null for provider subscriptions.
 model Subscription {
   id                     String             @id @default(uuid())
   workspaceId            String
@@ -369,8 +369,8 @@ model Subscription {
   latestInvoiceStatus    String?
   purchasedByUserId      String?
   syncedAt               DateTime?
-  // Stripe test or live mode of this subscription. Test-mode subscriptions grant access only to pilot workspaces
-  // while billing is in test mode, and never once a live key is configured (billing/entitlements.ts).
+  // true for a Paddle production subscription, false for sandbox. Sandbox subscriptions grant access only while billing
+  // runs in sandbox (test) mode, and never once live mode is configured (billing/entitlements.ts).
   livemode               Boolean   @default(false)
   // Payment provider of this row. Rows written before Paddle are STRIPE and never grant access (entitlements.ts).
   provider               BillingProvider @default(STRIPE)
@@ -386,7 +386,7 @@ model Subscription {
 }
 
 // A Company plan bought before the company exists (Company & Team purchase journey). The COMPANY workspace is created
-// with no members; the purchaser becomes its Owner only when Stripe reports the Company plan paid (verified webhook).
+// with no members; the purchaser becomes its Owner only when the Company plan is paid in a Paddle state the backend verified.
 model CompanyPurchase {
   id              String                @id @default(uuid())
   workspaceId     String                @unique
@@ -415,7 +415,7 @@ enum BillingProduct {
   COMPANY_UNLIMITED
 }
 
-// One Stripe customer per workspace. Billing belongs to the workspace, never to an employee.
+// Legacy: one Stripe customer per workspace (retired integration; kept, unused). Paddle customers are PaddleCustomer.
 model BillingCustomer {
   workspaceId      String    @id
   stripeCustomerId String    @unique

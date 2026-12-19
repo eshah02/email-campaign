@@ -62,6 +62,8 @@ export const copy = {
     pay: 'Continue to secure payment',
     payFailed: 'Secure payment could not be opened. Please try again.',
     paying: 'Opening secure payment…',
+    payClosed: 'Payment was not completed. Your company details are kept; you can try again.',
+    acceptTerms: 'I agree to the Terms of Service, Refund & Cancellation Policy and Acceptable Use Policy, and understand the plan renews monthly until cancelled.',
     staffCreate: 'Create without a plan (EmailGenZ staff)',
     planLabel: 'Company plan',
     planIntro: 'Both plans include Domain Sending and Google Sending. Change or cancel at any time with Manage billing.',
