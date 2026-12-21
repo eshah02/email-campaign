@@ -132,7 +132,14 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
       {viaOther && <p className="billing-note" role="note">{viaOther.sources.join(' and ')} already covers {plan.name}.</p>}
       <div className="billing-plan-action">
         {plan.comingSoon ? <p className="muted">Coming soon — not available to buy yet.</p>
-          : plan.company && kind === 'workspace' ? <><p className="muted">Bought from inside a company workspace.</p><a className="button button-secondary" href="#company">Open Company workspace</a></>
+          // A Company plan buys a new company. Offered here to the workspace Owner, like the other plans: Subscribe opens the
+          // company purchase wizard with this plan chosen, which collects the company's name, then runs the same Paddle
+          // checkout and error handling. Anyone can still buy from the Company workspace page, as before.
+          : plan.company && kind === 'workspace' ? (!enabled ? <p className="muted">Billing is not turned on yet.</p>
+            : !owner ? <p className="muted">Only the {noun} Owner can subscribe.</p>
+            : !(plan.available || (state?.onSale && plan.amount !== null)) ? <p className="muted">Not available to buy right now.</p>
+            : <><button className="button button-primary" disabled={!!busy} aria-label={`Subscribe to ${plan.name}`} onClick={() => { window.location.hash = `company?plan=${plan.product}`; }}>Subscribe</button>
+              <p className="muted billing-company-hint">Creates a new company: you name it next, then pay. To add a plan to a company you already have, <a href="#company">open the Company workspace</a>.</p></>)
           : mine ? <p className="muted">{subscriptionStatus(mine).note || 'You are subscribed to this plan.'}</p>
           : plan.company && live.some(s => s.product === 'COMPANY_STANDARD' || s.product === 'COMPANY_UNLIMITED') ? <p className="muted">To switch Company plans, use Change plan under My subscriptions.</p>
           : !enabled ? <p className="muted">Billing is not turned on yet.</p>
