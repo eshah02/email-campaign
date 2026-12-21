@@ -176,8 +176,8 @@ test('Company plan Subscribe opens the company purchase wizard with that plan ch
  await page.getByRole('button',{name:'Continue to secure payment'}).click();
  await expect.poll(()=>log.writes.length).toBeGreaterThan(0);
  expect(log.writes[0]).toEqual({path:'/api/company/purchase',body:{name:'Acme',product:'COMPANY_STANDARD',acceptTerms:true,legalVersion:'2026-12-20'}});
- const paddle=await page.evaluate(()=>{const p=(window as any).__paddle;return {env:p.env,opened:p.opened.map((o:any)=>o.transactionId)};});
- expect(paddle).toEqual({env:'sandbox',opened:[TXN_COMPANY]});
+ // The request is logged before the app has the reply, so wait for the overlay to open instead of reading it once.
+ await expect.poll(()=>page.evaluate(()=>{const p=(window as any).__paddle;return {env:p.env,opened:p.opened.map((o:any)=>o.transactionId)};}),{timeout:5000}).toEqual({env:'sandbox',opened:[TXN_COMPANY]});
  expect(log.errors).toEqual([]);
 });
 
