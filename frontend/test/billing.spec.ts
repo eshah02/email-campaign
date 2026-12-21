@@ -4,6 +4,7 @@ import {test,expect,type Page} from '@playwright/test';
 // No Paddle, no network: window.Paddle is a stub that records Checkout.open and reports the outcome the test chooses;
 // the portal answer is a same-origin URL recorded by the fixture.
 const TXN='txn_01hv8x0000000000000000qa01';
+const TXN_COMPANY='txn_01hv8x0000000000000000qa03';
 async function paddleStub(page:Page,outcome:'completed'|'closed'='completed'){
  await page.addInitScript(o=>{
   const w=window as any;w.__paddle={env:null,token:null,opened:[]};
@@ -23,7 +24,7 @@ const NONE={DOMAIN:{name:'Domain Sending',active:false,sources:[]},MANAGED:{name
 const sub=(over:any={})=>({id:'s1',product:'DOMAIN',name:'Domain Sending',status:'ACTIVE',currentPeriodEnd:'2027-02-15T00:00:00Z',cancelAtPeriodEnd:false,cancelAt:null,canceledAt:null,endedAt:null,latestInvoiceStatus:'paid',includes:['Google Sending'],paid:true,...over});
 const state=(over:any={})=>({billingEnabled:true,canManage:true,workspaceKind:'INDIVIDUAL',hasBillingAccount:false,purchasable:['GOOGLE','DOMAIN','COMPANY_STANDARD','COMPANY_UNLIMITED'],subscriptions:[],entitlements:{methods:NONE},...over});
 
-type Opts={invoices?:any[];paidAfterSync?:boolean;role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number};
+type Opts={invoices?:any[];paidAfterSync?:boolean;role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number;companyOnSale?:boolean};
 async function fixture(page:Page,o:Opts={}){
  const log={writes:[] as {path:string;body:any}[],errors:[] as string[]};let synced=false;
  page.on('pageerror',e=>log.errors.push(e.message));
@@ -68,7 +69,8 @@ async function fixture(page:Page,o:Opts={}){
   if(p==='/api/workspaces/ws1/segments')return ok([]);
   // Company
   const crole=o.companyRole;
-  if(p==='/api/company/context')return ok({enabled:true,isPlatformStaff:false,companies:crole?[{id:CID,name:'Acme',role:crole,isAdmin:crole!=='EDITOR',createdAt:'2026-12-01T00:00:00Z',access:ACCESS}]:[]});
+  if(p==='/api/company/purchase'&&m==='POST')return route.fulfill({status:201,json:{transactionId:TXN_COMPANY,environment:'sandbox',clientToken:'test_qa_client_token_fixture',companyId:CID}});
+  if(p==='/api/company/context')return ok({enabled:true,isPlatformStaff:false,onSale:!!o.companyOnSale,pending:[],companies:crole?[{id:CID,name:'Acme',role:crole,isAdmin:crole!=='EDITOR',createdAt:'2026-12-01T00:00:00Z',access:ACCESS}]:[]});
   if(crole&&p==='/api/company/'+CID)return ok({company:{id:CID,name:'Acme',createdAt:'2026-12-01T00:00:00Z'},profile:{legalName:'Acme Ltd',website:'',postalAddress:'1 Main Street',defaultReplyTo:'',version:1},me:{role:crole,isAdmin:crole!=='EDITOR',isOwner:crole==='OWNER'},access:ACCESS,counts:crole!=='EDITOR'?{members:o.companyMembers??7,seats:(o.companyMembers??7)+1,admins:1,domains:0}:undefined});
   if(crole&&p==='/api/company/'+CID+'/billing'&&m==='GET')return ok(o.companyBilling||state({canManage:crole==='OWNER',workspaceKind:'COMPANY'}));
   if(crole&&p==='/api/company/'+CID+'/billing/invoices')return ok({invoices:[]});
@@ -154,6 +156,59 @@ test('invoices list amounts and download the PDF of this workspace transaction',
  await row.getByRole('button',{name:'Download INV-0001 as PDF'}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).__opened)).toEqual(['https://invoices.example.test/qa-invoice.pdf']);
  expect(log.writes).toEqual([]);
+});
+
+test('Company plan Subscribe opens the company purchase wizard with that plan chosen, then the same Paddle checkout',async({page})=>{
+ await paddleStub(page);const log=await fixture(page,{companyOnSale:true});await page.goto('/#billing');
+ for(const name of ['Company Standard','Company Unlimited'])await expect(planCard(page,name).getByRole('button',{name:`Subscribe to ${name}`})).toBeEnabled();
+ await expect(planCard(page,'Company Standard').getByRole('link',{name:'open the Company workspace'})).toHaveAttribute('href','#company');
+ await planCard(page,'Company Standard').getByRole('button',{name:'Subscribe to Company Standard'}).click();
+ await expect(page).toHaveURL(/#company$/);
+ await expect(page.getByText('Step 1 of 4')).toBeVisible();
+ await page.getByLabel('Company name').fill('Acme');await page.getByRole('button',{name:'Continue'}).click();
+ await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText('Step 3 of 4')).toBeVisible();
+ await expect(page.getByRole('radio',{name:/Company Standard/})).toBeChecked();
+ await expect(page.getByRole('button',{name:'Continue'})).toBeEnabled();
+ await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByText(/Company Standard — \$50\.00 \/ month/)).toBeVisible();
+ await page.getByLabel(/I agree to the Terms of Service/).check();
+ await page.getByRole('button',{name:'Continue to secure payment'}).click();
+ await expect.poll(()=>log.writes.length).toBeGreaterThan(0);
+ expect(log.writes[0]).toEqual({path:'/api/company/purchase',body:{name:'Acme',product:'COMPANY_STANDARD',acceptTerms:true,legalVersion:'2026-12-20'}});
+ const paddle=await page.evaluate(()=>{const p=(window as any).__paddle;return {env:p.env,opened:p.opened.map((o:any)=>o.transactionId)};});
+ expect(paddle).toEqual({env:'sandbox',opened:[TXN_COMPANY]});
+ expect(log.errors).toEqual([]);
+});
+
+test('Company Unlimited Subscribe preselects Company Unlimited; reopening the Company page later does not reopen the wizard',async({page})=>{
+ const log=await fixture(page,{companyOnSale:true});await page.goto('/#billing');
+ await planCard(page,'Company Unlimited').getByRole('button',{name:'Subscribe to Company Unlimited'}).click();
+ await page.getByLabel('Company name').fill('Beta');await page.getByRole('button',{name:'Continue'}).click();await page.getByRole('button',{name:'Continue'}).click();
+ await expect(page.getByRole('radio',{name:/Company Unlimited/})).toBeChecked();
+ await expect(page.getByRole('radio',{name:/Company Standard/})).not.toBeChecked();
+ await page.getByRole('button',{name:'Back'}).click();await page.getByRole('button',{name:'Back'}).click();await page.getByRole('button',{name:'Cancel'}).click();
+ await page.getByRole('button',{name:'Plans & billing'}).click();await expect(page.getByRole('heading',{name:'Plans & billing'})).toBeVisible();
+ await page.getByRole('button',{name:'Company Campaign Sending'}).click();
+ await expect(page.getByRole('button',{name:'Choose a Company plan'})).toBeVisible();
+ await expect(page.getByText('Step 1 of 4')).toHaveCount(0);
+ expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
+});
+
+test('an existing company Owner can still buy another company from Plans & billing, and Cancel returns to their company',async({page})=>{
+ const log=await fixture(page,{companyRole:'OWNER',companyOnSale:true});await page.goto('/#billing');
+ await planCard(page,'Company Unlimited').getByRole('button',{name:'Subscribe to Company Unlimited'}).click();
+ await expect(page.getByText('Step 1 of 4')).toBeVisible();
+ await page.getByRole('button',{name:'Cancel'}).click();
+ await expect(page.getByText('Step 1 of 4')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Company settings'})).toBeVisible();
+ expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
+});
+
+test('Company plan cards follow the same rules: no Subscribe when billing is off or the plan is not on sale',async({page})=>{
+ await fixture(page,{billing:state({canManage:true,onSale:false,billingEnabled:false})});await page.goto('/#billing');
+ await expect(planCard(page,'Company Standard').getByRole('button')).toHaveCount(0);
+ await expect(planCard(page,'Company Standard')).toContainText('Billing is not turned on yet.');
 });
 
 test('Admin sees plans but no buy or manage buttons',async({page})=>{

@@ -17,7 +17,7 @@ import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
 import { ContactsView } from './contacts';
 import { BillingView } from '../billing/billing-view';
-import { planPrice, type Plan } from '../billing/billing-core';
+import { billingErrorText, planPrice, type Plan } from '../billing/billing-core';
 import { openPaddleCheckout, type PaddleSetup } from '../billing/paddle';
 import { LEGAL_VERSION } from '../../lib/legal';
 import { LegalLinks } from '../legal/legal-layout';
@@ -48,11 +48,17 @@ type Grant = { id: string; companyId: string; companyName: string; reason: strin
 const STORAGE_KEY = 'emailgenz.company.active';
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 
-export function CompanyModule({ onExit, checkout }: { onExit?: () => void; checkout?: string }) {
+export function CompanyModule({ onExit, checkout, plan, onPlanUsed }: { onExit?: () => void; checkout?: string; plan?: { product: string } | null; onPlanUsed?: () => void }) {
   const [context, setContext] = useState<Context | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeId, setActiveId] = useState('');
   const [wizard, setWizard] = useState(false);
+  const [requestedProduct, setRequestedProduct] = useState('');
+  // Subscribe on a Company plan card (Plans & billing) opens the purchase wizard with that plan already chosen. The
+  // request is taken once, so coming back to this page later does not reopen the wizard.
+  useEffect(() => { if (!plan?.product) return; setRequestedProduct(plan.product); setWizard(true); onPlanUsed?.(); }, [plan, onPlanUsed]);
+  /** Opened without a plan (Choose a plan, New company): nothing is preselected. */
+  const openWizard = () => { setRequestedProduct(''); setWizard(true); };
   const [notice, setNotice] = useState('');
   const [joining, setJoining] = useState(false);
   const joined = async (id: string) => { setJoining(false); setWizard(false); setNotice(copy.join.joined); await load(id); };
@@ -78,15 +84,15 @@ export function CompanyModule({ onExit, checkout }: { onExit?: () => void; check
   const waiting = pending.length > 0 && <PendingPurchases pending={pending} checkout={checkout} onReady={async (id, name) => { setNotice(copy.pending.ready(name)); await load(id); }} onRecheck={() => load()} />;
 
   if (wizard || !context.companies.length) {
-    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} onSale={!!context.onSale} /><JoinCompany onJoined={joined} /></>;
-    return <CreateCompanyWizard onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} onPurchased={async () => { setWizard(false); window.location.hash = 'company?checkout=success'; await load(); }} />;
+    if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={openWizard} staff={context.isPlatformStaff} onSale={!!context.onSale} /><JoinCompany onJoined={joined} /></>;
+    return <CreateCompanyWizard initialProduct={requestedProduct} onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} onPurchased={async () => { setWizard(false); window.location.hash = 'company?checkout=success'; await load(); }} />;
   }
 
   return <section className="company-module" aria-labelledby="company-title">
     {notice && <div className="flash-message flash-success" role="status">{notice}<button aria-label={copy.close} onClick={() => setNotice('')}><Icon name="close" /></button></div>}
     <div className="company-topline">
       {context.companies.length > 1 ? <label className="company-switcher">{copy.switcher.label}<select aria-label={copy.switcher.choose} value={activeId} onChange={e => setActiveId(e.target.value)}>{context.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label> : <span />}
-      <div className="company-actions"><button className="button button-ghost" aria-expanded={joining} onClick={() => setJoining(j => !j)}>{copy.join.title}</button><button className="button button-ghost" onClick={() => setWizard(true)}><Icon name="plus" />{copy.switcher.newCompany}</button></div>
+      <div className="company-actions"><button className="button button-ghost" aria-expanded={joining} onClick={() => setJoining(j => !j)}>{copy.join.title}</button><button className="button button-ghost" onClick={openWizard}><Icon name="plus" />{copy.switcher.newCompany}</button></div>
     </div>
     {waiting}
     {joining && <JoinCompany onJoined={joined} />}
@@ -184,10 +190,10 @@ function Field({ id, label, help, children }: { id: string; label: string; help?
   return <div className="company-field"><label htmlFor={id}>{label}</label>{children}{help && <small id={id + '-help'}>{help}</small>}</div>;
 }
 
-export function CreateCompanyWizard({ onCancel, onCreated, onPurchased, onSale = false, canCreateDirectly = false }: { onCancel: () => void; onCreated: (id: string, name: string) => void; onPurchased?: () => void; onSale?: boolean; canCreateDirectly?: boolean }) {
+export function CreateCompanyWizard({ onCancel, onCreated, onPurchased, onSale = false, canCreateDirectly = false, initialProduct = '' }: { onCancel: () => void; onCreated: (id: string, name: string) => void; onPurchased?: () => void; onSale?: boolean; canCreateDirectly?: boolean; initialProduct?: string }) {
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({ name: '', legalName: '', website: '', postalAddress: '', defaultReplyTo: '' });
-  const [product, setProduct] = useState('');
+  const [product, setProduct] = useState(initialProduct);
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -196,7 +202,12 @@ export function CreateCompanyWizard({ onCancel, onCreated, onPurchased, onSale =
   const total = copy.wizard.steps.length;
   const PLAN_STEP = 3;
   useEffect(() => {
-    companyApi<{ plans: Plan[] }>('/billing/plans').then(r => setPlans(r.plans.filter(p => p.company && !p.comingSoon))).catch(e => { setPlans([]); setError(errorText(e)); });
+    companyApi<{ plans: Plan[] }>('/billing/plans').then(r => {
+      const list = r.plans.filter(p => p.company && !p.comingSoon);
+      setPlans(list);
+      // A plan chosen on the Plans & billing page is kept only if it is a Company plan on offer.
+      setProduct(current => list.some(p => p.product === current) ? current : '');
+    }).catch(e => { setPlans([]); setError(billingErrorText(e, 'company')); });
   }, []);
   const chosen = plans?.find(p => p.product === product) || null;
   const details = () => Object.fromEntries(Object.entries(form).filter(([, v]) => v.trim()));
@@ -214,7 +225,7 @@ export function CreateCompanyWizard({ onCancel, onCreated, onPurchased, onSale =
       if (outcome === 'closed') { setError(copy.wizard.payClosed); setBusy(false); return; }
       setBusy(false);
       onPurchased?.();
-    } catch (err) { setError(errorText(err)); setBusy(false); }
+    } catch (err) { setError(billingErrorText(err, 'company')); setBusy(false); }
   }
   async function createDirectly() {
     setBusy(true); setError('');

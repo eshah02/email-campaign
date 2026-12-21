@@ -152,6 +152,10 @@ export default function CampaignDashboard() {
   const [accountMenu, setAccountMenu] = useState(false);
   // After a checkout the app moves to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
   const [checkout, setCheckout] = useState('');
+  // '#company?plan=COMPANY_STANDARD|COMPANY_UNLIMITED' (Subscribe on a Company plan card) opens the company purchase
+  // wizard with that plan chosen. A new object per navigation, so the same plan can be requested again.
+  const [companyPlan, setCompanyPlan] = useState<{ product: string } | null>(null);
+  const clearCompanyPlan = useCallback(() => setCompanyPlan(null), []);
 
   const workspace = useMemo(() => workspaces.find(item => item.workspace.id === active), [workspaces, active]);
   const canImport = ['OWNER', 'ADMIN', 'CAMPAIGN_MANAGER'].includes(workspace?.role || '');
@@ -161,7 +165,7 @@ export default function CampaignDashboard() {
 
   useEffect(() => {
     const params=new URLSearchParams(window.location.search);if(params.has('postmaster_workspace'))setPostmasterWorkspace(params.get('postmaster_workspace')||'');if(params.has('google_result')){setGoogleReturn({result:params.get('google_result')||'',workspace:params.get('google_workspace')||''});window.history.replaceState(null,'',window.location.pathname+window.location.hash);}
-    const sync = () => { const [name, query = ''] = window.location.hash.slice(1).split('?'), route = routeAliases[name] || name; const result = new URLSearchParams(query).get('checkout'); if (routes.has(route)) { setCheckout(result === 'success' || result === 'cancelled' ? result : ''); setPage(route); } };
+    const sync = () => { const [name, query = ''] = window.location.hash.slice(1).split('?'), route = routeAliases[name] || name; const result = new URLSearchParams(query).get('checkout'), plan = new URLSearchParams(query).get('plan'); if (routes.has(route)) { setCheckout(result === 'success' || result === 'cancelled' ? result : ''); if (route === 'company' && (plan === 'COMPANY_STANDARD' || plan === 'COMPANY_UNLIMITED')) setCompanyPlan({ product: plan }); setPage(route); } };
     sync(); window.addEventListener('hashchange', sync); return () => window.removeEventListener('hashchange',sync);
   }, []);
   useEffect(() => { if (page !== 'overview' || window.location.hash) window.history.replaceState(null,'',`#${page}`); }, [page]);
@@ -420,7 +424,7 @@ export default function CampaignDashboard() {
   if (!workspace && page === 'company') return <main className="company-standalone">
     <div className="company-standalone-bar"><BrandLogo variant="horizontal" size="md"/><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
     <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
-    <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>
+    <CompanyModule checkout={checkout} plan={companyPlan} onPlanUsed={clearCompanyPlan} onExit={() => changePage('overview')}/>
   </main>;
 
   if (!workspace) return <main className="auth-screen">
@@ -474,7 +478,7 @@ export default function CampaignDashboard() {
       <main className="page-content">
         <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
         {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
-        {page === 'company' && <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>}
+        {page === 'company' && <CompanyModule checkout={checkout} plan={companyPlan} onPlanUsed={clearCompanyPlan} onExit={() => changePage('overview')}/>}
         {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage domains, sender identities, sending methods, and delivery health.' : page === 'billing' ? 'Choose a plan, see what is included, and manage your subscriptions.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
           {page === 'contacts' && canEdit && <button className="button button-primary" onClick={() => { setEditing(null); setModal('contact'); }}><Icon name="plus" />Add contact</button>}
         </div>}
