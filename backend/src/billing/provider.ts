@@ -49,9 +49,12 @@ export function clientToken(env: NodeJS.ProcessEnv = process.env): string | null
   return CLIENT_TOKEN[mode].test(v) ? v : null;
 }
 
+// Paddle documents only the pdl_ntfset_ prefix of a destination's secret key, not its character set, and real keys
+// can contain + / = . So after the prefix any printable ASCII character is accepted; spaces, control characters and
+// non-ASCII (signs of a damaged paste) are refused. The key is used as-is for the HMAC, never decoded.
 export function webhookSecret(env: NodeJS.ProcessEnv = process.env): string | null {
   const v = (env.PADDLE_WEBHOOK_SECRET || '').trim();
-  return /^pdl_ntfset_[A-Za-z0-9_]{10,300}$/.test(v) ? v : null;
+  return /^pdl_ntfset_[\x21-\x7E]{10,300}$/.test(v) ? v : null;
 }
 
 /** Public HTTPS origin used for the webhook URL check and the default payment link (loopback HTTP only outside production). */

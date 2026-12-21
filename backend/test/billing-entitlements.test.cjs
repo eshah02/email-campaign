@@ -134,7 +134,13 @@ test('client token prefix must match the environment; webhook secret format is c
   assert.equal(P.clientToken({PADDLE_CLIENT_TOKEN:'test_abcdef0123456789'}),null,'no environment: no token');
   for(const bad of ['test_short','test_abc-def0123456789','pdl_sdbx_apikey_abcdefghijkl',''])assert.equal(P.clientToken({...sbx,PADDLE_CLIENT_TOKEN:bad}),null,bad);
   assert.equal(P.webhookSecret({PADDLE_WEBHOOK_SECRET:'pdl_ntfset_'+'x'.repeat(24)}),'pdl_ntfset_'+'x'.repeat(24));
-  for(const bad of ['','whsec_'+'x'.repeat(24),'pdl_ntfset_short','pdl_ntfset_'+'x'.repeat(20)+'-!'])assert.equal(P.webhookSecret({PADDLE_WEBHOOK_SECRET:bad}),null,bad);
+  // Paddle documents only the prefix: real keys can contain + / = and other printable ASCII.
+  for(const good of ['pdl_ntfset_'+'a'.repeat(26)+'_'+'Ab3+'.repeat(8),'pdl_ntfset_'+'x'.repeat(20)+'+/=','pdl_ntfset_'+'x'.repeat(20)+'-!'])assert.equal(P.webhookSecret({PADDLE_WEBHOOK_SECRET:good}),good,good);
+  assert.equal(P.webhookSecret({PADDLE_WEBHOOK_SECRET:'  pdl_ntfset_'+'x'.repeat(20)+'+=\n'}),'pdl_ntfset_'+'x'.repeat(20)+'+=','surrounding whitespace is trimmed');
+  for(const bad of ['','whsec_'+'x'.repeat(24),'ntfset_'+'x'.repeat(26),'pdl_ntfset_short','pdl_ntfset_'+'x'.repeat(301),
+    'pdl_ntfset_'+'x'.repeat(10)+' '+'x'.repeat(10),'pdl_ntfset_'+'x'.repeat(10)+'\t'+'x'.repeat(10),'pdl_ntfset_'+'x'.repeat(10)+'\n'+'x'.repeat(10),
+    'pdl_ntfset_'+'x'.repeat(10)+'\u0000'+'x'.repeat(10),'pdl_ntfset_'+'x'.repeat(10)+'\u007f'+'x'.repeat(10),'pdl_ntfset_'+'x'.repeat(10)+' '+'x'.repeat(10),
+    'pdl_ntfset_'+'x'.repeat(10)+'​'+'x'.repeat(10),'pdl_ntfset_'+'x'.repeat(10)+'é'+'x'.repeat(10)])assert.equal(P.webhookSecret({PADDLE_WEBHOOK_SECRET:bad}),null,JSON.stringify(bad));
 });
 test('Paddle status mapping: only active and trialing are paid statuses',()=>{
   const m={active:'ACTIVE',trialing:'TRIALING',past_due:'PAST_DUE',paused:'UNPAID',canceled:'CANCELED',something_new:'INCOMPLETE',unpaid:'INCOMPLETE'};
@@ -146,6 +152,9 @@ test('Paddle-Signature: valid accepted; invalid, tampered, wrong-secret, expired
   const h1=(key,ts,raw=body)=>createHmac('sha256',key).update(ts+':').update(raw).digest('hex');
   const ts=String(now);
   assert.equal(P.verifyPaddleSignature(body,`ts=${ts};h1=${h1(secret,ts)}`,secret,now),true,'valid');
+  const special='pdl_ntfset_'+'a'.repeat(26)+'_'+'Ab3+/='.repeat(5)+'xy';
+  assert.equal(P.verifyPaddleSignature(body,`ts=${ts};h1=${h1(special,ts)}`,special,now),true,'secret with + / = is used as-is');
+  assert.equal(P.verifyPaddleSignature(body,`ts=${ts};h1=${h1(special.replace(/\+/g,' '),ts)}`,special,now),false,'a damaged copy of that secret fails');
   assert.equal(P.verifyPaddleSignature(body,`ts=${ts};h1=${'0'.repeat(64)}`,secret,now),false,'invalid');
   assert.equal(P.verifyPaddleSignature(Buffer.from(body.toString().replace('updated','canceled')),`ts=${ts};h1=${h1(secret,ts)}`,secret,now),false,'tampered body');
   assert.equal(P.verifyPaddleSignature(body,`ts=${ts};h1=${h1(other,ts)}`,secret,now),false,'wrong secret');

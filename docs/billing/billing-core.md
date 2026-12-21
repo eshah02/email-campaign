@@ -314,7 +314,7 @@ Values are never committed or shared in chat. Everything below is set in the Rai
 | `PADDLE_ENVIRONMENT` | Which Paddle environment the credentials belong to. | `sandbox` | `production` | Yes | No |
 | `PADDLE_API_KEY` | Server-side Paddle API key. | `pdl_sdbx_apikey_…` | `pdl_live_apikey_…` | Yes | **Secret** |
 | `PADDLE_CLIENT_TOKEN` | Client-side token for Paddle.js. | `test_…` | `live_…` | Yes | Public by design |
-| `PADDLE_WEBHOOK_SECRET` | Secret key of the notification destination; verifies signatures. | `pdl_ntfset_…` | `pdl_ntfset_…` (the live destination's own secret) | Yes | **Secret** |
+| `PADDLE_WEBHOOK_SECRET` | Secret key of the notification destination; verifies signatures. Paddle documents only the `pdl_ntfset_` prefix, so any printable ASCII after it is accepted, including `+`, `/` and `=`; spaces, control characters and non-ASCII are refused. Copy it unchanged: it is used as-is, never decoded. | `pdl_ntfset_…` | `pdl_ntfset_…` (the live destination's own secret) | Yes | **Secret** |
 | `PADDLE_PRICE_GOOGLE`, `PADDLE_PRICE_DOMAIN`, `PADDLE_PRICE_COMPANY_STANDARD`, `PADDLE_PRICE_COMPANY_UNLIMITED` | Paddle price IDs of the four purchasable plans. | `pri_…` of the sandbox monthly USD prices: $10, $20, $50, $100 | `pri_…` of the live prices | Yes (all four) | No |
 | `PADDLE_PRICE_MANAGED` | Price ID for Managed Sending. | Leave unset until PR3 | Leave unset until PR3 | No | No |
 | `APP_PUBLIC_URL` | Public HTTPS origin of the app, no path, for example `https://email-campaign-os.vercel.app`. Used for the webhook URL check and the default payment link. | The public origin | The public origin | Yes | No |
