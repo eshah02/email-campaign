@@ -17,7 +17,10 @@ import { ActivityView, JoinCompany, PeopleView, PolicyView } from './employees';
 import { CampaignsView, ListsView } from './campaigns';
 import { ContactsView } from './contacts';
 import { BillingView } from '../billing/billing-view';
-import { planPrice, safeRedirect, type Plan } from '../billing/billing-core';
+import { planPrice, type Plan } from '../billing/billing-core';
+import { openPaddleCheckout, type PaddleSetup } from '../billing/paddle';
+import { LEGAL_VERSION } from '../../lib/legal';
+import { LegalLinks } from '../legal/legal-layout';
 import { AdminOverview, AuditView, EmployeeOverview, ReportsView } from './insights';
 
 export type CompanyAccess = { active: boolean; source: 'NONE' | 'INTERNAL_PREVIEW' | 'PLAN'; features: string[]; maxEmployees: number | null; maxDomains: number | null; dailySendLimit: number | null; monthlySendLimit: number | null; expiresAt: string | null };
@@ -76,7 +79,7 @@ export function CompanyModule({ onExit, checkout }: { onExit?: () => void; check
 
   if (wizard || !context.companies.length) {
     if (!wizard) return <>{notice && <div className="flash-message flash-success" role="status">{notice}</div>}{waiting}<Landing onStart={() => setWizard(true)} staff={context.isPlatformStaff} onSale={!!context.onSale} /><JoinCompany onJoined={joined} /></>;
-    return <CreateCompanyWizard onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} />;
+    return <CreateCompanyWizard onSale={!!context.onSale} canCreateDirectly={!!context.canCreateDirectly} onCancel={() => setWizard(false)} onCreated={async (id, name) => { setWizard(false); setNotice(copy.wizard.created(name)); await load(id); }} onPurchased={async () => { setWizard(false); window.location.hash = 'company?checkout=success'; await load(); }} />;
   }
 
   return <section className="company-module" aria-labelledby="company-title">
@@ -181,13 +184,14 @@ function Field({ id, label, help, children }: { id: string; label: string; help?
   return <div className="company-field"><label htmlFor={id}>{label}</label>{children}{help && <small id={id + '-help'}>{help}</small>}</div>;
 }
 
-export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCreateDirectly = false }: { onCancel: () => void; onCreated: (id: string, name: string) => void; onSale?: boolean; canCreateDirectly?: boolean }) {
+export function CreateCompanyWizard({ onCancel, onCreated, onPurchased, onSale = false, canCreateDirectly = false }: { onCancel: () => void; onCreated: (id: string, name: string) => void; onPurchased?: () => void; onSale?: boolean; canCreateDirectly?: boolean }) {
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({ name: '', legalName: '', website: '', postalAddress: '', defaultReplyTo: '' });
   const [product, setProduct] = useState('');
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [key]: e.target.value }));
   const total = copy.wizard.steps.length;
   const PLAN_STEP = 3;
@@ -203,10 +207,13 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
     setBusy(true);
     try {
       // The company is created by the server only after the payment provider confirms the payment; the buyer then becomes its Owner.
-      const result = await companyApi<{ url?: string }>('/company/purchase', send('POST', { ...details(), product }));
-      const target = safeRedirect(result.url);
-      if (!target) throw new Error(copy.wizard.payFailed);
-      window.location.assign(target);
+      const result = await companyApi<PaddleSetup & { companyId?: string }>('/company/purchase', send('POST', { ...details(), product, acceptTerms: true, legalVersion: LEGAL_VERSION }));
+      if (!result.transactionId) throw new Error(copy.wizard.payFailed);
+      const outcome = await openPaddleCheckout(result);
+      if (outcome === 'error') throw new Error(copy.wizard.payFailed);
+      if (outcome === 'closed') { setError(copy.wizard.payClosed); setBusy(false); return; }
+      setBusy(false);
+      onPurchased?.();
     } catch (err) { setError(errorText(err)); setBusy(false); }
   }
   async function createDirectly() {
@@ -216,7 +223,7 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
       onCreated(result.company.id, result.company.name);
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
-  const blocked = busy || (step === 1 && !form.name.trim()) || (step === PLAN_STEP && !product) || (step === total && (!onSale || !product));
+  const blocked = busy || (step === 1 && !form.name.trim()) || (step === PLAN_STEP && !product) || (step === total && (!onSale || !product || !accepted));
 
   return <section className="panel company-panel company-wizard" aria-labelledby="company-wizard-title">
     <p className="eyebrow">{copy.wizard.stepOf(step, total)}</p>
@@ -244,7 +251,9 @@ export function CreateCompanyWizard({ onCancel, onCreated, onSale = false, canCr
         <dt>{copy.settings.address}</dt><dd>{form.postalAddress || copy.wizard.notProvided}</dd>
         <dt>{copy.settings.replyTo}</dt><dd>{form.defaultReplyTo || copy.wizard.notProvided}</dd>
         <dt>{copy.wizard.planChosen}</dt><dd>{chosen ? `${chosen.name} — ${planLine(chosen)}` : copy.wizard.notProvided}</dd>
-      </dl>{!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}</div>}
+      </dl>{!onSale && <p className="muted" role="note">{copy.wizard.notOnSale}</p>}
+        {onSale && <label className="billing-terms"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} /> <span>{copy.wizard.acceptTerms}</span></label>}
+        {onSale && <LegalLinks />}</div>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="company-actions">
         {step > 1 ? <button type="button" className="button button-secondary" onClick={() => { setError(''); setStep(step - 1); }}>{copy.wizard.back}</button> : <button type="button" className="button button-secondary" onClick={onCancel}>{copy.cancel}</button>}

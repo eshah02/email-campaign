@@ -1,5 +1,5 @@
 import { activationState, developmentProcess } from './activation';
-import { liveModeAllowed, stripeKeyMode } from './stripe-client';
+import { usableMode } from './provider';
 import { BILLING_PRODUCTS, COMPANY_PRODUCTS, METHOD_PLAN, PLANS, SENDING_METHODS, sendingCaps, type BillingProduct, type SendingMethod } from './catalog';
 
 // Entitlements are calculated from subscription rows at every check and are never stored. Each sending method
@@ -17,6 +17,7 @@ export type SubscriptionRow = {
   cancelAtPeriodEnd?: boolean;
   cancelAt?: Date | null;
   livemode?: boolean;
+  provider?: string;
 };
 
 export type EntitlementSource = { kind: 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS'; product: BillingProduct | null; subscriptionId: string | null };
@@ -27,7 +28,7 @@ export type BillingEntitlements = {
   company: { active: boolean; tier: BillingProduct | null; memberLimit: number | null; subscriptionId: string | null };
 };
 
-/** Renewal grace (M1): Stripe renews a subscription at its period end and reports it by webhook moments later.
+/** Renewal grace (M1): Paddle renews a subscription at its period end and reports it by webhook moments later.
  *  An ACTIVE or TRIALING subscription that is set to renew keeps access for at most this long after its stored
  *  period end, so a delayed webhook does not pause running campaigns. It never applies to anything else. */
 export const RENEWAL_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -74,19 +75,21 @@ export function calculateEntitlements(subs: SubscriptionRow[], now = new Date())
   };
 }
 
-const ROW_SELECT = { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true, livemode: true } as const;
+const ROW_SELECT = { id: true, product: true, status: true, currentPeriodEnd: true, endedAt: true, cancelAtPeriodEnd: true, cancelAt: true, livemode: true, provider: true } as const;
 
-/** Test and live mode never mix. A test-mode subscription (Stripe livemode=false) grants access only while billing
- *  runs in Stripe test mode (a test key, BILLING_LIVE_MODE not true). Once a live key is set, or with no usable key,
- *  no test-mode subscription counts, whoever bought it. Live-mode subscriptions always count (subject to their
- *  status). No user allowlist is involved. The development-only override (no enforcement) keeps every row. */
+/** Sandbox and live never mix. A sandbox subscription (livemode=false) grants access only while billing runs in the
+ *  Paddle sandbox (PADDLE_ENVIRONMENT=sandbox, BILLING_LIVE_MODE not true). Once production is configured, or with
+ *  no usable setup, no sandbox subscription counts, whoever bought it. Production subscriptions always count (subject
+ *  to their status). No user allowlist is involved. The development-only override (no enforcement) keeps every row. */
 export function testModeBilling(env: NodeJS.ProcessEnv = process.env): boolean {
-  return stripeKeyMode(env) === 'TEST' && !liveModeAllowed(env);
+  return usableMode(env) === 'TEST';
 }
 
 export function honouredSubscriptions<T extends SubscriptionRow>(rows: T[], env: NodeJS.ProcessEnv = process.env): T[] {
-  if (!billingEnforced(env) || testModeBilling(env)) return rows;
-  return rows.filter(r => r.livemode === true);
+  if (!billingEnforced(env)) return rows;
+  // Only rows written from Paddle count; rows left from the retired Stripe integration grant nothing.
+  const paddle = rows.filter(r => r.provider === 'PADDLE');
+  return testModeBilling(env) ? paddle : paddle.filter(r => r.livemode === true);
 }
 
 /** May a test-mode purchase create a company (and make its purchaser the Owner)? Same rule as above. */

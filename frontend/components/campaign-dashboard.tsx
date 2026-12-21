@@ -23,9 +23,11 @@ import { SendingDashboard } from './sending/sending-dashboard';
 import { MemberAdmin } from './members/member-admin';
 import { CompanyModule } from './company/company-module';
 import { BillingPage } from './billing/billing-page';
+import { LegalAcceptanceBanner, type LegalState } from './legal/legal-banner';
+import { LegalLinks } from './legal/legal-layout';
 import { copy as companyCopy } from './company/copy';
 
-type User = { id: string; email: string; displayName: string | null };
+type User = { id: string; email: string; displayName: string | null; legal?: LegalState };
 type Membership = { role: string; workspace: { id: string; name: string; slug: string; kind?: 'INDIVIDUAL' | 'COMPANY' } };
 type Member = { id: string; role: string; status: string; user: User };
 type ContactTag = { tag: { id: string; name: string; color: string } };
@@ -148,7 +150,7 @@ export default function CampaignDashboard() {
   const [suppressionReason, setSuppressionReason] = useState('manual');
   const [workspaceRole, setWorkspaceRole] = useState('');
   const [accountMenu, setAccountMenu] = useState(false);
-  // Stripe returns to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
+  // After a checkout the app moves to '#billing?checkout=success|cancelled' (or '#company?...'); the query is kept here because the hash is rewritten to the bare page id.
   const [checkout, setCheckout] = useState('');
 
   const workspace = useMemo(() => workspaces.find(item => item.workspace.id === active), [workspaces, active]);
@@ -417,6 +419,7 @@ export default function CampaignDashboard() {
 
   if (!workspace && page === 'company') return <main className="company-standalone">
     <div className="company-standalone-bar"><BrandLogo variant="horizontal" size="md"/><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
+    <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
     <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>
   </main>;
 
@@ -469,6 +472,7 @@ export default function CampaignDashboard() {
       </header>
       {(error || notice) && <div className={`flash-message ${error ? 'flash-error' : 'flash-success'}`} role={error ? 'alert' : 'status'}>{error || notice}<button aria-label="Dismiss message" onClick={() => { setError(''); setNotice(''); }}><Icon name="close" /></button></div>}
       <main className="page-content">
+        <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
         {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
         {page === 'company' && <CompanyModule checkout={checkout} onExit={() => changePage('overview')}/>}
         {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage domains, sender identities, sending methods, and delivery health.' : page === 'billing' ? 'Choose a plan, see what is included, and manage your subscriptions.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
@@ -547,7 +551,7 @@ export default function CampaignDashboard() {
 
         {['analytics','deliverability','reputation','alerts'].includes(page)&&<AnalyticsDashboard key={active+':'+page} workspaceId={active} role={workspace.role} view={page as 'analytics'|'deliverability'|'reputation'|'alerts'} onNavigate={changePage} onCampaign={id=>{setOnboardingCampaign({workspace:active,id});changePage('campaigns');}}/>}
       </main>
-      <footer className="app-footer"><span>{BRAND.name} <i>·</i> Audience workspace</span><span>External sending requires explicit configuration.</span></footer>
+      <footer className="app-footer"><span>{BRAND.name} <i>·</i> Audience workspace</span><span>External sending requires explicit configuration.</span><LegalLinks className="legal-links app-legal"/></footer>
     </div>
 
     {modal && <Dialog onClose={() => { if (!formBusy) { setModal(''); setEditing(null); } }}>

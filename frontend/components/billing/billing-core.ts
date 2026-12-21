@@ -4,9 +4,11 @@ export type Plan = { product: Product; name: string; summary: string; company: b
 export type SourceKind = 'STANDALONE' | 'INCLUDED' | 'EARLY_ACCESS';
 export type MethodEntitlement = { name: string; active: boolean; sources: { kind: SourceKind; product?: string; plan?: string }[] };
 export type Entitlements = { methods: Partial<Record<'DOMAIN' | 'MANAGED' | 'GOOGLE', MethodEntitlement>>; company?: { active: boolean; tier?: string | null; memberLimit?: number | null } };
-export type Subscription = { id: string; product: Product; name: string; status: 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELED' | 'UNPAID' | 'INCOMPLETE'; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; cancelAt: string | null; canceledAt: string | null; endedAt: string | null; latestInvoiceStatus: string | null; includes: string[]; paid: boolean };
+export type Subscription = { id: string; product: Product; name: string; status: 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELED' | 'UNPAID' | 'INCOMPLETE'; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; cancelAt: string | null; canceledAt: string | null; endedAt: string | null; latestInvoiceStatus: string | null; includes: string[]; paid: boolean; nextBilledAt?: string | null; actions?: string[] };
 export type BillingState = { billingEnabled: boolean; enforcement?: { enforced: boolean; overrideRefused?: boolean }; canManage: boolean; workspaceKind?: string; hasBillingAccount: boolean; onSale?: boolean; purchasable: string[]; subscriptions: Subscription[]; entitlements: Entitlements };
-export type Invoice = { id: string; number: string | null; status: string; created: string | number | null; amountDue: number | null; amountPaid: number | null; currency: string | null; periodEnd: string | number | null; description: string | null; hostedInvoiceUrl: string | null; pdfUrl: string | null };
+/** One Paddle transaction of this workspace's subscriptions (first payment, renewal or plan-change charge). */
+export type Invoice = { id: string; number: string | null; status: string; created: string | number | null; amount: number | null; currency: string | null; periodStart?: string | null; periodEnd: string | number | null; description: string | null; origin?: string | null; invoiceAvailable: boolean };
+export type PlanChangePreview = { preview: true; product: Product; upgrade: boolean; currency: string; chargeNow: number; nextAmount: number | null; nextBilledAt: string | null };
 
 export const PRODUCT_NAMES: Record<string, string> = { GOOGLE: 'Google Sending', DOMAIN: 'Domain Sending', MANAGED: 'Managed Sending', COMPANY_STANDARD: 'Company Standard', COMPANY_UNLIMITED: 'Company Unlimited' };
 /** Product codes whose failure means "no subscription covers this sending method". */
@@ -33,11 +35,10 @@ export function fmtDate(value: string | number | null | undefined): string {
   return date ? date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
 }
 export const safeLink = (url: string | null | undefined) => (url && /^https:\/\//i.test(url) ? url : null);
-/** Only follow checkout/portal URLs that are https (or this site, which tests and local development use). */
+/** Only follow links to Paddle's own pages (customer portal) over https, or to this site. */
 export function safeRedirect(url: unknown): string | null {
   if (typeof url !== 'string') return null;
-  // Only the payment provider's own checkout and portal pages (or this site) are followed.
-  try { const parsed = new URL(url, window.location.origin); return parsed.origin === window.location.origin || parsed.protocol === 'https:' && ['checkout.stripe.com', 'billing.stripe.com'].includes(parsed.hostname) ? parsed.toString() : null; } catch { return null; }
+  try { const parsed = new URL(url, window.location.origin); return parsed.origin === window.location.origin || parsed.protocol === 'https:' && !parsed.username && !parsed.password && (parsed.hostname === 'paddle.com' || parsed.hostname.endsWith('.paddle.com')) ? parsed.toString() : null; } catch { return null; }
 }
 
 export function sourceLabel(source: { kind: SourceKind; product?: string; plan?: string }): string {
@@ -79,6 +80,10 @@ const ERROR_TEXT: Record<string, string> = {
   PLAN_PRICE_NOT_CONFIGURED: 'This plan’s price has not been set up yet. Please try again later or contact support.',
   BILLING_DISABLED: 'Billing is not turned on for this platform yet.',
   BILLING_NOT_CONFIGURED: 'Billing is not fully set up yet. Please contact support.',
+  BILLING_NOT_READY: 'Plans are not on sale yet. Please check back soon.',
+  BILLING_PROVIDER_UNAVAILABLE: 'Billing could not be reached right now. Please try again shortly.',
+  PAYMENT_IN_PROGRESS: 'A payment for this plan is already being processed. Wait a minute, then select Refresh billing.',
+  CHECKOUT_IN_PROGRESS: 'Checkout is already being opened. Please wait a moment.',
 };
 export function billingErrorText(error: unknown, ownerNoun: string): string {
   const code = (error as { code?: string } | null)?.code;

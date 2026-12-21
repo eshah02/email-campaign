@@ -10,6 +10,11 @@ const CID='11111111-1111-4111-8111-111111111111';
 const ME={role:'CAMPAIGN_MANAGER',permissions:{canSend:false,requiresApproval:true,canSchedule:true,canImportRecipients:true,dailyQuota:null,monthlyQuota:null},addresses:{total:0,ready:0},campaigns:{drafts:[],changesRequested:[],waiting:[],approved:[],total:0},usage:{today:0,dailyLimit:null,period:0,monthlyLimit:null,companyDailyLimit:null},sendingIncluded:false};
 const OVERVIEW={checklist:[{key:'company',done:true},{key:'domain',done:false},{key:'allowed',done:false},{key:'approved',done:false},{key:'address',done:false},{key:'people',done:false}],counts:{people:1,active:1,suspended:0,invitations:0,domains:0,connectedDomains:0,addresses:0,readyAddresses:0,waitingApprovals:0},campaigns:[],sending:{paused:false,today:{used:0,limit:null},period:{used:0,limit:null},people:[]}};
 
+// Paddle.js stub: records Checkout.open and reports a completed checkout; nothing is loaded from Paddle's CDN.
+async function paddleStub(page:Page){
+ await page.addInitScript(()=>{const w=window as any;w.__paddle={opened:[]};
+  w.Paddle={Environment:{set:()=>{}},Initialize:(o:any)=>{w.__paddle.cb=o.eventCallback;},Checkout:{open:(o:any)=>{w.__paddle.opened.push(o.transactionId);setTimeout(()=>w.__paddle.cb?.({name:'checkout.completed'}),50);},close:()=>{}}};});
+}
 async function fixture(page:Page,init:Partial<State>={}){
  const s:State={enabled:true,staff:false,companies:[],workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'}],writes:[],errors:[],...init};
  page.on('pageerror',e=>s.errors.push(e.message));
@@ -22,7 +27,7 @@ async function fixture(page:Page,init:Partial<State>={}){
   if(p==='/api/workspaces')return route.fulfill({json:s.workspaces.map(w=>({role:'OWNER',workspace:{...w,slug:w.id,createdAt:'2026-12-01T00:00:00Z'}}))});
   if(p==='/api/company/context')return route.fulfill({json:{enabled:s.enabled,isPlatformStaff:s.staff,onSale:!!s.onSale,canCreateDirectly:!!s.canCreateDirectly,companies:s.enabled?s.companies:[],pending:s.pending||[]}});
   if(p==='/api/billing/plans'){const pr=(amount:number)=>s.noProvider?{amount:null,currency:null,interval:null,listAmount:amount,listCurrency:'usd',listInterval:'month'}:{amount,currency:'usd',interval:'month',listAmount:amount,listCurrency:'usd',listInterval:'month'};return route.fulfill({json:{billingEnabled:!s.noProvider,plans:[{product:'COMPANY_STANDARD',name:'Company Standard',summary:'For small teams.',company:true,includes:[],bonus:[],memberLimit:10,...pr(5000),available:false,comingSoon:false},{product:'COMPANY_UNLIMITED',name:'Company Unlimited',summary:'For growing teams.',company:true,includes:[],bonus:[],memberLimit:null,...pr(10000),available:false,comingSoon:false},{product:'DOMAIN',name:'Domain Sending',summary:'',company:false,includes:[],bonus:[],...pr(2000),available:false,comingSoon:false},{product:'MANAGED',name:'Managed Sending',summary:'',company:false,includes:[],bonus:[],amount:null,currency:null,interval:null,listAmount:null,listCurrency:'usd',listInterval:'month',available:false,comingSoon:true}]}});}
-  if(p==='/api/company/purchase'&&m==='POST'){if(!s.onSale)return route.fulfill({status:503,json:{message:'Plans are not on sale yet. Please check back soon.',code:'BILLING_NOT_ACTIVATED'}});s.pending=[{id:CID,name:body.name,product:body.product,createdAt:'2026-12-18T00:00:00Z'}];return route.fulfill({status:201,json:{url:'http://127.0.0.1:3105/checkout-mock'}});}
+  if(p==='/api/company/purchase'&&m==='POST'){if(!s.onSale)return route.fulfill({status:503,json:{message:'Plans are not on sale yet. Please check back soon.',code:'BILLING_NOT_ACTIVATED'}});s.pending=[{id:CID,name:body.name,product:body.product,createdAt:'2026-12-18T00:00:00Z'}];return route.fulfill({status:201,json:{transactionId:'txn_01hv8x0000000000000000qa02',environment:'sandbox',clientToken:'test_qa_client_token_fixture',companyId:CID}});}
   const refresh=p.match(/^\/api\/company\/purchases\/([^/]+)\/refresh$/);
   if(refresh&&m==='POST'){const pend=(s.pending||[]).find(x=>x.id===refresh[1]);if(!pend)return route.fulfill({status:404,json:{message:'Workspace not found'}});if(!s.activateOnRefresh)return route.fulfill({json:{status:'PENDING'}});s.pending=[];s.companies.push({id:pend.id,name:pend.name,role:'OWNER',isAdmin:true,createdAt:'2026-12-18T00:00:00Z',access:{...PREVIEW,source:'PLAN'}});return route.fulfill({json:{status:'ACTIVATED'}});}
   if(p==='/api/company'&&m==='POST'){const c:Company={id:CID,name:body.name,role:'OWNER',isAdmin:true,createdAt:'2026-12-07T00:00:00Z',access:NO_ACCESS};s.companies.push(c);profile={legalName:body.legalName||body.name,website:body.website||'',postalAddress:body.postalAddress||'',defaultReplyTo:body.defaultReplyTo||''};return route.fulfill({status:201,json:{company:c}});}
@@ -59,7 +64,7 @@ test('every user sees the tab and the real Company & Team screen (no coming soon
 });
 
 test('buying a company: plan choice, review, secure payment; the company appears only after the payment is confirmed',async({page})=>{
- const s=await fixture(page,{onSale:true});
+ await paddleStub(page);const s=await fixture(page,{onSale:true});
  await page.goto('/#company');
  await page.getByRole('button',{name:'Choose a Company plan'}).click();
  await expect(page.getByText('Step 1 of 4')).toBeVisible();
@@ -71,13 +76,16 @@ test('buying a company: plan choice, review, secure payment; the company appears
  await page.getByRole('radio',{name:/Company Unlimited/}).check();await page.getByRole('button',{name:'Continue'}).click();
  await expect(page.getByText(/Company Unlimited — \$100\.00 \/ month/)).toBeVisible();
  await expect(page.getByRole('button',{name:'Create without a plan (EmailGenZ staff)'})).toHaveCount(0);
+ // Payment cannot start until the buyer accepts the terms.
+ await expect(page.getByRole('button',{name:'Continue to secure payment'})).toBeDisabled();
+ await page.getByLabel(/I agree to the Terms of Service/).check();
  await page.getByRole('button',{name:'Continue to secure payment'}).click();
- await expect(page).toHaveURL(/\/checkout-mock$/);
- expect(s.writes[0]).toEqual({method:'POST',path:'/api/company/purchase',body:{name:'Acme',postalAddress:'1 Main Street',product:'COMPANY_UNLIMITED'}});
- expect(s.companies).toEqual([]);
- // Back from Stripe: the purchase waits for confirmation; checking again completes it.
- await page.goto('/#company?checkout=success');
+ // The Paddle overlay completes; the purchase then waits for the server to confirm the payment with Paddle.
  await expect(page.getByRole('heading',{name:'Waiting for payment confirmation'})).toBeVisible();
+ expect(s.writes[0]).toEqual({method:'POST',path:'/api/company/purchase',body:{name:'Acme',postalAddress:'1 Main Street',product:'COMPANY_UNLIMITED',acceptTerms:true,legalVersion:'2026-12-20'}});
+ expect(await page.evaluate(()=>(window as any).__paddle.opened)).toEqual(['txn_01hv8x0000000000000000qa02']);
+ expect(s.companies).toEqual([]);
+ await expect(page).toHaveURL(/#company\?checkout=success$|#company$/);
  await expect(page.getByText('Acme will be ready as soon as your payment is confirmed.')).toBeVisible();
  await page.getByRole('button',{name:'Check again'}).click();
  await expect(page.getByText('The payment is not confirmed yet.')).toBeVisible();

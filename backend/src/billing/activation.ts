@@ -1,6 +1,6 @@
 import { productionLike } from '../staging-only';
 import { PLANS, priceId, sendingCaps, BILLING_PRODUCTS } from './catalog';
-import { appPublicUrl, billingEnabled, liveModeAllowed, stripeKeyMode, webhookSecret } from './stripe-client';
+import { appPublicUrl, billingEnabled, billingMode, clientToken, liveModeAllowed, paddleEnvironment, usableMode, webhookSecret } from './provider';
 
 // ---------------------------------------------------------------------------------------------
 // Billing sending activation (H1). Campaign sending is billed only after the owner deliberately turns it on.
@@ -36,11 +36,12 @@ export type ActivationCheck ={ name: string; ok: boolean; detail?: string };
 
 /** Static (no network) configuration that must be complete before billed sending can work. Secrets are never returned. */
 export function activationConfig(env: NodeJS.ProcessEnv = process.env): { complete: boolean; checks: ActivationCheck[] } {
-  const mode = stripeKeyMode(env);
+  const mode = billingMode(env);
   const checks: ActivationCheck[] = [
     { name: 'BILLING_ENABLED is true', ok: billingEnabled(env) },
-    { name: 'STRIPE_SECRET_KEY is a usable test key (or an approved live key)', ok: mode === 'TEST' || (mode === 'LIVE' && liveModeAllowed(env)), detail: mode },
-    { name: 'STRIPE_WEBHOOK_SECRET is set', ok: !!webhookSecret(env) },
+    { name: 'PADDLE_ENVIRONMENT and PADDLE_API_KEY agree (sandbox, or production with BILLING_LIVE_MODE=true)', ok: !!usableMode(env), detail: mode + (paddleEnvironment(env) ? ' / ' + paddleEnvironment(env) : '') + (liveModeAllowed(env) ? ' / live mode on' : '') },
+    { name: 'PADDLE_CLIENT_TOKEN matches the environment', ok: !!clientToken(env) },
+    { name: 'PADDLE_WEBHOOK_SECRET is set', ok: !!webhookSecret(env) },
     { name: 'APP_PUBLIC_URL is a public HTTPS origin', ok: !!appPublicUrl(env) },
     ...BILLING_PRODUCTS.filter(p => !PLANS[p].unavailable).map(p => ({ name: `${PLANS[p].priceEnv} is set`, ok: !!priceId(p, env) })),
     { name: 'DOMAIN_DAILY_SEND_LIMIT and DOMAIN_MONTHLY_SEND_LIMIT are set', ok: sendingCaps('DOMAIN', env).configured },
@@ -63,17 +64,15 @@ export function activationState(env: NodeJS.ProcessEnv = process.env): Activatio
 
 // ---------------------------------------------------------------------------------------------
 // Public checkout. Any signed-in customer may buy a plan once billing is configured: BILLING_ENABLED=true, a usable
-// Stripe key (a test key, or a live key only with BILLING_LIVE_MODE=true), the webhook secret, the four purchasable
-// price IDs, the public return URL and the plan caps (activationConfig). It does NOT depend on
+// Paddle setup (sandbox, or production only with BILLING_LIVE_MODE=true), the client token, the webhook secret, the
+// four purchasable price IDs, the public URL and the plan caps (activationConfig). It does NOT depend on
 // BILLING_SENDING_ACTIVATED: buying a plan never lifts the sending block. Until the owner activates billed sending,
 // every real campaign send is still refused (BILLING_NOT_ACTIVATED), and the global sending suspension
 // (CAMPAIGN_SENDING_SUSPENDED / database hold) applies independently. No user allowlist restricts checkout;
 // PLATFORM_ADMIN_USER_IDS is staff-only and is never consulted here.
 // ---------------------------------------------------------------------------------------------
-// Test and live never mix: a test key with BILLING_LIVE_MODE=true is refused, because test-mode payments would then
-// grant nothing (entitlements.ts honouredSubscriptions).
+// Sandbox and live never mix: a sandbox setup with BILLING_LIVE_MODE=true is refused, because sandbox payments would
+// then grant nothing (entitlements.ts honouredSubscriptions). usableMode() encodes that rule.
 export function checkoutOpen(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!billingEnabled(env) || !activationConfig(env).complete) return false;
-  const mode = stripeKeyMode(env);
-  return mode === 'LIVE' ? liveModeAllowed(env) : mode === 'TEST' && !liveModeAllowed(env);
+  return billingEnabled(env) && activationConfig(env).complete && !!usableMode(env);
 }

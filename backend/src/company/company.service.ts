@@ -31,14 +31,14 @@ export class CompanyService {
       const role = companyRole(m.role);
       return { id: m.workspace.id, name: m.workspace.name, role, isAdmin: role === 'OWNER' || role === 'ADMIN', createdAt: m.workspace.createdAt, access: entitlementSummary(await resolveEntitlement(this.db, m.workspace.id)) };
     }));
-    // Companies bought but not yet confirmed by Stripe: visible only to their purchaser, who is not yet a member.
+    // Companies bought but not yet confirmed by Paddle: visible only to their purchaser, who is not yet a member.
     const pending = (await this.db.companyPurchase.findMany({ where: { purchaserUserId: userId, status: 'PENDING' }, select: { workspaceId: true, product: true, createdAt: true, workspace: { select: { name: true } } }, orderBy: { createdAt: 'desc' } }))
       .map((p: any) => ({ id: p.workspaceId, name: p.workspace.name, product: p.product, createdAt: p.createdAt }));
     return { enabled: true, isPlatformStaff: staff, onSale: checkoutOpen(), canCreateDirectly: this.canCreateDirectly(userId), companies, pending };
   }
 
   /** Customers create a company by buying a Company plan (preparePurchase + Checkout); the Owner role is given only
-   *  once Stripe confirms the payment. Direct creation without a plan is for EmailGenZ staff (early-access grants)
+   *  once Paddle confirms the payment. Direct creation without a plan is for EmailGenZ staff (early-access grants)
    *  and the development-only override (never on Railway). */
   canCreateDirectly(userId: string) { return isPlatformAdmin(userId) || developmentOverrideActive(); }
 
@@ -55,10 +55,10 @@ export class CompanyService {
   }
 
   /** Step 1 of buying a company: creates (or reuses) this user's one pending company, which has NO members. Nothing
-   *  about it is visible to anyone but the purchaser until Stripe confirms the payment. Returns its workspace id. */
+   *  about it is visible to anyone but the purchaser until Paddle confirms the payment. Returns its workspace id. */
   async preparePurchase(userId: string, input: unknown, product: BillingProduct): Promise<string> {
     requireModule();
-    const p = this.profileInput(input, ['product']);
+    const p = this.profileInput(input, ['product', 'acceptTerms', 'legalVersion']);
     return this.db.$transaction(async (tx: any) => {
       await this.ownedLimit(tx, userId);
       const existing = await tx.companyPurchase.findFirst({ where: { purchaserUserId: userId, status: 'PENDING' }, orderBy: { createdAt: 'desc' } });
