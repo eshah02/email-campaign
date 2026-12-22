@@ -26,7 +26,9 @@ const operators=['OWNER','ADMIN','CAMPAIGN_MANAGER'];
 /** L1: no recipient is claimed more than this many times, whatever the reason. */
 export const ABSOLUTE_CLAIM_LIMIT=50;
 const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED','FAILED','CANCELLED','UNKNOWN','DELIVERED','COMPLAINED','UNSUBSCRIBED','SUPPRESSED'];
-import { billingDispatchCheck, planBuckets } from '../billing/entitlements';
+import { billingDispatchCheck, billingEnforced, planBuckets } from '../billing/entitlements';
+import { reserveResendAccountUnit, resendAccountProblems } from './resend-account-limits';
+import { autoApproveEligibleWorkspaces, MONITORED_SETUP_PHASES } from './auto-approval';
 import { companyBuckets, companyDispatchRule, companyListAccess, companyListOwner, companyMayDispatch, companyRoom, isCompanyWorkspace } from './company-rules';
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
@@ -57,7 +59,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
   // tenant DNS server can never hold up preparing or claiming recipients for other tenants.
   // Dispatch decisions keep using the last saved domain status until a refresh completes.
   private evidenceRefresh:Promise<unknown>|null=null;
-  private startEvidenceRefresh(){if(this.evidenceRefresh||this.stopping)return;this.evidenceRefresh=this.refreshDispatchEvidence().catch(()=>undefined).then(()=>this.stopping||!this.refreshDue('pending-sweep',Date.now(),60000)?0:this.recheckPendingDomains()).catch(()=>undefined).finally(()=>{this.evidenceRefresh=null;});}
+  private startEvidenceRefresh(){if(this.evidenceRefresh||this.stopping)return;this.evidenceRefresh=this.refreshDispatchEvidence().catch(()=>undefined).then(()=>this.stopping||!this.refreshDue('pending-sweep',Date.now(),60000)?0:this.recheckPendingDomains()).catch(()=>undefined).then(()=>this.stopping||!this.refreshDue('managed-sweep',Date.now(),SendingService.PENDING_RECHECK_INTERVAL_MS)?0:this.monitorManagedDomains()).catch(()=>undefined).finally(()=>{this.evidenceRefresh=null;});}
   static readonly REFRESH_BUDGET_MS=30000;
   async refreshDispatchEvidence(now=Date.now()){
     const budgetEnds=Date.now()+SendingService.REFRESH_BUDGET_MS;
@@ -96,6 +98,26 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       try{await this.setup.verifyDomain(d.workspaceId,d.id,undefined,false);checked++;}catch{}}
     return checked;
   }
+  // Automatic domain monitoring (owner decision 2026-12-22): once a managed domain's ownership is verified,
+  // EmailGenZ keeps checking it with Resend (register, DNS, verification, sending key) without the customer
+  // pressing Check: every 10 minutes for 7 days after it was added, at most MANAGED_MONITOR_BATCH domains per
+  // cycle, inside the refresh budget. The step is the same as the Check button and stays subject to its
+  // entitlement, domain-capacity and provider rate limits; it sends nothing. Afterwards, workspaces with an
+  // active managed domain are approved automatically when eligible (auto-approval.ts).
+  static readonly MANAGED_MONITOR_WINDOW_MS=7*24*3600000;static readonly MANAGED_MONITOR_BATCH=3;
+  async monitorManagedDomains(now=Date.now()){
+    const budgetEnds=Date.now()+SendingService.REFRESH_BUDGET_MS;let checked=0;
+    const since=new Date(now-SendingService.MANAGED_MONITOR_WINDOW_MS);
+    // Domains in setup with Resend, plus guided-setup domains whose ownership was verified (for example by the
+    // automatic ownership recheck) but that were never registered with Resend yet.
+    const inSetup=await this.db.managedSendingDomain.findMany({where:{phase:{in:MONITORED_SETUP_PHASES},createdAt:{gte:since},OR:[{leaseUntil:null},{leaseUntil:{lt:new Date(now)}}]},orderBy:{updatedAt:'asc'},take:SendingService.MANAGED_MONITOR_BATCH,select:{workspaceId:true,sendingDomainId:true}});
+    const unregistered=await this.db.sendingDomain.findMany({where:{status:'VERIFIED',disabledAt:null,dkimSelector:'resend',createdAt:{gte:since},managedSetup:null},orderBy:{createdAt:'asc'},take:SendingService.MANAGED_MONITOR_BATCH,select:{workspaceId:true,id:true}});
+    const bindings=[...inSetup,...unregistered.map((d:any)=>({workspaceId:d.workspaceId,sendingDomainId:d.id}))];
+    for(const b of bindings){if(Date.now()>=budgetEnds||this.stopping)break;if(!this.refreshDue('managed:'+b.sendingDomainId,now,SendingService.PENDING_RECHECK_INTERVAL_MS))continue;
+      try{await this.setup.onboarding.check(b.workspaceId,b.sendingDomainId,null as any);checked++;}catch{}}
+    try{await autoApproveEligibleWorkspaces(this.db);}catch{}
+    return checked;
+  }
   private async lock(tx:Tx,w:string,id:string){await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${id} AND "workspaceId"=${w} FOR UPDATE`;return this.campaigns.get(w,id,tx);}
   async current(w:string,id:string){return this.db.campaignSendJob.findFirst({where:{workspaceId:w,campaignId:id,dispatchScope:'CAMPAIGN'},orderBy:{createdAt:'desc'},include:LIVE_INCLUDE});}
   async problems(job:any,tx:Tx=this.db,checkQuota=true){
@@ -119,6 +141,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(setting.suspended)errors.push('WORKSPACE_SUSPENDED');
     // Phase 7C (K-S3): shared-provider sending needs platform approval; checked at every dispatch step.
     if(platformApprovalRequired(job.mode)&&!setting.platformApprovedAt)errors.push('PLATFORM_APPROVAL_REQUIRED');
+    // Shared Resend account allowance (all customers together). The final gate (checkQuota=false) runs after this
+    // message reserved its unit, so it only re-checks that the limits are configured.
+    if(job.mode==='RESEND'){const account=await resendAccountProblems(tx,billingEnforced());errors.push(...(checkQuota?account:account.filter(c=>c==='RESEND_ACCOUNT_LIMITS_NOT_CONFIGURED')));}
     if(job.campaign.deletedAt||['CANCELLED','CANCELED'].includes(job.campaign.status))errors.push('CAMPAIGN_CANCELLED');
     if(job.campaign.version!==job.revision.version||job.approval.revisionId!==job.revision.id||job.approval.status!=='APPROVED')errors.push('APPROVAL_INVALIDATED');
     const approvalMember=job.approval.reviewedBy?await tx.membership.findUnique({where:{workspaceId_userId:{workspaceId:job.workspaceId,userId:job.approval.reviewedBy}}}):null;
@@ -208,6 +233,7 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(await tx.campaignRecipient.count({where:{state:'SENDING',leaseUntil:{gt:now},destinationDomain:recipient.destinationDomain,id:{not:recipient.id}}})>=2)return false;
     for(const [key,max,ms]of limits){const bucket=await tx.sendRateBucket.findUnique({where:{key:'delivery:'+key}});if(bucket&&bucket.resetAt>now&&(bucket.count>=max||bucket.nextAt>now))return false;}
     if(job.mode==='GMAIL'&&!await this.google.reserve(tx,job,recipient,setting))return false;
+    if(job.mode==='RESEND'&&!await reserveResendAccountUnit(tx,billingEnforced()))return false;
     for(const [key,max,ms]of limits){const id='delivery:'+key,bucket=await tx.sendRateBucket.findUnique({where:{key:id}});const nextAt=new Date(Date.now()+(ms===60000?Math.ceil(ms/Math.max(1,max)):0));await tx.sendRateBucket.upsert({where:{key:id},create:{key:id,count:1,resetAt:new Date(Date.now()+ms),nextAt},update:bucket&&bucket.resetAt>now?{count:{increment:1},nextAt}:{count:1,resetAt:new Date(Date.now()+ms),nextAt}});}return true;
   }
   private async claim(){return this.db.$transaction(async tx=>{

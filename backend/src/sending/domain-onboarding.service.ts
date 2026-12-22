@@ -13,6 +13,7 @@ import { ManagedProvider, ManagedProviderError, managedOnboardingEnabled, manage
 import { resendEvents } from './resend-campaign';
 import { confirmationSuspension } from './sender-confirmation';
 import { requireDomainEntitlement, reserveNewProviderDomain, RESERVATION_LEASE_MS } from '../billing/domain-capacity';
+import { autoApproveWorkspace } from './auto-approval';
 
 export class DomainOnboardingService {
   discover=discoverDnsProvider;
@@ -51,6 +52,8 @@ export class DomainOnboardingService {
     // connection (e.g. created in Sender identities): shown so onboarding does
     // not invite a duplicate. Same workspace and domain only; no credentials.
     const otherSenders=await this.db.senderAddress.findMany({where:{workspaceId:w,sendingDomainId:d.id,NOT:{id:{in:senders.map((s:any)=>s.id)}}},select:{id:true,email:true,verificationStatus:true,disabledAt:true},take:20});
+    // Automatic approval: a domain verified in Resend (phase ACTIVE) makes an eligible workspace approved.
+    if(binding?.phase==='ACTIVE')try{await autoApproveWorkspace(this.db,w)}catch(e){if(databaseUnavailable(e))throw e}
     const settings=await this.setup.settings(w),blocked:string[]=[];
     if(!managedOnboardingEnabled()||process.env.ENABLE_RESEND_CAMPAIGNS!=='true')blocked.push('Your administrator has not activated this sending method.');
     if(!settings.configured||!settings.smtpEnabled)blocked.push('Your workspace administrator must authorize external sending.');

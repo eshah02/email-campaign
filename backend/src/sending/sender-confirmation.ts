@@ -38,7 +38,7 @@ export function senderConfirmationBlock(i: SenderConfirmationInput, env: Env = p
   if (['SMTP', 'RESEND'].includes(relay.mode) && (!i.settings.configured || !relay.allowedDomains.includes(domain.domain) || !relay.providerReference)) return 'External sending and provider authorization must be explicitly configured by the platform administrator.';
   if (!i.settings.configured) return 'Sending has not been configured by the platform administrator.';
   if (!i.settings.smtpEnabled) return 'Your workspace administrator must authorize external sending.';
-  if (relay.mode === 'RESEND' && !i.settings.platformApproved) return 'This workspace is awaiting EmailGenZ approval before it can send campaigns through Resend.';
+  if (relay.mode === 'RESEND' && !i.settings.platformApproved) return 'This workspace is not approved to send through EmailGenZ yet. Approval is automatic once a domain completes setup in Domain Sending and the workspace Owner’s email address is verified. If EmailGenZ withdrew approval, contact support.';
   const suspension = confirmationSuspension({ mode: relay.mode, platformControlSuspended: i.settings.platformControlSuspended, workspaceSuspended: i.settings.suspended }, env);
   if (suspension) return suspension;
   if (relay.mode === 'RESEND' && env.ENABLE_RESEND_CAMPAIGNS !== 'true') return 'Resend sending has not been activated by the platform administrator.';

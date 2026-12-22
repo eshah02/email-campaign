@@ -25,7 +25,7 @@ export const isPlatformAdmin=(userId:string|undefined|null,env:NodeJS.ProcessEnv
  *  relays are separate integrations and are not approval-gated; workspace authorization,
  *  suspensions and both platform holds still apply to them. */
 export const SHARED_PROVIDER_MODES=['RESEND'];
-export const PLATFORM_APPROVAL_MESSAGE='This workspace is awaiting EmailGenZ approval before it can send campaigns through Resend. Contact support to request approval.';
+export const PLATFORM_APPROVAL_MESSAGE='This workspace is not approved to send through EmailGenZ yet. Approval is automatic once a domain completes setup in Domain Sending and the workspace Owner’s email address is verified. If EmailGenZ withdrew approval, contact support.';
 export const platformApprovalRequired=(mode:string|undefined|null)=>SHARED_PROVIDER_MODES.includes(mode||'');
 
 /** L7: platform ceilings for the list-health thresholds that trigger platform suspensions. A

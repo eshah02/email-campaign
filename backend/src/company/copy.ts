@@ -184,7 +184,10 @@ export const companyCopy = {
 export const DISPATCH_TEXT: Record<string, string> = {
   PLATFORM_SUSPENDED: 'EmailGenZ has paused all sending for now.',
   CONTACTS_LOCKED: 'This campaign was stopped because its recipient list belonged to someone who left and whose private contacts are now locked. Choose another list.',
-  PLATFORM_APPROVAL_REQUIRED: 'EmailGenZ still needs to approve your company for sending.',
+  PLATFORM_APPROVAL_REQUIRED: 'Your company is approved for sending automatically once a domain finishes setup and the company Owner’s email address is verified.',
+  RESEND_ACCOUNT_DAILY_LIMIT_REACHED: 'EmailGenZ’s shared sending allowance for today is used up. Resume after midnight UTC.',
+  RESEND_ACCOUNT_MONTHLY_LIMIT_REACHED: 'EmailGenZ’s shared sending allowance for this month is used up. Resume after the month ends (UTC).',
+  RESEND_ACCOUNT_LIMITS_NOT_CONFIGURED: 'EmailGenZ has not set up its shared sending allowance yet, so nothing can be sent. Nothing was sent.',
   WORKSPACE_SUSPENDED: 'Sending is paused for your company. A company admin can see why in Domains.',
   COMPANY_LIST_NOT_ALLOWED: 'This campaign’s recipient list is no longer available to it. It was moved, made private or belongs to someone else. Choose one of your recipient lists and save again.',
   COMPANY_SCHEDULE_NOT_ALLOWED: 'The person who scheduled this campaign is no longer allowed to schedule campaigns, so it was paused. A company admin can allow scheduling again.',

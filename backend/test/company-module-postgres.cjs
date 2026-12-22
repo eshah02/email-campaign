@@ -186,7 +186,7 @@ test('Company Campaign Sending uses an isolated database only',{timeout:300000},
    const shared=await good('owner',ap,'POST',{localPart:'hello',domainId:domain.id,displayName:'Acme News',kind:'SHARED',sharedReason:'Marketing team inbox, managed by Jane'});
    assert.equal(shared.email,'hello@mail.acme.example.test');assert.equal(shared.kind,'SHARED');assert.equal(shared.status,'NEEDS_CONFIRMATION');assert.equal(shared.replyTo,'hello@acme.example');
    assert.equal((await request('owner',ap+'/'+shared.id+'/assign','POST',{userId:employeeId})).status,409,'an unconfirmed address cannot be assigned');
-   const notApproved=await request('owner',ap+'/'+shared.id+'/send-confirmation','POST');assert.equal(notApproved.status,403,'EmailGenZ approval is still required before any confirmation email');
+   /* Automatic approval (owner decision 2026-12-22): the domain verified in Resend approved the company without a manual step, audited. */const auto=await db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:company.id}});assert.ok(auto.platformApprovedAt,'approved automatically');assert.equal(auto.platformApprovedBy,'AUTOMATIC');assert.equal((await db.auditEvent.count({where:{workspaceId:company.id,action:'sending.platform.approved'}})),1);
    await db.workspaceSendingSetting.update({where:{workspaceId:company.id},data:{platformApprovedAt:new Date(),platformApprovedBy:staffId}});
    await resetLimits();
    const sent=await good('owner',ap+'/'+shared.id+'/send-confirmation','POST');assert.equal(sent.status,'WAITING_FOR_CONFIRMATION');assert.equal(sent.confirmationSent,true);

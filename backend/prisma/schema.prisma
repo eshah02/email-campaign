@@ -894,6 +894,9 @@ model WorkspaceSendingSetting {
   // Phase 7C: platform administrator approval to send through the shared provider account.
   platformApprovedAt DateTime?
   platformApprovedBy String?
+  // Owner decision 2026-12-22: approval is automatic (platformApprovedBy AUTOMATIC). Set when a platform
+  // administrator revokes approval; automatic approval never overrides it.
+  platformApprovalRevokedAt DateTime?
   // Phase 7C (M6): complaints count from this time; set when a platform administrator reactivates sending.
   healthWindowStartedAt DateTime?
   updatedAt DateTime @updatedAt

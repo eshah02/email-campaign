@@ -192,8 +192,11 @@ test('Company Campaign Sending Phase C uses an isolated database only',{timeout:
    // the Campaign Manager's own send is accepted by the engine: a delivery job exists with the Campaign Manager as actor.
    // Platform approval of the company is a staff precondition (K-S3), not an approval of this campaign; without it
    // an independent sender is refused even with the suspension lifted.
+   // Approval is automatic once the domain is verified (owner decision 2026-12-22); a platform revocation still refuses.
+   assert.ok((await db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:company.id}})).platformApprovedAt,'approved automatically');
+   await db.workspaceSendingSetting.update({where:{workspaceId:company.id},data:{platformApprovedAt:null,platformApprovedBy:null,platformApprovalRevokedAt:new Date()}});
    process.env.CAMPAIGN_SENDING_SUSPENDED='false';
-   try{status(await request('cm',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version}),400,'SEND_BLOCKED','no platform approval yet');}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
+   try{status(await request('cm',cp+'/campaigns/'+c.id+'/send','POST',{version:c.version}),400,'SEND_BLOCKED','approval revoked by the platform');}finally{process.env.CAMPAIGN_SENDING_SUSPENDED='true';}
    assert.equal(await db.campaignSendJob.count({where:{campaignId:c.id}}),0);
    await require('./phase7c-fixtures.cjs').platformApproved(db,company.id);
    process.env.CAMPAIGN_SENDING_SUSPENDED='false';
