@@ -169,7 +169,7 @@ test('M4: a customer-owned (BYOK) Resend connection shows the same platform-appr
   const byok={id:'byok-a',workspaceId:'workspace-a',mode:'RESEND',enabled:true,status:'CONNECTED',version:1,testedVersion:1,lastSuccessAt:ago(1000),allowedDomains:['news.company.com'],providerReference:'customer-resend-domain'};
   const base=ready({binding:null,relays:[byok],sender:{relayId:'byok-a',confirmedRelayVersion:1},settings:{platformApproved:false}});
   const r=run(base);assert.ok(codes(r).includes('PLATFORM_APPROVAL_REQUIRED'),JSON.stringify(codes(r)));assert.equal(r.readyToSend,false);
-  assert.match(r.blockers.find(b=>b.code==='PLATFORM_APPROVAL_REQUIRED').message,/approve this workspace before it can send campaigns through Resend/);
+  assert.match(r.blockers.find(b=>b.code==='PLATFORM_APPROVAL_REQUIRED').message,/not approved to send through EmailGenZ yet\. Approval is automatic/);
   const approved=run({...base,settings:{...base.settings,platformApproved:true}});assert.ok(!codes(approved).includes('PLATFORM_APPROVAL_REQUIRED'));
   // Settings that belong to another workspace never count as approval.
   assert.ok(codes(run({...base,settings:{...base.settings,platformApproved:true,workspaceId:'workspace-b'}})).includes('PLATFORM_APPROVAL_REQUIRED'));

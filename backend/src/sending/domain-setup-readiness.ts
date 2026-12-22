@@ -63,7 +63,7 @@ export function recordChecks(d:any,binding:any|null,records:any[],now=Date.now()
 
 const msg={
   DOMAIN_SUSPENDED:'This domain is suspended. A workspace administrator must review and re-enable it.',
-  PLATFORM_APPROVAL_REQUIRED:'EmailGenZ must approve this workspace before it can send campaigns through Resend. Contact support to request approval.',
+  PLATFORM_APPROVAL_REQUIRED:'This workspace is not approved to send through EmailGenZ yet. Approval is automatic once a domain completes setup in Domain Sending and the workspace Owner’s email address is verified. If EmailGenZ withdrew approval, contact support.',
   NEEDS_SUPPORT:'Setup needs help from support before it can continue.',
   OWNERSHIP_NOT_VERIFIED:'Domain ownership has not been confirmed yet. Add the ownership record and check again.',
   OWNERSHIP_CHALLENGE_CHANGED:'The ownership record changed. Add the current ownership record and check again.',

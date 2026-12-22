@@ -44,7 +44,7 @@ export const BLOCKER_TEXT: Record<string, Explanation> = {
   WORKSPACE_NOT_AUTHORIZED: { title: 'Company sending not allowed yet', detail: 'An admin must confirm that your company wants to send email through EmailGenZ.', fix: 'Select “Allow company sending”.' },
   SENDING_PAUSED_PLATFORM: { title: 'Sending is paused by EmailGenZ', detail: 'Sending is paused for safety. Your setup is kept and nothing is sent.', fix: 'No action needed. Sending resumes when EmailGenZ lifts the pause.' },
   SENDING_PAUSED_WORKSPACE: { title: 'Sending is paused for your company', detail: 'Sending was paused for your company. Your setup is kept.', fix: 'Contact EmailGenZ support to review the pause.' },
-  PLATFORM_APPROVAL_REQUIRED: { title: 'Waiting for EmailGenZ approval', detail: 'Every company is reviewed by EmailGenZ before its first campaign is sent.', fix: 'No action needed. Contact EmailGenZ support if this takes more than two working days.' },
+  PLATFORM_APPROVAL_REQUIRED: { title: 'Automatic sending approval', detail: 'EmailGenZ approves your company for sending automatically when a domain finishes setup and the company Owner has verified their email address.', fix: 'Finish connecting a domain. If this message stays after a domain is connected, contact EmailGenZ support.' },
 };
 
 export type SimpleStatus = 'CONNECTED' | 'CHECK_DUE' | 'WAITING' | 'ACTION_NEEDED' | 'NOT_STARTED' | 'NEEDS_SUPPORT' | 'DISCONNECTED';

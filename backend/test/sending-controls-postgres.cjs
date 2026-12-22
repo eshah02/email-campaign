@@ -44,7 +44,7 @@ test('Phase 7C sending controls use an isolated database and mock providers only
 
   await t.test('K-S3: a new workspace cannot use the shared provider until a platform administrator approves it',async()=>{
    let settings=await good('owner',sp+'/settings');assert.equal(settings.platformApproved,false);
-   const before=confirmation;const blocked=await request('owner',sp+`/identities/${identity.id}/verify`,'POST');assert.equal(blocked.status,403);assert.match(blocked.data.message,/awaiting EmailGenZ approval/);assert.equal(confirmation,before,'no confirmation email was submitted');
+   const before=confirmation;const blocked=await request('owner',sp+`/identities/${identity.id}/verify`,'POST');assert.equal(blocked.status,403);assert.match(blocked.data.message,/not approved to send through EmailGenZ yet/);assert.equal(confirmation,before,'no confirmation email was submitted');
    // A tenant owner cannot approve itself, and anonymous callers are refused.
    assert.equal((await request('owner',`/platform/sending/workspaces/${ws}/approval`,'POST',{approved:true,reason:'self approval'})).status,403);
    assert.equal((await request('',`/platform/sending/workspaces/${ws}/approval`,'POST',{approved:true,reason:'anonymous'})).status,401);

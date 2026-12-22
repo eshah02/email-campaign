@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Database } from '../database';
 import { digest, randomToken } from './crypto';
 import { extensionsEnabled, openMail, outboxConfigured, sealMail } from './security-settings';
+import { countResendAccountUnit } from '../sending/resend-account-limits';
 export function appOrigin(){const u=new URL(process.env.APP_ORIGIN||'http://localhost:3000');if(u.username||u.password||u.pathname!=='/'||u.search||u.hash||!(u.protocol==='https:'||process.env.NODE_ENV!=='production'&&u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)))throw Error('Valid APP_ORIGIN required');return u.origin;}
 type Message={to:string;subject:string;text:string;from?:string};
 // Customer-facing brand for account emails. Display text only: sender address, idempotency keys,
@@ -44,6 +45,8 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
       await response.body?.cancel();
       throw new MailFailure(response.status===429||response.status>=500,response.status===409||response.status>=500,Math.min(3600000,Math.max(60000,seconds*1000)));
     }
+    // Shared Resend account allowance: account emails count towards it (never blocked by it).
+    await countResendAccountUnit(this.db);
     try{const result=await response.json();return typeof result?.id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(result.id)?result.id:undefined;}catch{return;}
   }
   async enqueue(tx:any,userId:string,kind:string){return tx.authMail.create({data:{userId,kind}});}

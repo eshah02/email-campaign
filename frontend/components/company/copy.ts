@@ -652,7 +652,7 @@ export const copy = {
       company: { title: 'Create your company', detail: 'Done.' },
       domain: { title: 'Connect your company domain', detail: 'In Domains. Your IT person can help with the records.' },
       allowed: { title: 'Allow company sending', detail: 'In Domains, confirm that your company sends through EmailGenZ.' },
-      approved: { title: 'EmailGenZ approval', detail: 'EmailGenZ reviews every company before its first campaign. We will let you know.' },
+      approved: { title: 'Sending approval', detail: 'Automatic once a domain finishes setup and the Owner’s email address is verified.' },
       address: { title: 'Create and confirm a sender address', detail: 'In Sender addresses, for example news@yourcompany.com.' },
       people: { title: 'Invite your team', detail: 'In People. Choose what each person can do.' },
     } as Record<string, { title: string; detail: string }>,

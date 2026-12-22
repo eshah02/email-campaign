@@ -17,7 +17,7 @@ export class PlatformSendingAdmin{
     // L4: the approver's user ID is shown to platform administrators only (tenant settings omit it).
     const row=await this.db.workspaceSendingSetting.findUnique({where:{workspaceId:w},select:{platformApprovedBy:true}});
     const history=await this.db.auditEvent.findMany({where:{workspaceId:w,action:{startsWith:'sending.platform.'}},orderBy:{createdAt:'desc'},take:20,select:{action:true,actorUserId:true,metadata:true,createdAt:true}});
-    return {workspace:ws,suspended:s.suspended,suspensionReason:s.suspensionReason,suspendedBy:s.suspendedBy,suspendedAt:s.suspendedAt,platformImposedSuspension:platformImposed(s),platformApprovedAt:s.platformApprovedAt,platformApprovedBy:row?.platformApprovedBy??null,smtpEnabled:s.smtpEnabled,complaintLimit:s.complaintLimit,effectiveThresholds:s.effectiveThresholds,healthWindowStartedAt:s.healthWindowStartedAt,history};}
+    return {workspace:ws,suspended:s.suspended,suspensionReason:s.suspensionReason,suspendedBy:s.suspendedBy,suspendedAt:s.suspendedAt,platformImposedSuspension:platformImposed(s),platformApprovedAt:s.platformApprovedAt,platformApprovedBy:row?.platformApprovedBy??null,platformApprovalRevokedAt:s.platformApprovalRevokedAt??null,smtpEnabled:s.smtpEnabled,complaintLimit:s.complaintLimit,effectiveThresholds:s.effectiveThresholds,healthWindowStartedAt:s.healthWindowStartedAt,history};}
   /** Lifts any suspension, including platform-imposed ones. Requires a written reason. M6: starts a
    *  new complaint-counting window, so complaints already counted cannot immediately re-suspend. */
   async reactivate(w:string,actor:string,raw:unknown){await this.workspace(w);const b=object(raw,['reason','acknowledgeRisk']);const reason=clean(b.reason,'reactivation reason',500,true);if(b.acknowledgeRisk!==true)fail('Confirm that the complaint or list-health cause has been reviewed and remediated');
@@ -39,9 +39,9 @@ export class PlatformSendingAdmin{
     return this.review(w);}
   /** Grants or revokes approval to send through Resend (EmailGenZ-managed or a customer's own key). */
   async approval(w:string,actor:string,raw:unknown){await this.workspace(w);const b=object(raw,['approved','reason']);const approved=boolean(b.approved),reason=clean(b.reason,'approval reason',500,true);const old=await this.setup.settings(w);
-    if(approved===!!old.platformApprovedAt)return this.review(w);
+    if(approved===!!old.platformApprovedAt&&(approved||old.platformApprovalRevokedAt))return this.review(w);
     await this.db.$transaction(async(tx:any)=>{
-      await tx.workspaceSendingSetting.update({where:{workspaceId:w},data:approved?{platformApprovedAt:new Date(),platformApprovedBy:actor}:{platformApprovedAt:null,platformApprovedBy:null}});
+      await tx.workspaceSendingSetting.update({where:{workspaceId:w},data:approved?{platformApprovedAt:new Date(),platformApprovedBy:actor,platformApprovalRevokedAt:null}:{platformApprovedAt:null,platformApprovedBy:null,platformApprovalRevokedAt:new Date()}});
       await this.audit(tx,w,actor,approved?'approved':'approval_revoked',{reason,previousApprovedAt:old.platformApprovedAt??null});
     });
     if(!approved)await this.setup.pause(w,'PLATFORM_APPROVAL_REQUIRED',{mode:{in:SHARED_PROVIDER_MODES}});

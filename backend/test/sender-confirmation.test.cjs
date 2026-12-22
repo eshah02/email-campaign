@@ -59,7 +59,7 @@ test('UI availability mirrors every server gate',()=>{
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,configured:false}},e),/provider authorization/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,smtpEnabled:false}},e),/workspace administrator/);
   // Phase 7C (K-S3): the shared Resend account needs platform approval.
-  assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,platformApproved:false}},e),/awaiting EmailGenZ approval/);
+  assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,platformApproved:false}},e),/not approved to send through EmailGenZ yet/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,platformControlSuspended:true}},e),/platform-wide/);
   assert.match(senderConfirmationBlock({...ok,settings:{...ok.settings,suspended:true}},e),/this workspace/);
   assert.match(senderConfirmationBlock(ok,{...e,ENABLE_RESEND_CAMPAIGNS:'false'}),/Resend sending/);
@@ -94,7 +94,7 @@ test('database kill switch and workspace suspension always win, even with opt-in
   h=harness({setting:{suspended:true}});await refused(h.confirm(),/this workspace/);assert.equal(h.state.requests.length,0);
   h=harness({setting:{smtpEnabled:false}});await refused(h.confirm(),/workspace administrator/);assert.equal(h.state.requests.length,0);
   // Phase 7C (K-S3): an unapproved workspace cannot use the shared Resend account, even with opt-in.
-  h=harness({setting:{platformApprovedAt:null}});await refused(h.confirm(),/awaiting EmailGenZ approval/,403);assert.equal(h.state.requests.length,0);
+  h=harness({setting:{platformApprovedAt:null}});await refused(h.confirm(),/not approved to send through EmailGenZ yet/,403);assert.equal(h.state.requests.length,0);
   // The delivery-time gate re-reads the kill switch independently.
   h=harness({platform:n=>n>=2?{id:'global',suspended:true}:null});await refused(h.confirm(),/could not be submitted/);assert.equal(h.state.requests.length,0);
 });

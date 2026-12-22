@@ -41,7 +41,7 @@ test('M5 platformSuspend converts NULL reason / NULL suspendedBy rows (explicit 
 test('M4 every Resend connection (managed or BYOK) needs approval; Gmail and SMTP do not; message names Resend',()=>{
   assert.equal(policy.platformApprovalRequired('RESEND'),true);
   for(const m of ['GMAIL','SMTP','CAPTURE','',null,undefined])assert.equal(policy.platformApprovalRequired(m),false);
-  assert.match(policy.PLATFORM_APPROVAL_MESSAGE,/awaiting EmailGenZ approval before it can send campaigns through Resend/);
+  assert.match(policy.PLATFORM_APPROVAL_MESSAGE,/not approved to send through EmailGenZ yet. Approval is automatic/);
 });
 
 // ---------- L7: platform ceilings ----------

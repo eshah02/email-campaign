@@ -409,7 +409,7 @@ test('a platform-imposed suspension explains support review and offers the tenan
  await dialog.getByRole('button',{name:/save/i}).click();await expect.poll(()=>patched).not.toBeNull();expect(patched.suspended).toBe(true);
 });
 test('a workspace awaiting platform approval sees the approval notice',async({page})=>{
- await fixture(page,false,'RESEND',true,undefined,{platformApproved:false});await expect(page.locator('.platform-approval-note')).toContainText('awaiting EmailGenZ approval');
+ await fixture(page,false,'RESEND',true,undefined,{platformApproved:false});await expect(page.locator('.platform-approval-note')).toContainText('approved automatically once a domain finishes setup');
 });
 test('a domain with a wrong ownership record shows Failed and the fix, never a verified state',async({page})=>{
  const failed={id:'qa-domain',domain:'plain.example.test',status:'FAILED',dkimSelector:'default',spfStatus:'MISSING',dkimStatus:'MISSING',dmarcStatus:'MISSING',dnsEvidence:{owned:false,ownershipState:'MISMATCH',failures:[{code:'OWNERSHIP_RECORD_MISMATCH',record:'OWNERSHIP',message:'The ownership TXT record has the wrong value. Replace it with the current value shown in setup, then check again.'}]}};

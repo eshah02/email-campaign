@@ -165,6 +165,67 @@ test('Phase 7C review fixes use an isolated database only',{timeout:300000},asyn
    await assert.rejects(async()=>verifyReviewedRecoveryScope(db,await loadRecoveryApproval(db,created.approvalId,[adminId])),e=>e.code==='REVIEWED_WORKSPACE_NAME_REQUIRED');
   });
 
+  await t.test('Automatic approval: a verified managed domain approves an eligible workspace once, audited; revocation and suspension are respected',async()=>{
+   const {autoApproveWorkspace,autoApprovalEligibility,autoApproveEligibleWorkspaces,AUTOMATIC_APPROVER}=require('../dist/sending/auto-approval');
+   const ownerId=(await db.user.findUniqueOrThrow({where:{email:'review-owner@example.test'}})).id;
+   const tenant=async(name,{verified=true,phase='ACTIVE',setting={}}={})=>{
+    const w=await workspace(setting,name);await db.membership.create({data:{workspaceId:w,userId:ownerId,role:'OWNER'}});
+    const domain='auto-'+randomBytes(5).toString('hex')+'.example.test';
+    const sd=await db.sendingDomain.create({data:{workspaceId:w,domain,status:verified?'VERIFIED':'PENDING',dnsVerifiedAt:verified?new Date():null,dkimSelector:'resend'}});
+    const relay=await db.smtpRelayConnection.create({data:{workspaceId:w,label:'managed',host:'api.resend.com',port:443,tlsMode:'HTTPS',mode:'RESEND',allowedDomains:[domain],providerReference:randomUUID()}});
+    await db.managedSendingDomain.create({data:{domain,workspaceId:w,sendingDomainId:sd.id,providerDomainId:randomUUID(),relayId:relay.id,phase}});return w};
+   const setting=w=>db.workspaceSendingSetting.findUnique({where:{workspaceId:w}});
+   await db.user.update({where:{id:ownerId},data:{emailVerifiedAt:new Date()}});
+   const ok=await tenant('Auto ok');
+   assert.equal((await autoApprovalEligibility(db,ok)).eligible,true);
+   assert.equal(await autoApproveWorkspace(db,ok),true);assert.equal(await autoApproveWorkspace(db,ok),false,'idempotent');
+   const row=await setting(ok);assert.ok(row.platformApprovedAt);assert.equal(row.platformApprovedBy,AUTOMATIC_APPROVER);
+   const audits=await db.auditEvent.findMany({where:{workspaceId:ok,action:'sending.platform.approved'}});assert.equal(audits.length,1);assert.equal(audits[0].metadata.automatic,true);assert.equal(audits[0].actorUserId,null);
+   const view=await good('owner','/workspaces/'+ws+'/sending/settings');assert.equal(view.platformApprovedBy,undefined,'approver stays hidden');
+   // Not eligible: domain not verified in Resend yet, ownership not verified, workspace suspended, revoked by a platform administrator.
+   assert.equal((await autoApprovalEligibility(db,await tenant('Auto dns',{phase:'DNS_REQUIRED'}))).reason,'NO_VERIFIED_MANAGED_DOMAIN');
+   assert.equal((await autoApprovalEligibility(db,await tenant('Auto pending',{verified:false}))).reason,'NO_VERIFIED_MANAGED_DOMAIN');
+   const suspended=await tenant('Auto suspended',{setting:{suspended:true,suspendedBy:'PLATFORM',suspensionReason:'COMPLAINT_THRESHOLD'}});
+   assert.equal(await autoApproveWorkspace(db,suspended),false);assert.equal((await setting(suspended)).platformApprovedAt,null);
+   const revoked=await tenant('Auto revoked');
+   await good('admin',`/platform/sending/workspaces/${revoked}/approval`,'POST',{approved:false,reason:'Revoked before approval (QA)'});
+   assert.ok((await setting(revoked)).platformApprovalRevokedAt,'revocation recorded even without an earlier approval');
+   assert.equal(await autoApproveWorkspace(db,revoked),false,'automatic approval never overrides a revocation');
+   await good('admin',`/platform/sending/workspaces/${revoked}/approval`,'POST',{approved:true,reason:'Re-approved (QA)'});
+   const back=await setting(revoked);assert.ok(back.platformApprovedAt);assert.equal(back.platformApprovalRevokedAt,null);assert.equal(back.platformApprovedBy,adminId);
+   // The owner's email must be verified.
+   await db.user.update({where:{id:ownerId},data:{emailVerifiedAt:null}});
+   const unverified=await tenant('Auto unverified');assert.equal((await autoApprovalEligibility(db,unverified)).reason,'OWNER_EMAIL_NOT_VERIFIED');
+   await db.user.update({where:{id:ownerId},data:{emailVerifiedAt:new Date()}});
+   // The background pass approves it once eligible; the global kill switch is never touched.
+   await db.platformSendingControl.upsert({where:{id:'global'},create:{id:'global',suspended:true,reason:'QA hold'},update:{suspended:true,reason:'QA hold'}});
+   assert.ok(await autoApproveEligibleWorkspaces(db)>=1);assert.ok((await setting(unverified)).platformApprovedAt);
+   assert.equal((await db.platformSendingControl.findUnique({where:{id:'global'}})).suspended,true,'automatic approval never lifts the global kill switch');
+   await db.platformSendingControl.update({where:{id:'global'},data:{suspended:false,reason:''}});
+  });
+
+  await t.test('Shared Resend account allowance: concurrent reservations never exceed the account-wide daily and monthly limits',async()=>{
+   const {reserveResendAccountUnit,resendAccountProblems,resendAccountUsage,countResendAccountUnit,accountWindows}=require('../dist/sending/resend-account-limits');
+   const env={RESEND_ACCOUNT_DAILY_LIMIT:'5',RESEND_ACCOUNT_MONTHLY_LIMIT:'7'},now=new Date('2026-12-23T12:00:00Z');
+   await resetLimits();
+   const results=await Promise.all(Array.from({length:12},()=>db.$transaction(tx=>reserveResendAccountUnit(tx,true,now,env))));
+   assert.equal(results.filter(Boolean).length,5,'exactly the daily allowance, across concurrent workers');
+   const used=await resendAccountUsage(db,now,env);assert.deepEqual(used.used,{day:5,month:5});assert.equal(used.remaining,0);
+   assert.deepEqual(await resendAccountProblems(db,true,now,env),['RESEND_ACCOUNT_DAILY_LIMIT_REACHED']);
+   // The next UTC day starts at zero, but the month allowance (7) still caps it.
+   const tomorrow=new Date('2026-12-24T00:00:01Z');
+   const next=await Promise.all(Array.from({length:6},()=>db.$transaction(tx=>reserveResendAccountUnit(tx,true,tomorrow,env))));
+   assert.equal(next.filter(Boolean).length,2,'month allowance shared across days');
+   assert.deepEqual(await resendAccountProblems(db,true,tomorrow,env),['RESEND_ACCOUNT_MONTHLY_LIMIT_REACHED']);
+   const w=accountWindows(tomorrow);assert.equal((await db.sendRateBucket.findUnique({where:{key:w.day.key}})).count,2,'a refused month reservation gives its day unit back');
+   // Account emails are counted (never refused); limits unset fail closed only when billing is enforced.
+   await countResendAccountUnit(db,tomorrow);assert.equal((await db.sendRateBucket.findUnique({where:{key:w.month.key}})).count,8);
+   assert.deepEqual(await resendAccountProblems(db,true,now,{}),['RESEND_ACCOUNT_LIMITS_NOT_CONFIGURED']);
+   assert.deepEqual(await resendAccountProblems(db,false,now,{}),[]);
+   assert.equal(await db.$transaction(tx=>reserveResendAccountUnit(tx,true,now,{})),false);
+   await resetLimits();
+  });
+
   await t.test('M3: webhook limits are isolated per provider route and cannot be bypassed with forwarded headers',async()=>{
    const hook=(provider,headers={},body='[]')=>request('',`/webhooks/email-provider/${provider}?relayId=${randomUUID()}`,'POST',body,headers);
    const xff=(...hops)=>({'X-Forwarded-For':hops.join(', ')});
