@@ -2,9 +2,9 @@
 // reviewed in one place (exported to docs/company-team/phase-a-ui-copy.txt for owner review).
 // Plain, non-technical language.
 export const copy = {
-  tab: 'Company Campaign Sending',
+  tab: 'Company Campaigns',
   tabGroup: 'COMPANY',
-  loading: 'Loading Company Campaign Sending…',
+  loading: 'Loading Company Campaigns…',
   retry: 'Try again',
   signIn: 'Sign in',
   close: 'Close',

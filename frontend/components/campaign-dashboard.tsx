@@ -61,7 +61,31 @@ const pageTitles: Record<string, string> = {
   contacts: 'Contacts', segments: 'Audience segments', 'advanced-audiences': 'Audience intelligence', tags: 'Tags', verification: 'Email verification', imports: 'Import history',
   campaigns: 'Campaigns', experiments: 'Experiments', optimization: 'Optimization', automations: 'Automations',
   analytics: 'Analytics', deliverability: 'Deliverability center', alerts: 'Health alerts', reputation: 'Sender reputation', suppressions: 'Suppression list',
-  contributors: 'Contributors', settings: 'Workspace settings', company: 'Company Campaign Sending', billing: 'Plans & billing',
+  contributors: 'Contributors', settings: 'Workspace settings', company: 'Company Campaigns', billing: 'Plans & billing',
+};
+// One-line description under each page title.
+const pageSubtitles: Record<string, string> = {
+  overview: 'A clear view of your audience and workspace activity.',
+  onboarding: 'Connect your email, confirm your sender, and prepare your first campaign.',
+  sending: 'Manage domains, sender identities, sending methods, and delivery health.',
+  contacts: 'Manage your audience, contact details, and subscription status.',
+  segments: 'Build dynamic audiences from rules that update as your contacts change.',
+  'advanced-audiences': 'Understand your audience and build groups from engagement evidence.',
+  tags: 'Label contacts so you can find, filter and target them quickly.',
+  verification: 'Check contact addresses before you send to protect your sender reputation.',
+  imports: 'Review your contact imports and their results.',
+  campaigns: 'Create, review, approve and schedule your campaigns.',
+  experiments: 'Test campaign variants and compare the results.',
+  optimization: 'Recommendations to improve your campaigns and audience.',
+  automations: 'Design thoughtful customer journeys, one meaningful step at a time.',
+  analytics: 'See how your campaigns are performing.',
+  deliverability: 'Monitor domain health and delivery signals.',
+  alerts: 'Warnings about your sending health that need attention.',
+  reputation: 'Track your sender reputation, bounces and complaints.',
+  suppressions: 'Addresses that will not receive your campaigns.',
+  contributors: 'Invite people and manage their roles in this workspace.',
+  settings: 'Workspace details, your role and appearance preferences.',
+  billing: 'Choose a plan, see what is included, and manage your subscriptions.',
 };
 const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[] = [
   { id: 'overview', label: 'Overview', icon: 'grid', tabs: [{ id: 'overview', label: 'Overview' }] },
@@ -173,7 +197,7 @@ export default function CampaignDashboard() {
   useEffect(()=>{if(googleReturn?.workspace&&workspaces.some(m=>m.workspace.id===googleReturn.workspace))setActive(googleReturn.workspace);},[googleReturn,workspaces]);
   useEffect(()=>{if(postmasterWorkspace&&workspaces.some(m=>m.workspace.id===postmasterWorkspace))setActive(postmasterWorkspace);},[postmasterWorkspace,workspaces]);
   const refreshWorkspaces = useCallback(async () => {
-    // Company workspaces are operated only from the Company Campaign Sending tab.
+    // Company workspaces are operated only from the Company Campaigns tab.
     const result = (await api<Membership[]>('/workspaces')).filter(item => item.workspace.kind !== 'COMPANY');
     setWorkspaces(result);
     setActive(current => result.some(item => item.workspace.id === current) ? current : (result[0]?.workspace.id || ''));
@@ -452,14 +476,17 @@ export default function CampaignDashboard() {
           {workspaces.map(item => <option key={item.workspace.id} value={item.workspace.id}>{item.workspace.name}</option>)}
         </select>
       </div>
-      <nav className="side-nav" aria-label="Main navigation">
-        {!collapsed && <span className="side-label nav-label">MENU</span>}
-        {sections.map(item => { const current = section?.id === item.id; return <button key={item.id} title={collapsed ? item.label : undefined} aria-current={current ? 'page' : undefined} className={`nav-link ${current ? 'active' : ''}`} onClick={() => { if (current) setMobileNav(false); else changePage(item.tabs[0].id); }}><Icon name={item.icon} />{!collapsed && <span>{item.label}</span>}{item.id === 'audience' && !collapsed && summary?.contacts ? <span className="nav-count">{summary.contacts.toLocaleString()}</span> : null}</button>; })}
-      </nav>
-      <nav className="side-nav side-company" aria-label="Company">
-        {!collapsed && <span className="side-label nav-label">{companyCopy.tabGroup}</span>}
-        <button title={collapsed ? companyCopy.tab : undefined} aria-current={page === 'company' ? 'page' : undefined} className={`nav-link ${page === 'company' ? 'active' : ''}`} onClick={() => changePage('company')}><Icon name="mail" />{!collapsed && <span>{companyCopy.tab}</span>}</button>
-      </nav>
+      {/* One scroll area for both navigation groups; brand, workspace picker and footer stay pinned. */}
+      <div className="sidebar-scroll">
+        <nav className="side-nav" aria-label="Main navigation">
+          {!collapsed && <span className="side-label nav-label">MENU</span>}
+          {sections.map(item => { const current = section?.id === item.id; return <button key={item.id} title={collapsed ? item.label : undefined} aria-current={current ? 'page' : undefined} className={`nav-link ${current ? 'active' : ''}`} onClick={() => { if (current) setMobileNav(false); else changePage(item.tabs[0].id); }}><Icon name={item.icon} />{!collapsed && <span>{item.label}</span>}{item.id === 'audience' && !collapsed && summary?.contacts ? <span className="nav-count">{summary.contacts.toLocaleString()}</span> : null}</button>; })}
+        </nav>
+        <nav className="side-nav side-company" aria-label="Company">
+          {!collapsed && <span className="side-label nav-label">{companyCopy.tabGroup}</span>}
+          <button title={collapsed ? companyCopy.tab : undefined} aria-current={page === 'company' ? 'page' : undefined} className={`nav-link ${page === 'company' ? 'active' : ''}`} onClick={() => changePage('company')}><Icon name="mail" />{!collapsed && <span>{companyCopy.tab}</span>}</button>
+        </nav>
+      </div>
       <div className="sidebar-bottom">
         <button className={`nav-link ${page === 'contributors' ? 'active' : ''}`} onClick={() => changePage('contributors')} title={collapsed ? 'Contributors' : undefined}><Icon name="users" />{!collapsed && <span>Contributors</span>}</button>
         <button className={`nav-link ${page === 'billing' ? 'active' : ''}`} onClick={() => changePage('billing')} title={collapsed ? 'Plans & billing' : undefined}><Icon name="tag" />{!collapsed && <span>Plans & billing</span>}</button>
@@ -479,7 +506,7 @@ export default function CampaignDashboard() {
         <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
         {sectionTabs && <SectionTabs label={`${sectionTabs.label} sections`} tabs={sectionTabs.tabs} active={page} onSelect={changePage}/>}
         {page === 'company' && <CompanyModule checkout={checkout} plan={companyPlan} onPlanUsed={clearCompanyPlan} onExit={() => changePage('overview')}/>}
-        {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{page === 'overview' ? 'A clear view of your audience and workspace activity.' : page === 'contacts' ? 'Manage your audience, contact details, and subscription status.' : page === 'automations' ? 'Design thoughtful customer journeys, one meaningful step at a time.' : page === 'sending' ? 'Manage domains, sender identities, sending methods, and delivery health.' : page === 'billing' ? 'Choose a plan, see what is included, and manage your subscriptions.' : 'Organize your workspace audience with clear, actionable tools.'}</p></div>
+        {page !== 'company' && <div className="page-heading"><div><p className="eyebrow">{workspace.workspace.name.toUpperCase()}</p><h1>{title}</h1><p className="page-subtitle">{pageSubtitles[page] || 'Organize your workspace audience with clear, actionable tools.'}</p></div>
           {page === 'contacts' && canEdit && <button className="button button-primary" onClick={() => { setEditing(null); setModal('contact'); }}><Icon name="plus" />Add contact</button>}
         </div>}
 

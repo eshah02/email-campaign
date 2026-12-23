@@ -119,7 +119,7 @@ export function BillingView({ kind, id, call, checkout, seatsUsed }: Props) {
     const viaOther = !mine && sources.length > 0 && !sources.some(s => s.kind === 'STANDALONE') ? methodLine(entitlements?.methods[methodKey!], plan.name) : null;
     const purchasable = !state?.purchasable || state.purchasable.includes(plan.product);
     const price = planPrice(plan);
-    return <article key={plan.product} className={`panel billing-plan${plan.comingSoon ? ' billing-plan-soon' : ''}`} aria-labelledby={`plan-${plan.product}`}>
+    return <article key={plan.product} className={`panel billing-plan${plan.comingSoon ? ' billing-plan-soon' : ''}${mine ? ' is-current' : ''}`} aria-labelledby={`plan-${plan.product}`}>
       <header>
         <h4 id={`plan-${plan.product}`}>{plan.name}</h4>
         {plan.comingSoon ? <span className="badge badge-pending">Coming soon</span> : mine ? <span className={`badge ${mine.status === 'PAST_DUE' ? 'badge-unsubscribed' : 'badge-subscribed'}`}>{mine.status === 'PAST_DUE' ? 'Payment failed' : 'Current plan'}</span> : null}

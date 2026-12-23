@@ -52,10 +52,10 @@ const companyNav=(page:Page)=>page.getByRole('navigation',{name:'Company'});
 test('every user sees the tab and the real Company & Team screen (no coming soon); company workspaces stay out of the regular switcher',async({page})=>{
  const s=await fixture(page,{workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'},{id:CID,name:'Acme company',kind:'COMPANY'}]});
  await page.goto('/');
- await expect(companyNav(page).getByRole('button',{name:'Company Campaign Sending'})).toBeVisible();
+ await expect(companyNav(page).getByRole('button',{name:'Company Campaigns'})).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Select workspace'}).locator('option')).toHaveText(['My workspace']);
  await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('button')).toHaveCount(7);
- await companyNav(page).getByRole('button',{name:'Company Campaign Sending'}).click();
+ await companyNav(page).getByRole('button',{name:'Company Campaigns'}).click();
  await expect(page).toHaveURL(/#company$/);
  await expect(page.getByRole('heading',{name:'Send campaigns as a company'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Choose a Company plan'})).toBeEnabled();
@@ -178,7 +178,7 @@ test('a user with only company memberships reaches the module without an individ
  const s=await fixture(page,{workspaces:[{id:CID,name:'Acme',kind:'COMPANY'}],companies:[{id:CID,name:'Acme',role:'OWNER',isAdmin:true,createdAt:'2026-12-01T00:00:00Z',access:PREVIEW}]});
  await page.goto('/');
  await expect(page.getByRole('heading',{name:'Create a workspace'})).toBeVisible();
- await page.getByRole('button',{name:'Company Campaign Sending'}).click();
+ await page.getByRole('button',{name:'Company Campaigns'}).click();
  await expect(page.getByRole('heading',{name:'Acme',exact:true})).toBeVisible();
  await expect(page.locator('.company-header').getByText('Early access',{exact:true})).toBeVisible();
  await expect(page.getByText('Sending features are locked')).toHaveCount(0);

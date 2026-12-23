@@ -65,7 +65,7 @@
 .company-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .company-standalone { min-height: 100vh; padding: 24px; display: grid; align-content: start; gap: 18px; max-width: 1100px; margin: 0 auto; }
 .company-standalone-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.side-company { padding: 0 12px; margin-top: 8px; }
+/* Company sidebar group: spacing comes from .sidebar-scroll .side-company in style.css. */
 /* A2 Domain Connection */
 .company-domain-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 4px; }
 .company-domain-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
@@ -118,7 +118,7 @@
 .company-radios label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .company-radios span { display: grid; gap: 2px; }
 /* Phase B: keep radio buttons and checkboxes at their normal size on narrow screens. */
-.company-radios input[type="radio"], .company-panel input[type="checkbox"] { width: auto; height: auto; flex: 0 0 auto; margin-top: 3px; }
+.company-radios input[type="radio"], .company-panel input[type="checkbox"] { margin-top: 2px; }
 .company-radios small { color: var(--text-muted); font-size: 12px; }
 .company-hint { margin: 0; max-width: 420px; font-size: 13px; color: var(--amber-text); }
 
