@@ -13,6 +13,9 @@ import { SenderGrants } from './sender-authorization';
 import { PlatformSendingAdmin } from './platform-admin';
 import { WebhookRateLimiter, WebhookReplayGuard, webhookReplayKey, type WebhookTicket } from './webhook-rate-limit';
 import { isPlatformAdmin } from './sending-policy';
+import { managedSendingStatus, publicPlatformDomain, setPlatformDomainSuspension, setupManagedSender, setupPlatformDomain } from './managed-sending';
+import { managedSharedDomain } from '../billing/catalog';
+import { autoApproveWorkspace } from './auto-approval';
 const admins=['OWNER','ADMIN'];
 @Controller()
 export class SendingController{
@@ -21,6 +24,10 @@ export class SendingController{
   readonly webhookReplays=new WebhookReplayGuard();
   constructor(readonly db:Database,readonly setup:SendingSetupService,readonly sending:SendingService,readonly events:SendingEventsService){this.platform=new PlatformSendingAdmin(setup);}
   private async access(req:Request,w:string,write=false){if(write)protectOrigin(req);const actor=session(req);req.res?.setHeader('Cache-Control','private, no-store');const member=await this.db.membership.findUnique({where:{workspaceId_userId:{workspaceId:w,userId:actor.sub}}});if(!member||member.status!=='ACTIVE'||write&&!admins.includes(member.role))fail('Sending access denied',403);await this.setup.limit('sending-api:'+w+':'+actor.sub+':'+(write?'write':'read'),write?30:300,60000);return member!;}
+  // Managed Sending (shared EmailGenZ domain). Anyone in the workspace can read; only the Owner sets it up or changes it.
+  @Get('workspaces/:workspaceId/sending/managed') async managedStatus(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);return managedSendingStatus(this.db,w);}
+  @Post('workspaces/:workspaceId/sending/managed') async managedSetup(@Req()r:Request,@Param('workspaceId')w:string,@Body()b:unknown){const m=await this.access(r,w,true);if(m.role!=='OWNER')fail('Only the workspace Owner can set up Managed Sending',403);await this.setup.limit('managed-sender-setup:'+w,10,3600000);
+    return setupManagedSender(this.db,w,m.userId,b,async relayId=>{try{await this.setup.testRelay(w,relayId,m.userId)}catch{/* the background refresh retests it */}try{await autoApproveWorkspace(this.db,w)}catch{/* retried by the background pass */}});}
   @Get('workspaces/:workspaceId/sending/onboarding') async onboardingConfig(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);return this.setup.onboarding.configuration();}
   @Post('workspaces/:workspaceId/sending/onboarding') async startOnboarding(@Req()r:Request,@Param('workspaceId')w:string,@Body()b:unknown){const m=await this.access(r,w,true);return this.setup.onboarding.start(w,m.userId,b);}
   @Get('workspaces/:workspaceId/sending/onboarding/:id') async onboardingStatus(@Req()r:Request,@Param('workspaceId')w:string,@Param('id')id:string){await this.access(r,w);return this.setup.onboarding.status(w,id);}
@@ -52,6 +59,10 @@ export class SendingController{
   @Get('workspaces/:workspaceId/sending/health') async health(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);const [jobs,events,recipients,settings]=await Promise.all([this.db.campaignSendJob.findMany({where:{workspaceId:w},orderBy:{createdAt:'desc'},take:30,include:{campaign:{select:{id:true,name:true}}}}),this.db.sendingHealthEvent.findMany({where:{workspaceId:w},orderBy:{createdAt:'desc'},take:50}),this.db.campaignRecipient.groupBy({where:{workspaceId:w},by:['state'],_count:true}),this.setup.settings(w)]);return {jobs,events,counts:Object.fromEntries(recipients.map(r=>[r.state,r._count])),settings,observability:'SMTP acceptance is not inbox delivery. Local captures are counted separately.'};}
   // Phase 7C: platform administrator routes. Identity comes from the signed session only.
   private async platformAdmin(r:Request,write:boolean){if(write)protectOrigin(r);const actor=session(r);r.res?.setHeader('Cache-Control','private, no-store');if(!isPlatformAdmin(actor.sub))fail('Platform administrator access required',403);await this.setup.limit('platform-admin:'+actor.sub+':'+(write?'write':'read'),write?20:120,60000);return actor.sub;}
+  // Managed Sending: register and recheck EmailGenZ's shared sending domain, or pause all Managed Sending.
+  @Get('platform/sending/managed-domain') async platformManagedDomain(@Req()r:Request){await this.platformAdmin(r,false);const domain=managedSharedDomain();return {configuredDomain:domain,domain:domain?publicPlatformDomain(await this.db.platformSendingDomain.findUnique({where:{domain}})):null};}
+  @Post('platform/sending/managed-domain') async platformManagedDomainSetup(@Req()r:Request,@Body()b:unknown){object(b,[]);const actor=await this.platformAdmin(r,true);return setupPlatformDomain(this.db,this.setup.onboarding.provider,this.setup.onboarding.pauseProvider,actor);}
+  @Post('platform/sending/managed-domain/suspension') async platformManagedDomainSuspension(@Req()r:Request,@Body()b:unknown){const actor=await this.platformAdmin(r,true);return setPlatformDomainSuspension(this.db,actor,b);}
   @Get('platform/sending/workspaces/:w') async platformReview(@Req()r:Request,@Param('w')w:string){await this.platformAdmin(r,false);return this.platform.review(w);}
   @Post('platform/sending/workspaces/:w/reactivate') async platformReactivate(@Req()r:Request,@Param('w')w:string,@Body()b:unknown){return this.platform.reactivate(w,await this.platformAdmin(r,true),b);}
   @Post('platform/sending/workspaces/:w/suspend') async platformSuspend(@Req()r:Request,@Param('w')w:string,@Body()b:unknown){return this.platform.suspend(w,await this.platformAdmin(r,true),b);}

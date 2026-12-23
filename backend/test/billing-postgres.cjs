@@ -1232,6 +1232,25 @@ test('Billing core uses an isolated database only',{timeout:600000},async t=>{
    await paidRow(f.id,'DOMAIN');assert.equal((await methodsOf(f.id)).DOMAIN,true,'a Paddle row grants');
   });
 
+  await t.test('B36 Managed Sending on sale: same checkout and webhook grant Managed + Google; switching it off keeps paid subscriptions and stops new sales',async()=>{
+   const MON={MANAGED_SENDING_ENABLED:'true',MANAGED_DAILY_SEND_LIMIT:'100',MANAGED_MONTHLY_SEND_LIMIT:'1000',MANAGED_SENDING_DOMAIN:'send.emailgenz.test'};
+   const m=(await good('outsider','/workspaces','POST',{name:'Managed buyer'})).workspace,mp='/workspaces/'+m.id;
+   status(await buy('outsider',mp,'MANAGED'),409,'PLAN_NOT_AVAILABLE','not on sale while switched off');
+   await envWith({...MON,MANAGED_SENDING_DOMAIN:undefined},async()=>status(await buy('outsider',mp,'MANAGED'),409,'PLAN_NOT_AVAILABLE','not on sale while its configuration is incomplete'));
+   await envWith(MON,async()=>{
+    const plan=(await good('outsider','/billing/plans')).plans.find(x=>x.product==='MANAGED');assert.equal(plan.comingSoon,false);assert.equal(plan.available,true);
+    const tx=await bought('outsider',mp,'MANAGED'),s=pay(tx.id);
+    assert.equal((await notify(tx,'transaction.completed')).status,200);
+    assert.deepEqual(await methodsOf(m.id),{DOMAIN:false,MANAGED:true,GOOGLE:true},'Managed includes Google');
+    const row=await rowOf(s);assert.deepEqual([row.product,row.status,row.providerPriceId],['MANAGED','ACTIVE',PRICES.MANAGED]);
+    status(await buy('outsider',mp,'MANAGED'),409,'ALREADY_SUBSCRIBED');
+    await envWith({MANAGED_SENDING_ENABLED:undefined},async()=>{
+     assert.equal((await notify(s)).status,200);assert.equal((await methodsOf(m.id)).MANAGED,true,'a paid subscription is never revoked by switching sales off');
+     const other=(await good('outsider','/workspaces','POST',{name:'Managed late buyer'})).workspace;status(await buy('outsider','/workspaces/'+other.id,'MANAGED'),409,'PLAN_NOT_AVAILABLE');
+    });
+   });
+  });
+
   await t.test('B35 nothing reached Paddle outside the supported calls',async()=>{
    assert.deepEqual(unexpected,[]);
    assert.ok(calls.every(([method])=>['GET','POST','PATCH'].includes(method)));

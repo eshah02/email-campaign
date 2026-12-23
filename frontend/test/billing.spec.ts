@@ -24,7 +24,7 @@ const NONE={DOMAIN:{name:'Domain Sending',active:false,sources:[]},MANAGED:{name
 const sub=(over:any={})=>({id:'s1',product:'DOMAIN',name:'Domain Sending',status:'ACTIVE',currentPeriodEnd:'2027-02-15T00:00:00Z',cancelAtPeriodEnd:false,cancelAt:null,canceledAt:null,endedAt:null,latestInvoiceStatus:'paid',includes:['Google Sending'],paid:true,...over});
 const state=(over:any={})=>({billingEnabled:true,canManage:true,workspaceKind:'INDIVIDUAL',hasBillingAccount:false,purchasable:['GOOGLE','DOMAIN','COMPANY_STANDARD','COMPANY_UNLIMITED'],subscriptions:[],entitlements:{methods:NONE},...over});
 
-type Opts={invoices?:any[];paidAfterSync?:boolean;role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number;companyOnSale?:boolean};
+type Opts={plans?:any[];invoices?:any[];paidAfterSync?:boolean;role?:'OWNER'|'ADMIN'|'EDITOR';billing?:any;entitlements?:any;sendBlocked?:string;companyRole?:'OWNER'|'ADMIN'|'EDITOR';companyBilling?:any;companyMembers?:number;companyOnSale?:boolean};
 async function fixture(page:Page,o:Opts={}){
  const log={writes:[] as {path:string;body:any}[],errors:[] as string[]};let synced=false;
  page.on('pageerror',e=>log.errors.push(e.message));
@@ -42,7 +42,7 @@ async function fixture(page:Page,o:Opts={}){
   if(p==='/api/workspaces')return ok([{role,workspace:{id:'ws1',name:'QA workspace',slug:'ws1',kind:'INDIVIDUAL',createdAt:'2026-12-01T00:00:00Z'}}]);
   if(p==='/api/workspaces/ws1/summary')return ok({members:1,contacts:0,subscribed:0,unsubscribed:0,segments:1,campaigns:1,recentImports:0,recentContacts:[],recentImportJobs:[]});
   if(p==='/api/workspaces/ws1/members')return ok([]);
-  if(p==='/api/billing/plans')return ok({billingEnabled:true,plans:PLANS});
+  if(p==='/api/billing/plans')return ok({billingEnabled:true,plans:o.plans||PLANS});
   if(p==='/api/workspaces/ws1/billing'&&m==='GET'){
    if(role==='EDITOR')return route.fulfill({status:403,json:{statusCode:403,code:'BILLING_VIEW_NOT_ALLOWED',message:'Only the Owner or an Admin can view billing.'}});
    if(synced&&o.paidAfterSync)return ok(state({canManage:true,onSale:true,hasBillingAccount:true,subscriptions:[sub()]}));
@@ -119,6 +119,21 @@ test('Owner subscribes: POST checkout with product and terms version, opens the 
  expect(log.writes.slice(1).every(w=>w.path==='/api/workspaces/ws1/billing/sync')).toBe(true);
  const paddle=await page.evaluate(()=>{const p=(window as any).__paddle;return {env:p.env,token:p.token,opened:p.opened.map((o:any)=>o.transactionId)};});
  expect(paddle).toEqual({env:'sandbox',token:'test_qa_client_token_fixture',opened:[TXN]});
+ expect(log.errors).toEqual([]);
+});
+
+test('Managed Sending on sale: its card shows the Paddle price and Subscribe opens the same Paddle checkout with product MANAGED',async({page})=>{
+ await paddleStub(page);
+ const plans=PLANS.map(p=>p.product==='MANAGED'?{...p,amount:3000,currency:'usd',interval:'month',available:true,comingSoon:false}:p);
+ const log=await fixture(page,{plans,billing:state({onSale:true,purchasable:['GOOGLE','DOMAIN','MANAGED','COMPANY_STANDARD','COMPANY_UNLIMITED']})});
+ await page.goto('/#billing');
+ const managed=planCard(page,'Managed Sending');
+ await expect(managed.getByText('Coming soon')).toHaveCount(0);
+ await expect(managed).toContainText('$30');
+ await page.locator('.billing-terms input[type=checkbox]').check();
+ await page.getByRole('button',{name:'Subscribe to Managed Sending'}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).__paddle.opened.length)).toBe(1);
+ expect(log.writes[0]).toEqual({path:'/api/workspaces/ws1/billing/checkout',body:{product:'MANAGED',acceptTerms:true,legalVersion:'2026-12-20'}});
  expect(log.errors).toEqual([]);
 });
 

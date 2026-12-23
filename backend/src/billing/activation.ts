@@ -1,5 +1,5 @@
 import { productionLike } from '../staging-only';
-import { PLANS, priceId, sendingCaps, BILLING_PRODUCTS } from './catalog';
+import { PLANS, priceId, sendingCaps, BILLING_PRODUCTS, planUnavailable } from './catalog';
 import { appPublicUrl, billingEnabled, billingMode, clientToken, liveModeAllowed, paddleEnvironment, usableMode, webhookSecret } from './provider';
 
 // ---------------------------------------------------------------------------------------------
@@ -43,10 +43,11 @@ export function activationConfig(env: NodeJS.ProcessEnv = process.env): { comple
     { name: 'PADDLE_CLIENT_TOKEN matches the environment', ok: !!clientToken(env) },
     { name: 'PADDLE_WEBHOOK_SECRET is set', ok: !!webhookSecret(env) },
     { name: 'APP_PUBLIC_URL is a public HTTPS origin', ok: !!appPublicUrl(env) },
-    ...BILLING_PRODUCTS.filter(p => !PLANS[p].unavailable).map(p => ({ name: `${PLANS[p].priceEnv} is set`, ok: !!priceId(p, env) })),
+    ...BILLING_PRODUCTS.filter(p => !planUnavailable(p, env)).map(p => ({ name: `${PLANS[p].priceEnv} is set`, ok: !!priceId(p, env) })),
     { name: 'DOMAIN_DAILY_SEND_LIMIT and DOMAIN_MONTHLY_SEND_LIMIT are set', ok: sendingCaps('DOMAIN', env).configured },
     { name: 'COMPANY_DAILY_SEND_LIMIT and COMPANY_MONTHLY_SEND_LIMIT are set', ok: sendingCaps('COMPANY', env).configured },
-    { name: 'MANAGED_SENDING_ENABLED is not true', ok: env.MANAGED_SENDING_ENABLED !== 'true' },
+    // Managed Sending is optional and self-contained: until its own configuration is complete it is simply not offered
+    // (planUnavailable), so it never blocks activation for the other plans.
     // Billing enforcement is in effect: the development-only override is neither set nor honoured on this process.
     { name: 'BILLING_ENFORCEMENT development override is not in effect', ok: !developmentOverrideActive(env) },
   ];

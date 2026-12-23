@@ -45,7 +45,7 @@ test('managed: unmatched critical events are never acknowledged; non-critical an
  const confirm=event('email.bounced',{campaignos_purpose:'sender_confirmation'});assert.deepEqual(await receiveManagedResend(none,{},confirm,sign(confirm)),{processed:0,duplicates:0,ignored:1});assert.equal(last().outcome,'NON_CAMPAIGN_IGNORED');noSecrets();
 });
 test('managed: a recipient tag of another tenant without a matching binding is rejected before relay processing',async()=>{
- let relayReads=0;const db={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async q=>{if(!q.where.workspaceId)return source();assert.deepEqual(q.where,{workspaceId:WB,relayId:RB,providerWebhookId:HOOK});return null}},campaignRecipient:{findUnique:async()=>({workspaceId:WB,job:{relayId:RB,mode:'RESEND'}})},smtpRelayConnection:{findUnique:async()=>{relayReads++}}};
+ let relayReads=0;const db={platformWebhookSecret:{findUnique:async()=>platform()},managedSendingDomain:{findFirst:async q=>{if(!q.where.workspaceId)return source();assert.deepEqual(q.where,{workspaceId:WB,relayId:RB,providerWebhookId:HOOK});return null}},managedSenderIdentity:{findFirst:async q=>{assert.deepEqual(q.where,{workspaceId:WB,relayId:RB});return null}},campaignRecipient:{findUnique:async()=>({workspaceId:WB,job:{relayId:RB,mode:'RESEND'}})},smtpRelayConnection:{findUnique:async()=>{relayReads++}}};
  const raw=event('email.complained');await rejected(receiveManagedResend(db,{},raw,sign(raw)),409,'BINDING_NOT_FOUND');assert.equal(last().workspaceId,WB);assert.equal(relayReads,0);
 });
 

@@ -75,10 +75,12 @@ test('enforcement is on by default and the off switch is refused in production',
   assert.equal(E.billingEnforced({BILLING_ENFORCEMENT:'false',NODE_ENV:'test'}),true,'only "off" is recognised');
 });
 test('sending method is derived from the connection; legacy connections are retired; capture is never blocked',async()=>{
-  const tx=binding=>({managedSendingDomain:{findFirst:async()=>binding}});
+  const tx=(binding,identity=null)=>({managedSendingDomain:{findFirst:async()=>binding},managedSenderIdentity:{findFirst:async()=>identity}});
   assert.equal(await E.jobSendingMethod(tx(null),{workspaceId:'w',mode:'GMAIL',relayId:'r',relay:{mode:'GMAIL'}}),'GOOGLE');
   assert.equal(await E.jobSendingMethod(tx({phase:'ACTIVE'}),{workspaceId:'w',mode:'RESEND',relayId:'r',relay:{mode:'RESEND'}}),'DOMAIN');
   assert.equal(await E.jobSendingMethod(tx(null),{workspaceId:'w',mode:'RESEND',relayId:'r',relay:{mode:'RESEND'}}),'LEGACY','own Resend key');
+  assert.equal(await E.jobSendingMethod(tx(null,{workspaceId:'w'}),{workspaceId:'w',mode:'RESEND',relayId:'r',relay:{mode:'RESEND'}}),'MANAGED','a Managed Sending identity on the shared domain');
+  assert.equal(await E.jobSendingMethod(tx({phase:'ACTIVE'},{workspaceId:'w'}),{workspaceId:'w',mode:'RESEND',relayId:'r',relay:{mode:'RESEND'}}),'DOMAIN','a customer-domain binding wins');
   assert.equal(await E.jobSendingMethod(tx(null),{workspaceId:'w',mode:'SMTP',relayId:'r',relay:{mode:'SMTP'}}),'LEGACY');
   assert.equal(await E.jobSendingMethod(tx(null),{workspaceId:'w',mode:'CAPTURE',relayId:'r',relay:{mode:'CAPTURE'}}),null);
   assert.equal(await E.jobSendingMethod(tx(null),{workspaceId:'w',mode:'RESEND',relayId:'r',relay:{mode:'SMTP'}}),'LEGACY','a relay changed under a frozen job');
@@ -96,7 +98,16 @@ test('catalogue: prices come only from env Paddle price IDs (pri_ + 26); unknown
   assert.equal(C.priceId('DOMAIN',{STRIPE_PRICE_DOMAIN:pri('b')}),null,'retired Stripe variables are ignored');
   assert.deepEqual(Object.values(C.PLANS).map(p=>p.expectedMonthlyCents),[1000,2000,3000,5000,10000]);
   assert.deepEqual(Object.values(C.PLANS).map(p=>p.priceEnv),['PADDLE_PRICE_GOOGLE','PADDLE_PRICE_DOMAIN','PADDLE_PRICE_MANAGED','PADDLE_PRICE_COMPANY_STANDARD','PADDLE_PRICE_COMPANY_UNLIMITED']);
-  assert.equal(C.PLANS.MANAGED.unavailable,true,'Managed Sending cannot be bought until PR3');
+  assert.equal(C.PLANS.MANAGED.unavailable,undefined,'Managed Sending is controlled by its own switch, not a hard block');
+  // Managed Sending is on sale only when switched on AND its price, caps and shared domain are all configured.
+  const M={MANAGED_SENDING_ENABLED:'true',PADDLE_PRICE_MANAGED:pri('m'),MANAGED_DAILY_SEND_LIMIT:'100',MANAGED_MONTHLY_SEND_LIMIT:'2000',MANAGED_SENDING_DOMAIN:'send.example.com'};
+  assert.equal(C.planUnavailable('MANAGED',{}),true,'off by default');
+  assert.equal(C.planUnavailable('MANAGED',M),false,'complete configuration');
+  for(const k of Object.keys(M)){const env={...M};delete env[k];assert.equal(C.planUnavailable('MANAGED',env),true,k);}
+  assert.equal(C.planUnavailable('MANAGED',{...M,MANAGED_SENDING_ENABLED:'yes'}),true,'only "true" switches it on');
+  for(const bad of ['example','-send.example.com','send..example.com','https://send.example.com','send.example.com/x'])assert.equal(C.managedSharedDomain({MANAGED_SENDING_DOMAIN:bad}),null,bad);
+  assert.equal(C.managedSharedDomain({MANAGED_SENDING_DOMAIN:' Send.Example.COM '}),'send.example.com');
+  for(const p of ['GOOGLE','DOMAIN','COMPANY_STANDARD','COMPANY_UNLIMITED'])assert.equal(C.planUnavailable(p,{}),false,p+' is unaffected');
 });
 test('sending caps are never invented: unset or invalid caps are reported unconfigured',()=>{
   assert.equal(C.sendingCaps('DOMAIN',{}).configured,false);
@@ -209,7 +220,7 @@ test('activation switch: off and incomplete states block; only a complete config
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'yes'}).state,'NOT_ACTIVATED','only "true" activates');
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true'}).state,'ACTIVE');
   for(const k of Object.keys(READY)){const env={...READY,BILLING_SENDING_ACTIVATED:'true'};delete env[k];assert.equal(A.activationState(env).blockCode,'BILLING_ACTIVATION_INCOMPLETE',k);}
-  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',MANAGED_SENDING_ENABLED:'true'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','Managed must stay off');
+  assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',MANAGED_SENDING_ENABLED:'true'}).blockCode,null,'an incomplete Managed Sending setup only keeps Managed off; other sending stays active');
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',PADDLE_ENVIRONMENT:'production',PADDLE_API_KEY:LIVEKEY,PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27)}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','production without approval');
   assert.equal(A.activationState({...READY,BILLING_SENDING_ACTIVATED:'true',BILLING_LIVE_MODE:'true'}).blockCode,'BILLING_ACTIVATION_INCOMPLETE','sandbox with live mode on');
   assert.ok(!JSON.stringify(A.activationConfig(READY)).includes(SBX)&&!JSON.stringify(A.activationConfig(READY)).includes(READY.PADDLE_WEBHOOK_SECRET),'no secret in the report');
@@ -220,7 +231,7 @@ test('activation switch: off and incomplete states block; only a complete config
 
 test('dispatch check: no switch state allows legacy or subscription-free sending; capture is never blocked',async()=>{
   const saved={...process.env};
-  const tx=({binding=null,subs=[],kind='INDIVIDUAL'}={})=>({managedSendingDomain:{findFirst:async()=>binding},subscription:{findMany:async()=>subs},companyEntitlementGrant:{findFirst:async()=>null},workspace:{findUnique:async()=>({kind})},sendRateBucket:{findUnique:async()=>null}});
+  const tx=({binding=null,subs=[],kind='INDIVIDUAL'}={})=>({managedSendingDomain:{findFirst:async()=>binding},managedSenderIdentity:{findFirst:async()=>null},subscription:{findMany:async()=>subs},companyEntitlementGrant:{findFirst:async()=>null},workspace:{findUnique:async()=>({kind})},sendRateBucket:{findUnique:async()=>null}});
   const job=mode=>({workspaceId:'w',mode,relayId:'r',relay:{mode}});
   const paid=[sub('DOMAIN',{provider:'PADDLE',currentPeriodEnd:new Date(Date.now()+DAY)})];
   try{
@@ -259,9 +270,10 @@ test('public checkout: open to every customer once configured, independent of ac
   // A pilot list or a staff list never changes who may buy.
   assert.equal(A.checkoutOpen({...READY,BILLING_PILOT_USER_IDS:U}),true);assert.equal(A.checkoutOpen({...READY,PLATFORM_ADMIN_USER_IDS:U}),true);
   assert.equal(A.checkoutOpen({...READY,BILLING_ENABLED:'',BILLING_PILOT_USER_IDS:U,PLATFORM_ADMIN_USER_IDS:U}),false,'no list opens an unconfigured checkout');
-  for(const bad of [{BILLING_ENABLED:''},{PADDLE_ENVIRONMENT:'production'},{PADDLE_API_KEY:LIVEKEY},{PADDLE_ENVIRONMENT:'production',PADDLE_API_KEY:LIVEKEY,PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27)},{BILLING_LIVE_MODE:'true'},{PADDLE_API_KEY:''},{PADDLE_ENVIRONMENT:''},{PADDLE_API_KEY:'sk_test_abcdefghijkl'},{PADDLE_CLIENT_TOKEN:''},{PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27)},{PADDLE_WEBHOOK_SECRET:''},{PADDLE_WEBHOOK_SECRET:'whsec_'+'w'.repeat(26)},{APP_PUBLIC_URL:'http://app.example.test'},{PADDLE_PRICE_GOOGLE:''},{PADDLE_PRICE_DOMAIN:''},{PADDLE_PRICE_DOMAIN:'price_qadomain01'},{PADDLE_PRICE_COMPANY_STANDARD:''},{PADDLE_PRICE_COMPANY_UNLIMITED:''},{DOMAIN_DAILY_SEND_LIMIT:''},{COMPANY_MONTHLY_SEND_LIMIT:''},{MANAGED_SENDING_ENABLED:'true'}])
+  for(const bad of [{BILLING_ENABLED:''},{PADDLE_ENVIRONMENT:'production'},{PADDLE_API_KEY:LIVEKEY},{PADDLE_ENVIRONMENT:'production',PADDLE_API_KEY:LIVEKEY,PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27)},{BILLING_LIVE_MODE:'true'},{PADDLE_API_KEY:''},{PADDLE_ENVIRONMENT:''},{PADDLE_API_KEY:'sk_test_abcdefghijkl'},{PADDLE_CLIENT_TOKEN:''},{PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27)},{PADDLE_WEBHOOK_SECRET:''},{PADDLE_WEBHOOK_SECRET:'whsec_'+'w'.repeat(26)},{APP_PUBLIC_URL:'http://app.example.test'},{PADDLE_PRICE_GOOGLE:''},{PADDLE_PRICE_DOMAIN:''},{PADDLE_PRICE_DOMAIN:'price_qadomain01'},{PADDLE_PRICE_COMPANY_STANDARD:''},{PADDLE_PRICE_COMPANY_UNLIMITED:''},{DOMAIN_DAILY_SEND_LIMIT:''},{COMPANY_MONTHLY_SEND_LIMIT:''}])
     assert.equal(A.checkoutOpen({...READY,...bad}),false,JSON.stringify(bad));
   assert.equal(A.checkoutOpen(Object.fromEntries(Object.entries(READY).concat([['PADDLE_PRICE_MANAGED','']]))),true,'Managed price not required');
+  assert.equal(A.checkoutOpen({...READY,MANAGED_SENDING_ENABLED:'true'}),true,'a half-configured Managed Sending never closes checkout for the other plans');
   const LIVE={PADDLE_ENVIRONMENT:'production',PADDLE_API_KEY:LIVEKEY,PADDLE_CLIENT_TOKEN:'live_'+'c'.repeat(27),BILLING_LIVE_MODE:'true'};
   assert.equal(A.checkoutOpen({...READY,...LIVE}),true,'production only when explicitly approved');
   assert.equal(A.checkoutOpen({...READY,...LIVE,BILLING_LIVE_MODE:''}),false,'production without approval');

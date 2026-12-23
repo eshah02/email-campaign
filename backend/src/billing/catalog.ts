@@ -23,14 +23,14 @@ export type PlanDefinition = {
   company: boolean;
   /** Members allowed for company plans: a number, or null for no member limit. */
   memberLimit?: number | null;
-  /** True when this product cannot be bought yet (Managed Sending launches in PR3). */
+  /** True when this product cannot be bought; see planUnavailable() for the switch that controls Managed Sending. */
   unavailable?: boolean;
 };
 
 export const PLANS: Record<BillingProduct, PlanDefinition> = {
   GOOGLE: { product: 'GOOGLE', name: 'Google Sending', summary: 'Send campaigns from your connected Google mailboxes.', includes: ['GOOGLE'], bonus: [], priceEnv: 'PADDLE_PRICE_GOOGLE', expectedMonthlyCents: 1000, company: false },
   DOMAIN: { product: 'DOMAIN', name: 'Domain Sending', summary: 'Send from your own verified domain. You add the DNS records we give you; EmailGenZ delivers through its own email infrastructure. No email-provider account or API key needed.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_DOMAIN', expectedMonthlyCents: 2000, company: false },
-  MANAGED: { product: 'MANAGED', name: 'Managed Sending', summary: 'Send without a domain of your own, from an EmailGenZ sending address with your name and your reply-to address.', includes: ['MANAGED'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_MANAGED', expectedMonthlyCents: 3000, company: false, unavailable: true },
+  MANAGED: { product: 'MANAGED', name: 'Managed Sending', summary: 'Send without a domain of your own, from an EmailGenZ sending address with your name and your reply-to address.', includes: ['MANAGED'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_MANAGED', expectedMonthlyCents: 3000, company: false },
   COMPANY_STANDARD: { product: 'COMPANY_STANDARD', name: 'Company Standard', summary: 'Company & Team for up to 10 members, with Domain Sending for your company domains.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_COMPANY_STANDARD', expectedMonthlyCents: 5000, company: true, memberLimit: 10 },
   COMPANY_UNLIMITED: { product: 'COMPANY_UNLIMITED', name: 'Company Unlimited', summary: 'Company & Team with no member limit, with Domain Sending for your company domains. Sending limits still apply.', includes: ['DOMAIN'], bonus: ['GOOGLE'], priceEnv: 'PADDLE_PRICE_COMPANY_UNLIMITED', expectedMonthlyCents: 10000, company: true, memberLimit: null },
 };
@@ -58,6 +58,27 @@ export function configuredLimit(name: string, env: NodeJS.ProcessEnv = process.e
   const raw = (env[name] || '').trim();
   if (!/^[1-9][0-9]{0,8}$/.test(raw)) return null;
   return Number(raw);
+}
+
+/** Managed Sending is sold only once the owner turns it on (MANAGED_SENDING_ENABLED=true) after configuring its
+ *  Paddle price, sending caps and the shared EmailGenZ sending domain. Off (the default) keeps it "Coming soon". */
+export function managedSendingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.MANAGED_SENDING_ENABLED || '').trim() === 'true';
+}
+/** Managed Sending is offered only when it is switched on AND its own configuration is complete: its Paddle price,
+ *  its sending caps and the shared sending domain (registered at runtime; see managed-sending.ts). Anything missing
+ *  keeps the plan "Coming soon" without affecting any other plan or the billing activation of other sending. */
+export function managedSendingConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return managedSendingEnabled(env) && !!priceId('MANAGED', env) && sendingCaps('MANAGED', env).configured && !!managedSharedDomain(env);
+}
+/** The EmailGenZ-owned domain Managed Sending sends from (MANAGED_SENDING_DOMAIN), lower-cased; null when unset or invalid. */
+export function managedSharedDomain(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = (env.MANAGED_SENDING_DOMAIN || '').trim().toLowerCase();
+  return /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(v) ? v : null;
+}
+/** Whether a plan can be offered and bought right now. Existing subscriptions are never affected by this. */
+export function planUnavailable(product: BillingProduct, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!PLANS[product].unavailable || (product === 'MANAGED' && !managedSendingConfigured(env));
 }
 
 export type SendingCaps = { daily: number | null; monthly: number | null; configured: boolean; dailyEnv: string; monthlyEnv: string };

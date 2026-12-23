@@ -1,6 +1,6 @@
 # Billing core (PR1)
 
-How EmailGenZ subscriptions, sending entitlements and Paddle billing work, and what must be configured before they are used. Paddle Billing (Merchant of Record) replaces the earlier Stripe integration. It is configured for the Paddle **sandbox** only; live needs Paddle's approval and the owner's (see [Sandbox and live never mix](#sandbox-and-live-never-mix)). Managed Sending infrastructure (PR3) and company Google mailboxes (PR2) are not part of PR1.
+How EmailGenZ subscriptions, sending entitlements and Paddle billing work, and what must be configured before they are used. Paddle Billing (Merchant of Record) replaces the earlier Stripe integration. It is configured for the Paddle **sandbox** only; live needs Paddle's approval and the owner's (see [Sandbox and live never mix](#sandbox-and-live-never-mix)). Company Google mailboxes (PR2) are not part of PR1. Managed Sending is described in [Managed Sending](../sending/managed-sending.md).
 
 ## Plans
 
@@ -8,7 +8,7 @@ How EmailGenZ subscriptions, sending entitlements and Paddle billing work, and w
 |---|---:|---|---|
 | Google Sending | $10 / month | Google mailbox sending | Individual workspace |
 | Domain Sending | $20 / month | Sending from the customer's own verified domain through EmailGenZ's Resend account, plus Google | Individual workspace |
-| Managed Sending | $30 / month | Sending from an EmailGenZ-owned domain, plus Google. **Not purchasable until PR3.** | Individual workspace |
+| Managed Sending | $30 / month | Sending from an address on EmailGenZ's shared sending domain, plus Google. On sale only once its own configuration is complete (see below). | Individual workspace |
 | Company Standard | $50 / month | Company & Team for up to 10 members, Domain Sending, Google | Company workspace |
 | Company Unlimited | $100 / month | Company & Team with no member limit, Domain Sending, Google | Company workspace |
 
@@ -72,7 +72,7 @@ Caps are never invented. The Domain and Company caps are part of the activation 
 | Family | Variables | Applied as |
 |---|---|---|
 | Domain plan (individual) | `DOMAIN_DAILY_SEND_LIMIT`, `DOMAIN_MONTHLY_SEND_LIMIT` | Buckets `plan-domain-day/month:<workspace>` (rolling 1 and 30 days) |
-| Managed plan | `MANAGED_DAILY_SEND_LIMIT`, `MANAGED_MONTHLY_SEND_LIMIT` | Same pattern (used from PR3) |
+| Managed plan | `MANAGED_DAILY_SEND_LIMIT`, `MANAGED_MONTHLY_SEND_LIMIT` | Same pattern |
 | Company plans | `COMPANY_DAILY_SEND_LIMIT`, `COMPANY_MONTHLY_SEND_LIMIT` | The existing company buckets, combined with the company's own policy limits by taking the lower value |
 
 Company Unlimited has no member limit, but it does have sending limits.
@@ -96,9 +96,8 @@ The **configuration** checked at every send, without network calls:
 - `PADDLE_CLIENT_TOKEN` matches that environment;
 - `PADDLE_WEBHOOK_SECRET` is set;
 - `APP_PUBLIC_URL` is a public HTTPS origin;
-- the four purchasable price IDs (`PADDLE_PRICE_*`) are set;
+- the price IDs of every plan on sale (`PADDLE_PRICE_*`) are set: the four always-on plans, plus Managed Sending once it is on sale;
 - the Domain and Company daily and monthly caps are set;
-- `MANAGED_SENDING_ENABLED` isn't `true`;
 - the development-only override (`BILLING_ENFORCEMENT=off`) isn't in effect.
 
 These rules hold in every state:
@@ -316,18 +315,19 @@ Values are never committed or shared in chat. Everything below is set in the Rai
 | `PADDLE_CLIENT_TOKEN` | Client-side token for Paddle.js. | `test_…` | `live_…` | Yes | Public by design |
 | `PADDLE_WEBHOOK_SECRET` | Secret key of the notification destination; verifies signatures. Paddle documents only the `pdl_ntfset_` prefix, so any printable ASCII after it is accepted, including `+`, `/` and `=`; spaces, control characters and non-ASCII are refused. Copy it unchanged: it is used as-is, never decoded. | `pdl_ntfset_…` | `pdl_ntfset_…` (the live destination's own secret) | Yes | **Secret** |
 | `PADDLE_PRICE_GOOGLE`, `PADDLE_PRICE_DOMAIN`, `PADDLE_PRICE_COMPANY_STANDARD`, `PADDLE_PRICE_COMPANY_UNLIMITED` | Paddle price IDs of the four purchasable plans. | `pri_…` of the sandbox monthly USD prices: $10, $20, $50, $100 | `pri_…` of the live prices | Yes (all four) | No |
-| `PADDLE_PRICE_MANAGED` | Price ID for Managed Sending. | Leave unset until PR3 | Leave unset until PR3 | No | No |
+| `PADDLE_PRICE_MANAGED` | Price ID for Managed Sending. | The Managed Sending sandbox price | The live price | Only to sell Managed Sending | No |
 | `APP_PUBLIC_URL` | Public HTTPS origin of the app, no path, for example `https://email-campaign-os.vercel.app`. Used for the webhook URL check and the default payment link. | The public origin | The public origin | Yes | No |
 | `BILLING_LIVE_MODE` | Owner's switch for live payments. Production credentials are refused unless exactly `true`; with sandbox credentials it must be unset. | Unset | `true`, only after Paddle approval and the owner's approval | Only for live | No |
 | `BILLING_SENDING_ACTIVATED` | Starts billed campaign sending. Unset: every send is refused. Independent of payment. | Unset until the activation check passes and the owner approves | Same | Only to send | No |
 | `BILLING_ENFORCEMENT` | Development-only override (`off`). Ignored on any Railway deployment and with `NODE_ENV=production`. | Never set on Railway | Never set on Railway | No | No |
 | `DOMAIN_DAILY_SEND_LIMIT`, `DOMAIN_MONTHLY_SEND_LIMIT`, `COMPANY_DAILY_SEND_LIMIT`, `COMPANY_MONTHLY_SEND_LIMIT` | Plan sending caps (owner decision). Unset means that family cannot send. They are part of the billing configuration, so checkout stays closed while any is unset. | Positive whole numbers | Same | Yes | No |
-| `MANAGED_DAILY_SEND_LIMIT`, `MANAGED_MONTHLY_SEND_LIMIT` | Managed caps, used from PR3. | Optional | Optional | No | No |
+| `MANAGED_DAILY_SEND_LIMIT`, `MANAGED_MONTHLY_SEND_LIMIT` | Managed caps. | Required to sell Managed Sending | Same | Only to sell Managed Sending | No |
 | `RESEND_DOMAIN_CAPACITY` | Domain limit of the existing Resend account's tier. Unset means new domains are refused. A readiness blocker, not part of checkout. | Number from the Resend dashboard | Same | For Domain Sending | No |
 | `COMPANY_PLAN_MAX_DOMAINS` | Domains a company plan may connect (default 3). | Optional | Optional | No | No |
-| `MANAGED_SENDING_ENABLED` | Must stay `false` until PR3 is approved; `true` blocks checkout and activation. | `false` | `false` | Keep `false` | No |
+| `MANAGED_SENDING_ENABLED` | Puts Managed Sending on sale and lets it send. Takes effect only when `PADDLE_PRICE_MANAGED`, both Managed caps and `MANAGED_SENDING_DOMAIN` are also valid; otherwise Managed stays "Coming soon". Never blocks checkout or activation of the other plans. Set it last. | `true` after the steps in Managed Sending | Same | Only to sell Managed Sending | No |
+| `MANAGED_SENDING_DOMAIN` | EmailGenZ's shared sending subdomain, for example `send.emailgenz.com`. Customers can never add it (or anything under it) as their own domain. | The subdomain | Same | Only to sell Managed Sending | No |
 
-**Checkout opens only when** `BILLING_ENABLED=true`, the Paddle credentials agree (usable mode), the client token matches, the webhook secret is set, `APP_PUBLIC_URL` is a public HTTPS origin, the four purchasable price IDs are set, the Domain and Company caps are set, `MANAGED_SENDING_ENABLED` is not `true` and the development override is not in effect. The plan's price and the notification destination are then verified live (see Checkout). There is no user allowlist.
+**Checkout opens only when** `BILLING_ENABLED=true`, the Paddle credentials agree (usable mode), the client token matches, the webhook secret is set, `APP_PUBLIC_URL` is a public HTTPS origin, the price IDs of every plan on sale are set, the Domain and Company caps are set and the development override is not in effect. A half-configured Managed Sending only keeps Managed Sending "Coming soon"; it never closes checkout for the other plans. The plan's price and the notification destination are then verified live (see Checkout). There is no user allowlist.
 
 The price IDs, API key, client token and notification destination must all come from the **same** Paddle environment. The code verifies the key and token formats; the webhook secret and the price IDs are confirmed only by the live readiness check (a price from the wrong environment is not found, so it fails).
 

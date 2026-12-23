@@ -51,6 +51,8 @@ export async function receiveManagedResend(db:any,delivery:any,raw:Buffer,header
   // webhook. A recipient row exists only for a submitted campaign message.
   const tenant:WebhookContext={...signed,workspaceId:r.workspaceId,relayId:r.job.relayId};
   let binding:any;try{binding=await db.managedSendingDomain.findFirst({where:{workspaceId:r.workspaceId,relayId:r.job.relayId,providerWebhookId:source.webhookId}})}catch(e){webhookReject(tenant,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}
+  // Managed Sending connections are bound to the shared platform domain through their identity instead.
+  if(!binding){try{binding=await db.managedSenderIdentity.findFirst({where:{workspaceId:r.workspaceId,relayId:r.job.relayId},select:{workspaceId:true}})}catch(e){webhookReject(tenant,'DATABASE_UNAVAILABLE',503,UNAVAILABLE,e)}}
   if(!binding)return unmatchedEvent(tenant,'BINDING_NOT_FOUND');
   return receiveResend(db,delivery,r.job.relayId,raw,headers,'resend-managed');
 }

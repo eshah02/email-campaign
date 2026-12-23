@@ -271,6 +271,7 @@ model Workspace {
   campaignSeparationOfDuties Boolean @default(false)
   sendingSetting WorkspaceSendingSetting?
   smtpRelays SmtpRelayConnection[]
+  managedSender ManagedSenderIdentity?
   campaignSendJobs CampaignSendJob[]
   sendingHealthEvents SendingHealthEvent[]
   emailTemplates EmailTemplate[]
@@ -608,6 +609,7 @@ model SenderAddress {
   relay SmtpRelayConnection? @relation(fields:[relayId,workspaceId],references:[id,workspaceId])
   grants SenderGrant[]
   sendJobs CampaignSendJob[]
+  managedIdentity ManagedSenderIdentity?
   @@unique([workspaceId, email])
   @@unique([id, workspaceId])
 }
@@ -936,6 +938,7 @@ model SmtpRelayConnection {
   googleConnection GoogleEmailConnection?
   apiSubmissions CampaignApiSubmission[]
   managedSetup ManagedSendingDomain?
+  managedIdentity ManagedSenderIdentity?
   @@unique([id,workspaceId])
   @@index([workspaceId,enabled,createdAt])
 }
@@ -961,6 +964,47 @@ model ManagedSendingDomain {
   @@unique([relayId,workspaceId])
   @@index([workspaceId,phase])
   @@index([phase,createdAt])
+}
+
+// Managed Sending: EmailGenZ's own sending subdomain, shared by every Managed Sending customer.
+// Registered in EmailGenZ's campaign Resend account by a platform administrator. The sending key is
+// restricted to this domain and stored encrypted; it is never copied into a customer connection.
+model PlatformSendingDomain {
+  domain           String                  @id
+  providerDomainId String                  @unique
+  apiKeyId         String?
+  encryptedKey     String?
+  status           String                  @default("PENDING")
+  records          Json                    @default("[]")
+  verifiedAt       DateTime?
+  lastCheckedAt    DateTime?
+  lastError        String?
+  suspendedAt      DateTime?
+  suspensionReason String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  identities       ManagedSenderIdentity[]
+}
+
+// Managed Sending: one sender address per workspace on the shared platform domain.
+model ManagedSenderIdentity {
+  workspaceId     String                @id
+  platformDomain  String
+  localPart       String                @unique
+  senderAddressId String                @unique
+  relayId         String                @unique
+  replyTo         String
+  disabledAt      DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  workspace       Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  domain          PlatformSendingDomain @relation(fields: [platformDomain], references: [domain], onDelete: Restrict)
+  sender          SenderAddress         @relation(fields: [senderAddressId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  relay           SmtpRelayConnection   @relation(fields: [relayId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([senderAddressId, workspaceId])
+  @@unique([relayId, workspaceId])
+  @@index([platformDomain])
 }
 
 model RelayConnectionTest {
