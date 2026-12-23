@@ -264,7 +264,6 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .data-table td { height: 58px; padding: 9px 13px; border-bottom: 1px solid var(--border-soft); color: var(--text-secondary); white-space: nowrap; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover { background: var(--surface-raised); }
-.data-table input[type='checkbox'] { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
 .check-col { width: 38px; padding-left: 17px !important; padding-right: 3px !important; }
 .contact-cell { display: flex; align-items: center; gap: 9px; min-width: 160px; }
 .contact-avatar { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--border); border-radius: 50%; color: #b9d1ff; background: var(--accent-soft); font-size: 11px; font-weight: 700; }
@@ -371,7 +370,6 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .tag-fieldset legend { padding: 0 5px; color: var(--text-secondary); font-size: 11px; font-weight: 600; }
 .checkbox-tags { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .checkbox-tags label { display: flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 10px; cursor: pointer; }
-.checkbox-tags input { width: 13px; min-height: 13px; accent-color: var(--accent); }
 .checkbox-tags i { order: -1; }
 .consent-details { padding: 10px; border: 1px solid var(--border); border-radius: 7px; }
 .consent-details summary { color: var(--text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; }
@@ -510,7 +508,7 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .import-history article { flex-wrap:wrap; }
 @media (max-width:800px) {
   .sidebar { visibility:hidden; }
-  .sidebar.mobile-open { visibility:visible; overflow-y:auto; }
+  .sidebar.mobile-open { visibility:visible; }
 }
 /* Contacts: dedicated search control (input + Search button). Scoped to .contact-search-form. */
 .contact-search-form { display: flex; align-items: stretch; gap: 8px; flex: 1 1 230px; min-width: 0; margin: 0; }
@@ -531,17 +529,21 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
   .contact-search-button { padding-inline: 11px; }
 }
 
-/* Sidebar: only the navigation list scrolls; brand, workspace picker and footer stay pinned.
-   Negative inline margins keep the active-item indicator inside the scroll container. */
-.side-nav { flex: 1 1 auto; min-height: 0; margin-inline: -14px; padding: 2px 14px 10px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
+/* Sidebar: one scroll area (.sidebar-scroll) holds both navigation groups; brand, workspace picker and footer stay pinned.
+   Negative inline margins keep the active-item indicator inside the scroll container. Scroll shadows show more content. */
+.sidebar-scroll { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; margin-inline: -14px; padding: 2px 14px 12px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
   background: linear-gradient(var(--sidebar) 30%, transparent) center top / 100% 26px no-repeat local, linear-gradient(transparent, var(--sidebar) 70%) center bottom / 100% 26px no-repeat local, radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent) center top / 100% 9px no-repeat scroll, radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent) center bottom / 100% 9px no-repeat scroll; }
-.side-nav:hover { scrollbar-color: var(--scrollbar-thumb-hover) transparent; }
-.side-nav::-webkit-scrollbar { width: 8px; }
-.side-nav::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--scrollbar-thumb) padding-box; }
-.side-nav::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
-.side-nav::-webkit-scrollbar-track { background: transparent; }
-.sidebar-collapsed .side-nav { margin-inline: -10px; padding-inline: 10px; }
-@media (max-width: 800px) { .sidebar-collapsed .side-nav { margin-inline: -14px; padding-inline: 14px; } }
+.sidebar-scroll:hover { scrollbar-color: var(--scrollbar-thumb-hover) transparent; }
+.sidebar-scroll::-webkit-scrollbar { width: 8px; }
+.sidebar-scroll::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--scrollbar-thumb) padding-box; }
+.sidebar-scroll::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
+.sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
+.sidebar-scroll .side-nav { flex: 0 0 auto; }
+.sidebar-scroll .side-company { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+.sidebar-collapsed .sidebar-scroll { margin-inline: -10px; padding-inline: 10px; }
+@media (max-width: 800px) { .sidebar-collapsed .sidebar-scroll { margin-inline: -14px; padding-inline: 14px; } }
+/* Very short screens: the whole sidebar becomes the single scroll area so the footer never squeezes the menu away. */
+@media (max-height: 560px) { .sidebar { overflow-x: hidden; overflow-y: auto; } .sidebar-scroll { flex: 0 0 auto; overflow: visible; background: none; } }
 
 /* Themed select (components/ui/select.tsx): closed trigger + portalled listbox panel. */
 .cos-select { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0 9px 0 12px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-bg); font-size: 13px; font-weight: 500; line-height: 1.2; text-align: left; cursor: pointer; transition: border-color 120ms ease, box-shadow 120ms ease; }

@@ -137,7 +137,12 @@ for(const theme of ['light','dark'])test(`Add domain ${theme} 375px: stacked lay
 
 // ---------- Sidebar scrolling ----------
 for(const theme of ['light','dark'])for(const height of [600,768,900])test(`Sidebar ${theme} ${height}px: navigation scrolls independently with a visible scrollbar`,async({page})=>{
- await page.setViewportSize({width:1280,height});await fixture(page,{theme});await page.goto('/#campaigns');const list=page.getByRole('navigation',{name:'Main navigation'});await expect(list).toBeVisible();
+ await page.setViewportSize({width:1280,height});await fixture(page,{theme});await page.goto('/#campaigns');await expect(page.getByRole('navigation',{name:'Main navigation'})).toBeVisible();
+ // One scroll area holds both navigation groups (Main and Company); neither group scrolls on its own.
+ const list=page.locator('.sidebar-scroll');await expect(list.getByRole('navigation')).toHaveCount(2);
+ for(const nav of await page.locator('.sidebar nav').all())expect(await nav.evaluate(e=>getComputedStyle(e).overflowY)).toBe('visible');
+ expect(await page.locator('.sidebar').evaluate(e=>[...e.querySelectorAll('*')].filter(x=>/auto|scroll/.test(getComputedStyle(x).overflowY)&&x.scrollHeight>x.clientHeight+1).length)).toBeLessThanOrEqual(1);
+ const company=page.getByRole('navigation',{name:'Company'}).getByRole('button',{name:'Company Campaigns',exact:true});await expect(company).toBeVisible();expect(await company.locator('span').evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true); // short label, not clipped
  const m=await list.evaluate((e:HTMLElement)=>({overflowY:getComputedStyle(e).overflowY,scroll:e.scrollHeight,client:e.clientHeight,bar:e.offsetWidth-e.clientWidth,wide:e.scrollWidth<=e.clientWidth+1}));expect(m.overflowY).toBe('auto');expect(m.wide).toBe(true);
  const footer=page.locator('.sidebar-bottom');await inViewport(page,footer);await inViewport(page,page.locator('.sidebar-workspace'));
  if(m.scroll>m.client){expect(m.bar).toBeGreaterThan(0);

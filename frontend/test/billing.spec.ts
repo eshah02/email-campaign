@@ -189,7 +189,7 @@ test('Company Unlimited Subscribe preselects Company Unlimited; reopening the Co
  await expect(page.getByRole('radio',{name:/Company Standard/})).not.toBeChecked();
  await page.getByRole('button',{name:'Back'}).click();await page.getByRole('button',{name:'Back'}).click();await page.getByRole('button',{name:'Cancel'}).click();
  await page.getByRole('button',{name:'Plans & billing'}).click();await expect(page.getByRole('heading',{name:'Plans & billing'})).toBeVisible();
- await page.getByRole('button',{name:'Company Campaign Sending'}).click();
+ await page.getByRole('button',{name:'Company Campaigns'}).click();
  await expect(page.getByRole('button',{name:'Choose a Company plan'})).toBeVisible();
  await expect(page.getByText('Step 1 of 4')).toHaveCount(0);
  expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
