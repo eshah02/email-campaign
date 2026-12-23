@@ -13,7 +13,7 @@ import { SenderGrants } from './sender-authorization';
 import { PlatformSendingAdmin } from './platform-admin';
 import { WebhookRateLimiter, WebhookReplayGuard, webhookReplayKey, type WebhookTicket } from './webhook-rate-limit';
 import { isPlatformAdmin } from './sending-policy';
-import { managedSendingStatus, publicPlatformDomain, setPlatformDomainSuspension, setupManagedSender, setupPlatformDomain } from './managed-sending';
+import { managedSendingStatus, prefixAvailability, publicPlatformDomain, setPlatformDomainSuspension, setupManagedSender, setupPlatformDomain } from './managed-sending';
 import { managedSharedDomain } from '../billing/catalog';
 import { autoApproveWorkspace } from './auto-approval';
 const admins=['OWNER','ADMIN'];
@@ -26,6 +26,8 @@ export class SendingController{
   private async access(req:Request,w:string,write=false){if(write)protectOrigin(req);const actor=session(req);req.res?.setHeader('Cache-Control','private, no-store');const member=await this.db.membership.findUnique({where:{workspaceId_userId:{workspaceId:w,userId:actor.sub}}});if(!member||member.status!=='ACTIVE'||write&&!admins.includes(member.role))fail('Sending access denied',403);await this.setup.limit('sending-api:'+w+':'+actor.sub+':'+(write?'write':'read'),write?30:300,60000);return member!;}
   // Managed Sending (shared EmailGenZ domain). Anyone in the workspace can read; only the Owner sets it up or changes it.
   @Get('workspaces/:workspaceId/sending/managed') async managedStatus(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);return managedSendingStatus(this.db,w);}
+  // Live availability of a Managed Sending email prefix while the Owner types (Owner only; rate-limited).
+  @Get('workspaces/:workspaceId/sending/managed/prefix') async managedPrefix(@Req()r:Request,@Param('workspaceId')w:string,@Query('prefix')prefix:unknown){const m=await this.access(r,w);if(m.role!=='OWNER')fail('Only the workspace Owner can set up Managed Sending',403);await this.setup.limit('managed-prefix-check:'+w,120,60000);return prefixAvailability(this.db,w,typeof prefix==='string'?prefix.slice(0,100):'');}
   @Post('workspaces/:workspaceId/sending/managed') async managedSetup(@Req()r:Request,@Param('workspaceId')w:string,@Body()b:unknown){const m=await this.access(r,w,true);if(m.role!=='OWNER')fail('Only the workspace Owner can set up Managed Sending',403);await this.setup.limit('managed-sender-setup:'+w,10,3600000);
     return setupManagedSender(this.db,w,m.userId,b,async relayId=>{try{await this.setup.testRelay(w,relayId,m.userId)}catch{/* the background refresh retests it */}try{await autoApproveWorkspace(this.db,w)}catch{/* retried by the background pass */}});}
   @Get('workspaces/:workspaceId/sending/onboarding') async onboardingConfig(@Req()r:Request,@Param('workspaceId')w:string){await this.access(r,w);return this.setup.onboarding.configuration();}

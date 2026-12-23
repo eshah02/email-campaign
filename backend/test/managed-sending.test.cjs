@@ -14,12 +14,18 @@ beforeEach(()=>{for(const k of Object.keys(process.env))if(/^(MANAGED_|PADDLE_|B
 const platformRow=(over={})=>({domain:DOMAIN,providerDomainId:PROVIDER,status:'VERIFIED',encryptedKey:encryptCredentials('platform','platform-sending-domain:'+DOMAIN,{apiKey:KEY,apiKeyId:randomUUID()}),lastCheckedAt:new Date(),suspendedAt:null,...over});
 const relay=(over={})=>({id:RELAY,workspaceId:W,mode:'RESEND',version:1,allowedDomains:[DOMAIN],providerReference:PROVIDER,webhookProvider:'resend',credentials:encryptCredentials(W,RELAY,{platformDomain:DOMAIN}),...over});
 
-test('addresses: readable prefix plus a random suffix; never a reserved role, EmailGenZ or an empty name',()=>{
-  assert.equal(M.localPartFor('Acme Bakery & Co.','abcdef'),'acme-bakery-co.abcdef');
-  assert.equal(M.localPartFor('A very long business name indeed','abcdef'),'a-very-long-business.abcdef');
-  for(const name of ['support','Admin','noreply','EmailGenZ Team','!!!',''])assert.match(M.localPartFor(name,'abcdef'),/^sender\.abcdef$/,name);
-  for(let i=0;i<50;i++)assert.match(M.localPartFor('x'),/^x\.[a-z2-7]{6}$/);
-  assert.notEqual(M.localPartFor('x'),M.localPartFor('x'),'the suffix is random');
+test('email prefix: lowercase letters, numbers and inner hyphens; normalized; reserved and EmailGenZ names refused',()=>{
+  for(const [raw,prefix] of [['roots','roots'],['ABC','abc'],[' Offers ','offers'],['marketing-2','marketing-2'],['ab','ab'],['a'.repeat(32),'a'.repeat(32)]])assert.deepEqual(M.checkPrefix(raw),{prefix,problem:null},raw);
+  for(const raw of ['a','a'.repeat(33),'-abc','abc-','a--b','ab c','ab@c','abc.def','ab_c','ab+c','ábc','',null,7,'roots@send.example.com'])assert.equal(M.checkPrefix(raw).problem,'INVALID',String(raw));
+  for(const raw of ['admin','Support','security','postmaster','no-reply','noreply','mailer-daemon','abuse','emailgenz','my-emailgenz-shop','e-mailgenz'])assert.equal(M.checkPrefix(raw).problem,'RESERVED',raw);
+  assert.equal(M.suggestedPrefix('Roots Multimedia'),'roots-multimedia');assert.equal(M.suggestedPrefix('Support'),'');assert.equal(M.suggestedPrefix('!!!'),'');
+});
+
+test('business display name: any legitimate brand; addresses, web addresses, bare roles and EmailGenZ refused',()=>{
+  for(const name of ['Roots Multimedia','ABC Marketing','Digital Solutions','My Online Store',"Eshah's Digital Store",'Marketing & Creative Studio','Café Zürich','St. Louis Bakery','Acme Support','AB'])assert.equal(M.checkDisplayName(name),name.normalize('NFKC'),name);
+  assert.equal(M.checkDisplayName('  Roots   Multimedia  '),'Roots Multimedia','whitespace is trimmed and collapsed');
+  for(const name of ['','  ','A','x'.repeat(61),'!!!','ceo@bank.example','Evil" <ceo@bank.example>','paypal.com','Shop www.example.net','https://x.example','Email GenZ Support','EMAILGENZ','Support','Security Team','No-Reply','Mailer Daemon','Acme​Bank','Acme\nBcc','Back\\slash',null,5])
+    assert.throws(()=>M.checkDisplayName(name),e=>e.getStatus()===400,JSON.stringify(name));
 });
 
 test('the shared domain sends only when switched on, verified with a key, recently checked and not suspended',()=>{
@@ -105,14 +111,14 @@ test('dispatch: the identity, the shared domain and a verified reply-to are all 
   assert.deepEqual(await M.managedSendingProblems(dispatchDb(),job({sender:{id:SENDER,email:'acme.abcdef@'+DOMAIN,displayName:'Acme'},snapshot:{sender:{name:'Acme',replyTo:'owner@example.org'}}}),identity),[]);
 });
 
-function setupDb({existing=null,platform=platformRow(),emails=['owner@example.org'],kind='INDIVIDUAL'}={}){
+function setupDb({existing=null,platform=platformRow(),emails=['owner@example.org'],kind='INDIVIDUAL',taken={}}={}){
   const writes=[];const rec=name=>({create:async q=>{writes.push([name,q.data]);return q.data},upsert:async q=>{writes.push([name,q.create]);return q.create}});
   const db={writes,workspace:{findUnique:async()=>({kind,name:'Acme Bakery'})},platformSendingDomain:{findUnique:async()=>platform},membership:{findMany:async()=>emails.map(email=>({user:{email}}))},
-    managedSenderIdentity:{findUnique:async q=>q.include?null:existing,...rec('identity')},smtpRelayConnection:rec('relay'),senderAddress:rec('sender'),senderGrant:rec('grant'),workspaceSendingSetting:rec('settings'),auditEvent:rec('audit'),
+    managedSenderIdentity:{findUnique:async q=>q.where.localPart?(taken[q.where.localPart]?{workspaceId:taken[q.where.localPart]}:null):q.include?null:existing,...rec('identity')},smtpRelayConnection:rec('relay'),senderAddress:rec('sender'),senderGrant:rec('grant'),workspaceSendingSetting:rec('settings'),auditEvent:rec('audit'),
     $executeRaw:async()=>0,$transaction:async fn=>fn(db)};
   return db;
 }
-const body={displayName:'Acme Bakery',postalAddress:'1 Main St, Springfield',replyTo:'owner@example.org',authorized:true};
+const body={displayName:'Acme Bakery',emailPrefix:'acme-bakery',postalAddress:'1 Main St, Springfield',replyTo:'owner@example.org',authorized:true};
 
 test('setup: creates the connection, sender, grant and identity together; the connection holds no key',async()=>{
   const db=setupDb();let tested=null;
@@ -122,7 +128,7 @@ test('setup: creates the connection, sender, grant and identity together; the co
   assert.equal(tested,r.id,'the new connection is tested');
   assert.equal(r.mode,'RESEND');assert.deepEqual(r.allowedDomains,[DOMAIN]);assert.equal(r.providerReference,PROVIDER);
   const {decryptCredentials}=require('../dist/sending/security');assert.deepEqual(decryptCredentials(W,r.id,r.credentials),{platformDomain:DOMAIN},'no API key is copied into the customer connection');
-  assert.match(s.email,new RegExp('^acme-bakery\\.[a-z2-7]{6}@'+DOMAIN.replaceAll('.','\\.')+'$'));
+  assert.equal(s.email,'acme-bakery@'+DOMAIN,'the From address is the chosen prefix on the shared domain');assert.equal(s.displayName,'Acme Bakery');
   assert.equal(s.replyTo,'owner@example.org');assert.equal(s.relayId,r.id);assert.equal(s.mailboxType,'PERSONAL');assert.equal(s.assignedUserId,'user-1');assert.equal(s.ownerConfirmedEmail,s.email);
   assert.deepEqual([g.kind,g.userId,g.senderEmail],['PERSONAL','user-1',s.email]);
   assert.deepEqual([i.workspaceId,i.platformDomain,i.senderAddressId,i.relayId,i.localPart],[W,DOMAIN,s.id,r.id,s.email.split('@')[0]]);
@@ -139,8 +145,27 @@ test('setup refusals: not for sale, no subscription, company workspace, unready 
   await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,authorized:false},async()=>{}),e=>status(e)===400);
   await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,displayName:'Evil" <ceo@bank.example>'},async()=>{}),e=>status(e)===400);
   await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,extra:1},async()=>{}),e=>status(e)===400,'unknown fields are refused');
+  // Prefixes: required, normalized, never reserved or held by another workspace; the domain cannot be submitted.
+  for(const [emailPrefix,code] of [[undefined,'PREFIX_INVALID'],['a--b','PREFIX_INVALID'],['support','PREFIX_RESERVED']])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,emailPrefix},async()=>{}),e=>status(e)===400&&e.getResponse().code===code,String(emailPrefix));
+  await assert.rejects(M.setupManagedSender(setupDb({taken:{roots:randomUUID()}}),W,'u',{...body,emailPrefix:'Roots'},async()=>{}),e=>status(e)===409&&e.getResponse().code==='PREFIX_TAKEN');
+  for(const extra of [{domain:'evil.example'},{email:'ceo@bank.example'},{platformDomain:'evil.example'}])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,...extra},async()=>{}),e=>status(e)===400,JSON.stringify(extra));
   for(const displayName of ['Email GenZ Support','Acme ceo@bank.example'])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,displayName},async()=>{}),e=>status(e)===400,displayName);
   // Billing enforced: an active Managed Sending subscription is required.
   delete process.env.BILLING_ENFORCEMENT;const db=setupDb();db.subscription={findMany:async()=>[]};
   await assert.rejects(M.setupManagedSender(db,W,'u',body,async()=>{}),e=>e.getResponse().code==='MANAGED_SENDING_SUBSCRIPTION_REQUIRED');
+});
+
+test('different customers keep different identities, each built from their own name and prefix',async()=>{
+  const rows=[['Roots Multimedia','roots'],['ABC Marketing','ABC'],['My Online Store','offers'],['Digital Solutions','marketing'],["Eshah's Digital Store",'sales']];
+  for(const [displayName,emailPrefix] of rows){const db=setupDb(),w=randomUUID();await M.setupManagedSender(db,w,'u',{...body,displayName,emailPrefix},async()=>{});
+    const s=db.writes.find(x=>x[0]==='sender')[1],i=db.writes.find(x=>x[0]==='identity')[1];
+    assert.deepEqual([s.workspaceId,s.displayName,s.email,i.localPart,i.workspaceId],[w,displayName,emailPrefix.toLowerCase()+'@'+DOMAIN,emailPrefix.toLowerCase(),w]);}
+});
+
+test('prefix availability: free, current for this workspace, taken by another, reserved or invalid',async()=>{
+  const other=randomUUID(),db={managedSenderIdentity:{findUnique:async q=>({roots:{workspaceId:other},mine:{workspaceId:W}})[q.where.localPart]||null}};
+  assert.deepEqual(await M.prefixAvailability(db,W,'Offers'),{prefix:'offers',available:true,reason:null,message:'Available.'});
+  assert.equal((await M.prefixAvailability(db,W,'mine')).reason,'CURRENT');
+  assert.deepEqual([(await M.prefixAvailability(db,W,'roots')).available,(await M.prefixAvailability(db,W,'roots')).reason],[false,'TAKEN']);
+  assert.equal((await M.prefixAvailability(db,W,'admin')).reason,'RESERVED');assert.equal((await M.prefixAvailability(db,W,'a b')).reason,'INVALID');
 });

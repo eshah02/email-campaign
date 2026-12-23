@@ -14,7 +14,7 @@
 //    are replaced by managedSendingProblems() below, which checks the shared domain and the identity instead.
 //  * Abuse protection: stricter workspace thresholds still apply, and a complaint guard can suspend the whole shared
 //    domain (all Managed Sending only; Domain and Google Sending are unaffected).
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { HttpException } from '@nestjs/common';
 import { managedSendingConfigured, managedSendingEnabled, managedSharedDomain } from '../billing/catalog';
 import { billingEnforced, resolveBillingEntitlements } from '../billing/entitlements';
@@ -251,16 +251,63 @@ export async function managedComplaintGuard(tx: any, relay: any, now = new Date(
 // ---------------------------------------------------------------------------------------------------------------
 // Customer sender identity
 // ---------------------------------------------------------------------------------------------------------------
-/** Local parts that could pass for EmailGenZ itself or for a mailbox role. Never offered to a customer. */
-const RESERVED = new Set(['abuse', 'admin', 'administrator', 'billing', 'bounce', 'bounces', 'emailgenz', 'help', 'hostmaster', 'info', 'mailer-daemon', 'no-reply', 'noreply', 'postmaster', 'root', 'security', 'support', 'system', 'webmaster']);
-const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-export function suffix(bytes = randomBytes(6)) { return [...bytes].map(b => BASE32[b % 32]).join(''); }
-/** A local part: a readable prefix from the customer's name (at most 20 characters) and a random suffix, so
- *  addresses can never be guessed, claimed in advance or made to look like another brand's or EmailGenZ's. */
-export function localPartFor(name: string, random = suffix()) {
-  let slug = name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20).replace(/-+$/g, '');
-  if (!slug || RESERVED.has(slug) || slug.includes('emailgenz')) slug = 'sender';
-  return slug + '.' + random;
+// Each workspace chooses its own business display name and email prefix; the From address is always
+// "<prefix>@<MANAGED_SENDING_DOMAIN>", built here from the saved prefix. The domain never comes from the browser.
+
+/** Prefixes that could pass for EmailGenZ itself, a mailbox role or a system sender. Compared without hyphens,
+ *  so "no-reply" and "noreply" are both refused. Never offered to a customer. */
+const RESERVED = new Set(['abuse', 'account', 'accounts', 'admin', 'administrator', 'auth', 'billing', 'bounce', 'bounces', 'compliance', 'daemon', 'dkim', 'dmarc', 'donotreply', 'emailgenz', 'ftp', 'genz', 'help', 'helpdesk', 'hostmaster', 'info', 'legal', 'login', 'mail', 'mailer', 'mailerdaemon', 'noc', 'noreply', 'password', 'postmaster', 'privacy', 'root', 'security', 'signin', 'spf', 'support', 'sysadmin', 'system', 'unsubscribe', 'verification', 'verify', 'webmaster', 'www']);
+export const PREFIX_RULES = 'Use 2 to 32 lowercase letters, numbers and single hyphens, starting and ending with a letter or number.';
+const PREFIX_PATTERN = /^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/;
+export type PrefixProblem = 'INVALID' | 'RESERVED';
+/** Normalizes a requested email prefix (trimmed, lowercase) and says why it cannot be used, if it cannot. */
+export function checkPrefix(raw: unknown): { prefix: string; problem: PrefixProblem | null } {
+  const prefix = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!PREFIX_PATTERN.test(prefix) || prefix.includes('--')) return { prefix, problem: 'INVALID' };
+  const bare = prefix.replace(/-/g, '');
+  if (RESERVED.has(bare) || bare.includes('emailgenz')) return { prefix, problem: 'RESERVED' };
+  return { prefix, problem: null };
+}
+const PREFIX_MESSAGES: Record<PrefixProblem | 'TAKEN', string> = {
+  INVALID: PREFIX_RULES,
+  RESERVED: 'This prefix is reserved for EmailGenZ or system mail. Choose another.',
+  TAKEN: 'This prefix is already used by another sender. Choose another.',
+};
+const prefixError = (reason: PrefixProblem | 'TAKEN') => new HttpException({ code: 'PREFIX_' + reason, message: PREFIX_MESSAGES[reason] }, reason === 'TAKEN' ? 409 : 400);
+/** A starting suggestion from the workspace name; the customer can change it. */
+export function suggestedPrefix(name: string) {
+  const slug = String(name || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/g, '');
+  return checkPrefix(slug).problem ? '' : slug;
+}
+
+/** Whether a prefix can be used by this workspace: it is valid, not reserved, and not held by another workspace. */
+export async function prefixAvailability(db: any, w: string, raw: unknown) {
+  const { prefix, problem } = checkPrefix(raw);
+  if (problem) return { prefix, available: false, reason: problem, message: PREFIX_MESSAGES[problem] };
+  const holder = await db.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } });
+  if (holder && holder.workspaceId !== w) return { prefix, available: false, reason: 'TAKEN', message: PREFIX_MESSAGES.TAKEN };
+  return { prefix, available: true, reason: holder ? 'CURRENT' : null, message: holder ? 'This is your current prefix.' : 'Available.' };
+}
+
+/** Names that only claim a role or a mail system and say nothing about who is sending (letters and digits only). */
+const ROLE_ONLY_NAMES = new Set(['accountsecurity', 'accountverification', 'admin', 'administrator', 'billing', 'billingdepartment', 'customerservice', 'customersupport', 'donotreply', 'emaildelivery', 'fraudprevention', 'helpdesk', 'itsupport', 'mailerdaemon', 'mailsystem', 'noreply', 'postmaster', 'security', 'securityteam', 'support', 'supportteam', 'systemadministrator', 'verification']);
+const DOMAIN_LIKE = /[\p{L}\p{N}-]\.(?:com|net|org|info|biz|io|co|app|dev|me|ai|us|uk|ca|au|de|fr|in|pk|shop|store|online|site|xyz|email|link|live)(?![\p{L}\p{N}])/iu;
+/** A business or brand display name: any legitimate name, 2 to 60 characters after trimming, that is not an
+ *  address, a web address, a bare system role or EmailGenZ's name. Returns the name to store. */
+export function checkDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') fail('Enter your business or brand name');
+  // Line breaks, tabs, invisible and unassigned characters are refused outright (never silently rewritten).
+  if (/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/u.test(raw as string)) fail('The name contains characters that cannot be shown in an inbox');
+  const name = (raw as string).normalize('NFKC').replace(/ +/g, ' ').trim();
+  if (name.length < 2 || name.length > 60) fail('Use a business or brand name of 2 to 60 characters');
+  if (/[^\S ]/.test(name)) fail('The name contains characters that cannot be shown in an inbox');
+  if (!/[\p{L}\p{N}]/u.test(name)) fail('The name must contain letters or numbers');
+  if (/[<>"@\\]/.test(name)) fail('The name cannot contain an email address, quotes, angle brackets or backslashes');
+  if (DOMAIN_LIKE.test(name) || /:\/\/|www\./i.test(name)) fail('Use your business name, not a web or email address');
+  const letters = name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (letters.includes('emailgenz')) fail('The name cannot use the EmailGenZ name');
+  if (ROLE_ONLY_NAMES.has(letters)) fail('Use your business or brand name, not only a role such as "Support" or "Security"');
+  return name;
 }
 
 /** Verified account emails of the workspace's active Owner and Admins: the only allowed reply-to addresses. */
@@ -293,9 +340,11 @@ export async function managedSendingStatus(db: any, w: string) {
   return {
     available: managedSendingConfigured(), entitled, domain,
     domainReady: !platformDomainProblems(platform).length,
-    identity: identity ? { email: identity.sender.email, displayName: identity.sender.displayName, replyTo: identity.replyTo, postalAddress: identity.sender.postalAddress, senderId: identity.sender.id, version: identity.sender.version, connectionStatus: identity.relay.status, enabled: !identity.disabledAt && !identity.sender.disabledAt && identity.relay.enabled, createdAt: identity.createdAt } : null,
+    identity: identity ? { email: identity.sender.email, prefix: identity.localPart, displayName: identity.sender.displayName, replyTo: identity.replyTo, postalAddress: identity.sender.postalAddress, senderId: identity.sender.id, version: identity.sender.version, connectionStatus: identity.relay.status, enabled: !identity.disabledAt && !identity.sender.disabledAt && identity.relay.enabled, createdAt: identity.createdAt } : null,
     replyToOptions: options,
     suggestedName: workspace?.name || '',
+    suggestedPrefix: suggestedPrefix(workspace?.name || ''),
+    prefixRules: PREFIX_RULES,
     blockers: [...new Set(blockers)],
   };
 }
@@ -311,12 +360,14 @@ const BLOCKER_MESSAGES: Record<string, string> = {
   VERIFIED_REPLY_TO_REQUIRED: 'Verify your account email address first: replies go to it.',
 };
 
-/** Creates (or updates) the workspace's Managed Sending sender. Callers have checked Owner/Admin access. */
+/** A unique-index conflict on the prefix (two workspaces claiming it at the same moment). */
+const prefixConflict = (e: unknown) => (e as any)?.code === 'P2002' && JSON.stringify((e as any)?.meta?.target ?? '').includes('localPart');
+
+/** Creates or updates the workspace's Managed Sending sender identity. Callers have checked Owner access.
+ *  The From address is built from the saved prefix and MANAGED_SENDING_DOMAIN; the request cannot name a domain. */
 export async function setupManagedSender(db: any, w: string, actor: string, raw: unknown, afterCreate: (relayId: string) => Promise<void>) {
-  const b = object(raw, ['displayName', 'replyTo', 'postalAddress', 'addressName', 'authorized', 'version']);
-  const displayName = clean(b.displayName, 'sender name', 80, true);
-  if (/[\r\n"<>@]/.test(displayName)) fail('The sender name cannot contain quotes, angle brackets or an email address');
-  if (/emailgenz/i.test(displayName.replace(/[^a-z]/gi, ''))) fail('The sender name cannot use the EmailGenZ name');
+  const b = object(raw, ['displayName', 'emailPrefix', 'replyTo', 'postalAddress', 'authorized', 'version']);
+  const displayName = checkDisplayName(b.displayName);
   const postalAddress = clean(b.postalAddress, 'postal address', 300, true);
   const replyTo = mailbox(b.replyTo);
   const status = await managedSendingStatus(db, w);
@@ -327,41 +378,47 @@ export async function setupManagedSender(db: any, w: string, actor: string, raw:
   const platform = await db.platformSendingDomain.findUnique({ where: { domain } });
 
   const existing = await db.managedSenderIdentity.findUnique({ where: { workspaceId: w }, include: { sender: true } });
+  // The prefix: required when creating, optional when updating (kept as saved). A changed prefix must be valid,
+  // not reserved and free; the unique index decides between two workspaces asking at the same moment.
+  const requested = b.emailPrefix === undefined && existing ? { prefix: existing.localPart, problem: null } : checkPrefix(b.emailPrefix);
+  if (requested.problem && requested.prefix !== existing?.localPart) throw prefixError(requested.problem);
+  const prefix = requested.prefix, email = prefix + '@' + domain;
+  const takenByOther = async (tx: any) => { const holder = await tx.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } }); return !!holder && holder.workspaceId !== w; };
+
   if (existing) {
     if (b.version !== existing.sender.version) fail('Sender changed. Reload before saving.', 409);
-    await db.$transaction(async (tx: any) => {
-      const changed = await tx.senderAddress.updateMany({ where: { id: existing.senderAddressId, workspaceId: w, version: existing.sender.version }, data: { displayName, postalAddress, replyTo, version: { increment: 1 } } });
-      if (!changed.count) fail('Sender changed. Reload before saving.', 409);
-      await tx.managedSenderIdentity.update({ where: { workspaceId: w }, data: { replyTo } });
-      await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-updated', metadata: { senderId: existing.senderAddressId } } });
-    });
+    const previousEmail = existing.sender.email, prefixChanged = prefix !== existing.localPart;
+    try {
+      await db.$transaction(async (tx: any) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-sender:' + w}))`;
+        if (prefixChanged && await takenByOther(tx)) throw prefixError('TAKEN');
+        // A new address keeps the sender's classification, owner confirmation and grants bound to it, so sender
+        // authorization keeps working; the version bump makes queued jobs and approvals of the old identity stop.
+        const changed = await tx.senderAddress.updateMany({ where: { id: existing.senderAddressId, workspaceId: w, version: existing.sender.version }, data: { displayName, postalAddress, replyTo, version: { increment: 1 }, ...(prefixChanged ? { email, classifiedEmail: email, ...(existing.sender.ownerConfirmedEmail ? { ownerConfirmedEmail: email } : {}) } : {}) } });
+        if (!changed.count) fail('Sender changed. Reload before saving.', 409);
+        if (prefixChanged) await tx.senderGrant.updateMany({ where: { workspaceId: w, senderAddressId: existing.senderAddressId, revokedAt: null, senderEmail: previousEmail }, data: { senderEmail: email } });
+        await tx.managedSenderIdentity.update({ where: { workspaceId: w }, data: { replyTo, ...(prefixChanged ? { localPart: prefix } : {}) } });
+        await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-updated', metadata: { senderId: existing.senderAddressId, displayName, ...(prefixChanged ? { previousEmail, email } : {}) } } });
+      });
+    } catch (e) { if (prefixConflict(e)) throw prefixError('TAKEN'); throw e; }
     return managedSendingStatus(db, w);
   }
 
   if (b.authorized !== true) fail('Confirm that you will only send to people who agreed to receive your email.');
   const relayId = randomUUID(), senderId = randomUUID(), now = new Date();
-  const requested = typeof b.addressName === 'string' && b.addressName.trim() ? clean(b.addressName, 'address name', 40) : displayName;
-  let created = false;
-  for (let attempt = 0; attempt < 3 && !created; attempt++) {
-    const email = localPartFor(requested) + '@' + domain;
-    const localPart = email.split('@')[0];
-    try {
-      await db.$transaction(async (tx: any) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-sender:' + w}))`;
-        if (await tx.managedSenderIdentity.findUnique({ where: { workspaceId: w } })) fail('Managed Sending is already set up for this workspace. Reload.', 409);
-        await tx.smtpRelayConnection.create({ data: { id: relayId, workspaceId: w, label: 'Managed Sending', host: 'api.resend.com', port: 443, tlsMode: 'HTTPS', mode: 'RESEND', credentials: encryptCredentials(w, relayId, { platformDomain: domain }), allowedDomains: [domain], providerReference: platform.providerDomainId, webhookProvider: 'resend' } });
-        await tx.senderAddress.create({ data: { id: senderId, workspaceId: w, email, displayName, replyTo, postalAddress, relayId, verificationStatus: 'MAILBOX_CONFIRMED', verifiedAt: now, confirmedRelayVersion: 1, mailboxType: 'PERSONAL', assignedUserId: actor, classifiedEmail: email, classifiedByUserId: actor, classifiedAt: now, classificationNote: 'Managed Sending address on the EmailGenZ sending domain', ownerConfirmedByUserId: actor, ownerConfirmedEmail: email, ownerConfirmedAt: now } });
-        await tx.senderGrant.create({ data: { workspaceId: w, senderAddressId: senderId, userId: actor, kind: 'PERSONAL', senderEmail: email, grantedByUserId: actor } });
-        await tx.managedSenderIdentity.create({ data: { workspaceId: w, platformDomain: domain, localPart, senderAddressId: senderId, relayId, replyTo } });
-        await tx.workspaceSendingSetting.upsert({ where: { workspaceId: w }, create: { workspaceId: w, smtpEnabled: true }, update: { smtpEnabled: true } });
-        await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-created', metadata: { senderId, relayId, email, consentConfirmed: true } } });
-      });
-      created = true;
-    } catch (e) {
-      // A colliding random address is retried with a new one; anything else is reported.
-      if ((e as any)?.code !== 'P2002' || attempt === 2) throw e;
-    }
-  }
+  try {
+    await db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-sender:' + w}))`;
+      if (await tx.managedSenderIdentity.findUnique({ where: { workspaceId: w } })) fail('Managed Sending is already set up for this workspace. Reload.', 409);
+      if (await takenByOther(tx)) throw prefixError('TAKEN');
+      await tx.smtpRelayConnection.create({ data: { id: relayId, workspaceId: w, label: 'Managed Sending', host: 'api.resend.com', port: 443, tlsMode: 'HTTPS', mode: 'RESEND', credentials: encryptCredentials(w, relayId, { platformDomain: domain }), allowedDomains: [domain], providerReference: platform.providerDomainId, webhookProvider: 'resend' } });
+      await tx.senderAddress.create({ data: { id: senderId, workspaceId: w, email, displayName, replyTo, postalAddress, relayId, verificationStatus: 'MAILBOX_CONFIRMED', verifiedAt: now, confirmedRelayVersion: 1, mailboxType: 'PERSONAL', assignedUserId: actor, classifiedEmail: email, classifiedByUserId: actor, classifiedAt: now, classificationNote: 'Managed Sending address on the EmailGenZ sending domain', ownerConfirmedByUserId: actor, ownerConfirmedEmail: email, ownerConfirmedAt: now } });
+      await tx.senderGrant.create({ data: { workspaceId: w, senderAddressId: senderId, userId: actor, kind: 'PERSONAL', senderEmail: email, grantedByUserId: actor } });
+      await tx.managedSenderIdentity.create({ data: { workspaceId: w, platformDomain: domain, localPart: prefix, senderAddressId: senderId, relayId, replyTo } });
+      await tx.workspaceSendingSetting.upsert({ where: { workspaceId: w }, create: { workspaceId: w, smtpEnabled: true }, update: { smtpEnabled: true } });
+      await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-created', metadata: { senderId, relayId, email, displayName, consentConfirmed: true } } });
+    });
+  } catch (e) { if (prefixConflict(e)) throw prefixError('TAKEN'); throw e; }
   await afterCreate(relayId);
   return managedSendingStatus(db, w);
 }

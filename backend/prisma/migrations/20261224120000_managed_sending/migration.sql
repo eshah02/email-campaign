@@ -32,7 +32,10 @@ CREATE TABLE "ManagedSenderIdentity" (
     "disabledAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
-    CONSTRAINT "ManagedSenderIdentity_pkey" PRIMARY KEY ("workspaceId")
+    CONSTRAINT "ManagedSenderIdentity_pkey" PRIMARY KEY ("workspaceId"),
+    -- The customer's chosen email prefix: stored normalized (lowercase letters, digits, single inner hyphens,
+    -- 2-32 characters), so the unique index below is also case-insensitive in effect.
+    CONSTRAINT "ManagedSenderIdentity_localPart_format" CHECK ("localPart" ~ '^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$' AND strpos("localPart", '--') = 0)
 );
 CREATE UNIQUE INDEX "PlatformSendingDomain_providerDomainId_key" ON "PlatformSendingDomain"("providerDomainId");
 CREATE UNIQUE INDEX "ManagedSenderIdentity_localPart_key" ON "ManagedSenderIdentity"("localPart");

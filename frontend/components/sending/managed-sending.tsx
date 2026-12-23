@@ -8,9 +8,10 @@ import { Badge, Icon } from '../ui/primitives';
 // this screen only shows that state and submits the Owner's choices.
 type Status = {
   available: boolean; entitled: boolean; domain: string | null; domainReady: boolean;
-  identity: null | { email: string; displayName: string; replyTo: string; postalAddress: string; senderId: string; version: number; connectionStatus: string; enabled: boolean; createdAt: string };
-  replyToOptions: string[]; suggestedName: string; blockers: string[];
+  identity: null | { email: string; prefix: string; displayName: string; replyTo: string; postalAddress: string; senderId: string; version: number; connectionStatus: string; enabled: boolean; createdAt: string };
+  replyToOptions: string[]; suggestedName: string; suggestedPrefix?: string; prefixRules?: string; blockers: string[];
 };
+type Availability = { prefix: string; available: boolean; reason: string | null; message: string };
 
 const BLOCKERS: Record<string, string> = {
   COMPANY_WORKSPACE: 'Managed Sending is for individual workspaces. Company workspaces send from their own domains with Domain Sending.',
@@ -22,25 +23,34 @@ const BLOCKERS: Record<string, string> = {
   VERIFIED_REPLY_TO_REQUIRED: 'Verify your account email address first: replies to your campaigns go to it.',
 };
 
-/** Shows the address the server will create: a readable prefix and a random suffix (never chosen by the browser). */
-export const addressPreview = (name: string, domain: string | null) => {
-  const slug = name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20).replace(/-+$/g, '') || 'sender';
-  return `${slug}.xxxxxx@${domain || 'emailgenz'}`;
-};
+const PREFIX_RULES = 'Use 2 to 32 lowercase letters, numbers and single hyphens, starting and ending with a letter or number.';
+/** The same format rule the server applies (the server also checks reserved and taken prefixes). */
+export const prefixFormatOk = (prefix: string) => /^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(prefix) && !prefix.includes('--');
+/** The From line recipients will see. The domain always comes from the server. */
+export const senderPreview = (name: string, prefix: string, domain: string | null) => `${name.replace(/\s+/g, ' ').trim() || 'Your business name'} <${prefix || 'prefix'}@${domain || 'send.emailgenz.com'}>`;
 
 export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: string; role: string; onPlans: () => void }) {
   const base = `/workspaces/${workspaceId}/sending/managed`, owner = role === 'OWNER';
-  const [status, setStatus] = useState<Status | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [name, setName] = useState(''), [addressName, setAddressName] = useState('');
-  const load = useCallback(async () => { const s = await api<Status>(base); setStatus(s); setName(n => n || s.identity?.displayName || s.suggestedName || ''); return s; }, [base]);
+  const [status, setStatus] = useState<Status | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [name, setName] = useState(''), [prefix, setPrefix] = useState(''), [check, setCheck] = useState<Availability | null>(null);
+  const load = useCallback(async () => { const s = await api<Status>(base); setStatus(s); setName(n => n || s.identity?.displayName || s.suggestedName || ''); setPrefix(p => p || s.identity?.prefix || s.suggestedPrefix || ''); return s; }, [base]);
   useEffect(() => { let alive = true; load().catch(e => alive && setError(e.message)); return () => { alive = false; }; }, [load]);
+  // Live availability while the Owner types (debounced). Format problems are shown at once without asking the server.
+  const ownerForm = owner && !!status?.available && status.entitled && (!status.identity || editing);
+  useEffect(() => {
+    setCheck(null);
+    if (!ownerForm || !prefixFormatOk(prefix)) return;
+    let alive = true;
+    const t = setTimeout(() => { api<Availability>(`${base}/prefix?prefix=${encodeURIComponent(prefix)}`).then(a => { if (alive) setCheck(a); }).catch(() => undefined); }, 350);
+    return () => { alive = false; clearTimeout(t); };
+  }, [prefix, ownerForm, base]);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); if (busy) return;
     const f = new FormData(e.currentTarget), identity = status?.identity;
-    const body: Record<string, unknown> = { displayName: String(f.get('displayName') || '').trim(), replyTo: String(f.get('replyTo') || ''), postalAddress: String(f.get('postalAddress') || '').trim() };
-    if (identity) body.version = identity.version; else { body.authorized = f.get('authorized') === 'on'; if (addressName.trim()) body.addressName = addressName.trim(); }
+    const body: Record<string, unknown> = { displayName: name.trim(), emailPrefix: prefix, replyTo: String(f.get('replyTo') || ''), postalAddress: String(f.get('postalAddress') || '').trim() };
+    if (identity) body.version = identity.version; else body.authorized = f.get('authorized') === 'on';
     setBusy(true); setError(''); setNotice('');
-    try { const s = await api<Status>(base, { method: 'POST', body: JSON.stringify(body) }); setStatus(s); setEditing(false); setNotice(identity ? 'Sender details saved.' : 'Your Managed Sending address is ready. Choose it as the sender when you create a campaign.'); }
+    try { const s = await api<Status>(base, { method: 'POST', body: JSON.stringify(body) }); setStatus(s); setEditing(false); setNotice(identity ? 'Sender identity saved. New campaigns send as ' + senderPreview(s.identity?.displayName || '', s.identity?.prefix || '', s.domain) + '.' : 'Your Managed Sending address is ready. Choose it as the sender when you create a campaign.'); }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not save Managed Sending.'); }
     finally { setBusy(false); }
   }
@@ -53,7 +63,8 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
   const identity = status.identity, blockers = status.blockers.filter(b => b !== 'MANAGED_SENDING_NOT_AVAILABLE');
   const ready = !!identity && identity.enabled && identity.connectionStatus === 'CONNECTED' && status.domainReady && status.entitled;
   const badge = identity ? <Badge status={ready ? 'ACTIVE' : 'PENDING'}>{ready ? 'Ready to send' : 'Needs attention'}</Badge> : <Badge status="PENDING">{status.entitled ? 'Set up your address' : 'Not subscribed'}</Badge>;
-  const form = (owner && (!identity || editing)) && status.entitled && !blockers.includes('COMPANY_WORKSPACE');
+  const form = ownerForm && !blockers.includes('COMPANY_WORKSPACE');
+  const prefixNote = !prefix ? null : !prefixFormatOk(prefix) ? { ok: false, text: status.prefixRules || PREFIX_RULES } : check?.prefix === prefix ? { ok: check.available, text: check.available ? (check.reason === 'CURRENT' ? 'Your current prefix.' : 'Available.') : check.message } : { ok: true, text: 'Checking availability…' };
   const formBlocked = !identity && blockers.some(b => b !== 'VERIFIED_REPLY_TO_REQUIRED');
 
   return <section className="panel sending-section managed-sending" aria-busy={busy}>
@@ -66,21 +77,25 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
     </div>}
     {blockers.filter(b => b !== 'MANAGED_SENDING_SUBSCRIPTION_REQUIRED' || status.entitled).map(b => BLOCKERS[b] && <p key={b} className="sending-plan-note" role="note"><Icon name="shield" /><span>{BLOCKERS[b]}</span></p>)}
     {identity && !editing && <div className="managed-sending-identity">
-      <div className="managed-sending-address"><span>Your sending address</span><strong>{identity.displayName} &lt;{identity.email}&gt;</strong></div>
+      <div className="managed-sending-address"><span>Your sender identity</span><strong>{identity.displayName} &lt;{identity.email}&gt;</strong></div>
       <dl className="managed-sending-details"><div><dt>Replies go to</dt><dd>{identity.replyTo}</dd></div><div><dt>Postal address in every email</dt><dd>{identity.postalAddress}</dd></div><div><dt>Connection</dt><dd>{identity.connectionStatus === 'CONNECTED' ? 'Connected' : identity.connectionStatus.toLowerCase().replaceAll('_', ' ')}</dd></div></dl>
       <p className="helper-copy">Choose this address as the sender when you create a campaign. Consent, unsubscribe and suppression rules, your plan limits and EmailGenZ’s list-health checks apply to every send.</p>
-      {owner && <div className="sending-card-actions"><button type="button" className="button button-secondary" onClick={() => { setName(identity.displayName); setEditing(true); }}>Edit sender details</button></div>}
+      {owner && <div className="sending-card-actions"><button type="button" className="button button-secondary" onClick={() => { setName(identity.displayName); setPrefix(identity.prefix); setNotice(''); setEditing(true); }}>Edit sender identity</button></div>}
     </div>}
     {!identity && !owner && status.entitled && <p className="helper-copy">Only the workspace Owner can set up the Managed Sending address.</p>}
     {form && !formBlocked && <form className="sending-config-form managed-sending-form" onSubmit={submit}>
+      <h4 className="managed-sending-subhead">Sender identity</h4>
       <div className="form-two">
-        <label>Sender name<input name="displayName" required maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder="Acme Bakery" /><small>Recipients see this name in their inbox.</small></label>
-        {!identity && <label>Address name (optional)<input name="addressName" maxLength={40} value={addressName} onChange={e => setAddressName(e.target.value)} placeholder={name || 'acme-bakery'} /><small>Your address will look like <code>{addressPreview(addressName || name, status.domain)}</code>. The last part is random so no one can claim your name in advance.</small></label>}
+        <label>Business display name<input name="displayName" required minLength={2} maxLength={60} value={name} onChange={e => setName(e.target.value)} placeholder="Your business or brand" /><small>The business or brand name recipients see in their inbox.</small></label>
+        <label>Email prefix<span className="managed-prefix-field"><input name="emailPrefix" required minLength={2} maxLength={32} value={prefix} onChange={e => setPrefix(e.target.value.trim().toLowerCase())} placeholder="offers" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-describedby="managed-prefix-status" aria-invalid={prefixNote ? !prefixNote.ok : undefined} /><span className="managed-prefix-domain" aria-label="Sending domain (fixed)">@{status.domain}</span></span><small id="managed-prefix-status" className={prefixNote ? (prefixNote.ok ? 'managed-prefix-ok' : 'managed-prefix-error') : undefined} role="status">{prefixNote ? prefixNote.text : 'Lowercase letters, numbers and hyphens.'}</small></label>
       </div>
+      <p className="helper-copy">Managed Sending uses EmailGenZ’s shared, authenticated sending domain <code>{status.domain}</code>, which cannot be changed. This address only sends: replies go to the reply-to address below.</p>
+      <div className="managed-sending-preview" aria-live="polite"><span>Recipients will see</span><strong>{senderPreview(name, prefix, status.domain)}</strong></div>
       <label>Replies go to<select name="replyTo" required defaultValue={identity?.replyTo || status.replyToOptions[0]}>{status.replyToOptions.map(o => <option key={o} value={o}>{o}</option>)}</select><small>Only verified account emails of this workspace’s Owner and Admins can receive replies.</small></label>
       <label>Business postal address<input name="postalAddress" required maxLength={300} defaultValue={identity?.postalAddress} placeholder="Street, city, postcode, country" /><small>Shown in every campaign, as anti-spam laws require.</small></label>
       {!identity && <label className="sending-check"><input type="checkbox" name="authorized" required /><span>I will only send to people who agreed to receive my email, and I accept that EmailGenZ may pause sending to protect deliverability.</span></label>}
-      <div className="modal-actions">{identity && <button type="button" className="button button-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>}<button className="button button-primary" disabled={busy || !status.replyToOptions.length}>{busy ? 'Saving…' : identity ? 'Save sender details' : 'Create my sending address'}</button></div>
+      {identity && <p className="sending-plan-note" role="note"><Icon name="shield" /><span>Campaigns already sent keep the name and address they were sent with. Campaigns waiting to send must be reviewed and approved again to use the new identity.</span></p>}
+      <div className="modal-actions">{identity && <button type="button" className="button button-secondary" disabled={busy} onClick={() => { setEditing(false); setError(''); }}>Cancel</button>}<button className="button button-primary" disabled={busy || !status.replyToOptions.length || !!prefixNote && !prefixNote.ok}>{busy ? 'Saving…' : identity ? 'Save sender identity' : 'Create my sending address'}</button></div>
     </form>}
   </section>;
 }

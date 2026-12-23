@@ -4,12 +4,14 @@ import {test,expect,type Page} from '@playwright/test';
 // The server decides availability, subscription and allowed reply-to addresses; these tests check what the screen
 // shows for each state and exactly what it submits.
 const DOMAIN='send.emailgenz.test';
-const status=(over:any={})=>({available:true,entitled:true,domain:DOMAIN,domainReady:true,identity:null,replyToOptions:['owner@example.test'],suggestedName:'Acme Bakery',blockers:[],...over});
-const identity={email:`acme-bakery.k3j9qa@${DOMAIN}`,displayName:'Acme Bakery',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',senderId:'s1',version:1,connectionStatus:'CONNECTED',enabled:true,createdAt:'2026-12-24T10:00:00Z'};
+const status=(over:any={})=>({available:true,entitled:true,domain:DOMAIN,domainReady:true,identity:null,replyToOptions:['owner@example.test'],suggestedName:'Acme Bakery',suggestedPrefix:'acme-bakery',prefixRules:'Use 2 to 32 lowercase letters, numbers and single hyphens, starting and ending with a letter or number.',blockers:[],...over});
+const identity={email:`acme-bakery@${DOMAIN}`,prefix:'acme-bakery',displayName:'Acme Bakery',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',senderId:'s1',version:1,connectionStatus:'CONNECTED',enabled:true,createdAt:'2026-12-24T10:00:00Z'};
 const NONE={DOMAIN:{name:'Domain Sending',active:false,sources:[]},MANAGED:{name:'Managed Sending',active:false,sources:[]},GOOGLE:{name:'Google Sending',active:false,sources:[]}};
 
+// Prefixes the mocked server reports as taken by another workspace or reserved.
+const TAKEN=['abc','roots'],RESERVED=['support','admin'];
 async function fixture(page:Page,o:{managed:any;role?:string;afterSave?:any}){
- const log={writes:[] as {path:string;body:any}[],errors:[] as string[]};let current=o.managed;
+ const log={writes:[] as {path:string;body:any}[],errors:[] as string[],checks:[] as string[]};let current=o.managed;
  page.on('pageerror',e=>log.errors.push(e.message));
  await page.route('**/*',async route=>{
   const r=route.request(),url=new URL(r.url()),p=url.pathname,m=r.method();
@@ -29,6 +31,10 @@ async function fixture(page:Page,o:{managed:any;role?:string;afterSave?:any}){
   if(p==='/api/workspaces/ws1/sending/relays'||p==='/api/workspaces/ws1/sending/identities')return ok({items:[]});
   if(p==='/api/workspaces/ws1/sending/health')return ok({jobs:[],events:[],observability:'Provider acceptance is not confirmed delivery.'});
   if(p==='/api/workspaces/ws1/sending/managed'&&m==='GET')return ok(current);
+  if(p==='/api/workspaces/ws1/sending/managed/prefix'){const x=url.searchParams.get('prefix')||'';log.checks.push(x);
+   if(TAKEN.includes(x))return ok({prefix:x,available:false,reason:'TAKEN',message:'This prefix is already used by another sender. Choose another.'});
+   if(RESERVED.includes(x))return ok({prefix:x,available:false,reason:'RESERVED',message:'This prefix is reserved for EmailGenZ or system mail. Choose another.'});
+   return ok({prefix:x,available:true,reason:current.identity?.prefix===x?'CURRENT':null,message:'Available.'});}
   if(p==='/api/workspaces/ws1/sending/managed'&&m==='POST'){current=o.afterSave||current;return ok(current);}
   if(p==='/api/billing/plans')return ok({billingEnabled:true,plans:[]});
   if(p==='/api/workspaces/ws1/billing')return ok({billingEnabled:true,canManage:true,workspaceKind:'INDIVIDUAL',hasBillingAccount:false,purchasable:[],subscriptions:[],entitlements:{methods:NONE}});
@@ -68,33 +74,75 @@ test('the overview describes Managed Sending as available (not Coming soon)',asy
  await expect(card).toContainText('No domain needed');await expect(card).not.toContainText('Coming soon');
 });
 
-test('subscribed Owner creates the address: exactly the chosen fields are sent; the server-made address is shown',async({page})=>{
- const log=await fixture(page,{managed:status(),afterSave:status({identity})});
+test('subscribed Owner sets a custom identity: live preview, availability, and exactly the chosen fields are sent',async({page})=>{
+ const offers={...identity,email:`offers@${DOMAIN}`,prefix:'offers',displayName:'My Online Store'};
+ const log=await fixture(page,{managed:status(),afterSave:status({identity:offers})});
  const panel=await openManaged(page);
  await expect(panel.getByText('Set up your address')).toBeVisible();
- await expect(panel.getByText(`acme-bakery.xxxxxx@${DOMAIN}`)).toBeVisible();
- await panel.getByLabel('Address name (optional)').fill('Acme News');
- await expect(panel.getByText(`acme-news.xxxxxx@${DOMAIN}`)).toBeVisible();
+ const preview=panel.locator('.managed-sending-preview');
+ await expect(preview).toContainText(`Acme Bakery <acme-bakery@${DOMAIN}>`);
+ await expect(panel.locator('.managed-prefix-domain')).toHaveText('@'+DOMAIN);
+ await expect(panel.locator('.managed-prefix-domain input, input[name="domain"]')).toHaveCount(0);
+ await panel.getByLabel('Business display name').fill('My Online Store');
+ const prefix=panel.getByLabel('Email prefix');
+ await prefix.fill('Offers');
+ await expect(prefix).toHaveValue('offers');
+ await expect(preview).toContainText(`My Online Store <offers@${DOMAIN}>`);
+ await expect(panel.locator('#managed-prefix-status')).toHaveText('Available.');
  await panel.getByLabel('Business postal address').fill('1 Main St, Springfield');
  await panel.getByRole('button',{name:'Create my sending address'}).click();
- expect(log.writes).toEqual([],'the consent box is required before anything is sent');
+ expect(log.writes,'the consent box is required before anything is sent').toEqual([]);
  await panel.getByLabel(/I will only send to people who agreed/).check();
  await panel.getByRole('button',{name:'Create my sending address'}).click();
- await expect(panel.getByText(`Acme Bakery <${identity.email}>`)).toBeVisible();
+ await expect(panel.getByText(`My Online Store <offers@${DOMAIN}>`)).toBeVisible();
  await expect(panel.getByText('Ready to send')).toBeVisible();
- expect(log.writes).toEqual([{path:'/api/workspaces/ws1/sending/managed',body:{displayName:'Acme Bakery',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true,addressName:'Acme News'}}]);
+ expect(log.writes).toEqual([{path:'/api/workspaces/ws1/sending/managed',body:{displayName:'My Online Store',emailPrefix:'offers',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true}}]);
  expect(log.errors).toEqual([]);
 });
 
-test('Owner edits sender details with the current version; the address itself never changes',async({page})=>{
- const log=await fixture(page,{managed:status({identity}),afterSave:status({identity:{...identity,displayName:'Acme Bakery News',version:2}})});
+test('taken, reserved and badly formed prefixes are explained and cannot be saved',async({page})=>{
+ const log=await fixture(page,{managed:status()});
  const panel=await openManaged(page);
- await panel.getByRole('button',{name:'Edit sender details'}).click();
- await expect(panel.getByLabel('Address name (optional)')).toHaveCount(0);
- await panel.getByLabel('Sender name').fill('Acme Bakery News');
- await panel.getByRole('button',{name:'Save sender details'}).click();
- await expect(panel.getByText(`Acme Bakery News <${identity.email}>`)).toBeVisible();
- expect(log.writes).toEqual([{path:'/api/workspaces/ws1/sending/managed',body:{displayName:'Acme Bakery News',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',version:1}}]);
+ const prefix=panel.getByLabel('Email prefix'),note=panel.locator('#managed-prefix-status'),save=panel.getByRole('button',{name:'Create my sending address'});
+ await prefix.fill('abc');
+ await expect(note).toHaveText('This prefix is already used by another sender. Choose another.');await expect(save).toBeDisabled();
+ await prefix.fill('support');
+ await expect(note).toHaveText(/reserved/);await expect(save).toBeDisabled();
+ const checked=log.checks.length;
+ for(const bad of ['-abc','abc-','a--b','a']){await prefix.fill(bad);await expect(note).toHaveText(/Use 2 to 32 lowercase letters/);await expect(save).toBeDisabled();}
+ await prefix.fill('Ab c@x');await expect(prefix).toHaveValue('ab c@x');await expect(note).toHaveText(/Use 2 to 32/);
+ expect(log.checks.length,'badly formed prefixes are not sent to the server').toBe(checked);
+ await prefix.fill('abc-marketing');await expect(note).toHaveText('Available.');await expect(save).toBeEnabled();
+ expect(log.writes).toEqual([]);
+});
+
+test('Owner updates name and prefix later with the current version; the saved identity reloads',async({page})=>{
+ const updated={...identity,displayName:'Digital Solutions',prefix:'marketing',email:`marketing@${DOMAIN}`,version:2};
+ const log=await fixture(page,{managed:status({identity}),afterSave:status({identity:updated})});
+ const panel=await openManaged(page);
+ await panel.getByRole('button',{name:'Edit sender identity'}).click();
+ await expect(panel.getByLabel('Email prefix')).toHaveValue('acme-bakery');
+ await expect(panel.locator('#managed-prefix-status')).toHaveText('Your current prefix.');
+ await expect(panel.getByRole('note').filter({hasText:'approved again'})).toBeVisible();
+ await panel.getByLabel('Business display name').fill('Digital Solutions');
+ await panel.getByLabel('Email prefix').fill('marketing');
+ await expect(panel.locator('.managed-sending-preview')).toContainText(`Digital Solutions <marketing@${DOMAIN}>`);
+ await expect(panel.locator('#managed-prefix-status')).toHaveText('Available.');
+ await panel.getByRole('button',{name:'Save sender identity'}).click();
+ await expect(panel.locator('.managed-sending-address')).toContainText(`Digital Solutions <marketing@${DOMAIN}>`);
+ await expect(panel.getByRole('status').filter({hasText:'Sender identity saved'})).toBeVisible();
+ expect(log.writes).toEqual([{path:'/api/workspaces/ws1/sending/managed',body:{displayName:'Digital Solutions',emailPrefix:'marketing',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',version:1}}]);
+});
+
+test('a server refusal (prefix claimed meanwhile) is shown and the form stays open',async({page})=>{
+ await fixture(page,{managed:status({identity})});
+ await page.route('**/api/workspaces/ws1/sending/managed',route=>route.request().method()==='POST'?route.fulfill({status:409,json:{code:'PREFIX_TAKEN',message:'This prefix is already used by another sender. Choose another.'}}):route.fallback());
+ const panel=await openManaged(page);
+ await panel.getByRole('button',{name:'Edit sender identity'}).click();
+ await panel.getByLabel('Email prefix').fill('sales');
+ await panel.getByRole('button',{name:'Save sender identity'}).click();
+ await expect(panel.getByRole('alert')).toContainText('already used by another sender');
+ await expect(panel.getByLabel('Email prefix')).toHaveValue('sales');
 });
 
 test('an Admin sees the state but only the Owner can set it up; a paused shared domain is explained',async({page})=>{
@@ -103,6 +151,15 @@ test('an Admin sees the state but only the Owner can set it up; a paused shared 
  await expect(panel.getByText('Only the workspace Owner can set up the Managed Sending address.')).toBeVisible();
  await expect(panel.getByText('Managed Sending is paused by EmailGenZ',{exact:false})).toBeVisible();
  await expect(panel.locator('form')).toHaveCount(0);
+});
+
+for(const scheme of ['light','dark'] as const)test(`setup form readable in ${scheme} mode`,async({page})=>{
+ await page.emulateMedia({colorScheme:scheme});await fixture(page,{managed:status()});
+ const panel=await openManaged(page);
+ const look=await panel.locator('.managed-sending-preview').evaluate(e=>{const s=getComputedStyle(e);return {bg:s.backgroundImage,color:getComputedStyle(e.querySelector('strong')!).color,domain:getComputedStyle(document.querySelector('.managed-prefix-domain')!).color};});
+ expect(look.bg).toContain('linear-gradient');expect(look.color).not.toBe('rgba(0, 0, 0, 0)');expect(look.domain).not.toBe('rgba(0, 0, 0, 0)');
+ await panel.getByLabel('Email prefix').fill('abc');await expect(panel.locator('.managed-prefix-error')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
 
 for(const scheme of ['light','dark'] as const)test(`readable in ${scheme} mode with the brand surfaces`,async({page})=>{

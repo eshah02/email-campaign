@@ -64,15 +64,20 @@ test('Managed Sending full lifecycle uses isolated PostgreSQL and a mock provide
   });
   await t.test('subscribed Owner sets up the sender: connection without a key, sender, grant, identity; approved automatically',async()=>{
    assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',replyTo:'someone@example.net',postalAddress:'1 Main St, Springfield',authorized:true})).data.code,'REPLY_TO_NOT_VERIFIED');
-   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield'})).status,400,'consent confirmation is required');
-   const s=await good('owner',sp+'/managed','POST',{displayName:'Acme Bakery',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true});
-   assert.match(s.identity.email,new RegExp('^acme-bakery\\.[a-z2-7]{6}@'+DOMAIN.replaceAll('.','\\.')+'$'));assert.equal(s.identity.connectionStatus,'CONNECTED');assert.deepEqual(s.blockers,[]);
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',emailPrefix:'acme-bakery',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield'})).status,400,'consent confirmation is required');
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',emailPrefix:'admin',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true})).data.code,'PREFIX_RESERVED');
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',emailPrefix:'acme',domain:'evil.example',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true})).status,400,'the sending domain cannot be submitted');
+   assert.deepEqual(await good('owner',sp+'/managed/prefix?prefix=Acme-Bakery'),{prefix:'acme-bakery',available:true,reason:null,message:'Available.'});
+   assert.equal((await request('stranger',sp+'/managed/prefix?prefix=acme')).status,403,'another account cannot probe through this workspace');
+   const s=await good('owner',sp+'/managed','POST',{displayName:'Acme Bakery',emailPrefix:'Acme-Bakery',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',authorized:true});
+   assert.equal(s.identity.email,'acme-bakery@'+DOMAIN,'the prefix is normalized and the domain is the shared one');assert.equal(s.identity.prefix,'acme-bakery');
+   assert.equal((await good('owner',sp+'/managed/prefix?prefix=acme-bakery')).reason,'CURRENT');assert.equal(s.identity.connectionStatus,'CONNECTED');assert.deepEqual(s.blockers,[]);
    const row=await db.managedSenderIdentity.findUniqueOrThrow({where:{workspaceId:ws}});identity={...row,senderId:row.senderAddressId};
    const relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:row.relayId}});assert.deepEqual(decryptCredentials(ws,relay.id,relay.credentials),{platformDomain:DOMAIN});assert.equal(relay.providerReference,providerDomain);
    const grant=await db.senderGrant.findFirstOrThrow({where:{workspaceId:ws,senderAddressId:row.senderAddressId}});assert.deepEqual([grant.userId,grant.kind,grant.senderEmail],[owner.id,'PERSONAL',s.identity.email]);
    const setting=await db.workspaceSendingSetting.findUniqueOrThrow({where:{workspaceId:ws}});assert.equal(setting.smtpEnabled,true);assert.ok(setting.platformApprovedAt,'approved automatically');assert.equal(setting.platformApprovedBy,'AUTOMATIC');
    assert.equal(await jobSendingMethod(db,{workspaceId:ws,mode:'RESEND',relayId:relay.id,relay}),'MANAGED');
-   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Again',replyTo:'managed-owner@example.test',postalAddress:'1 Main St',authorized:true})).status,409,'a second sender needs the current version (it is an edit)');
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Again',emailPrefix:'again',replyTo:'managed-owner@example.test',postalAddress:'1 Main St',authorized:true})).status,409,'a second sender needs the current version (it is an edit)');
    assert.equal((await request('owner',sp+'/relays/'+relay.id,'PATCH',{version:relay.version,apiKey:'re_customer_key_0000000'})).status,409,'its credentials cannot be replaced');
    for(const change of [{enabled:false},{perDay:5}])assert.equal((await request('owner',sp+'/relays/'+relay.id,'PATCH',{version:relay.version,...change})).status,409,'its operation is run by EmailGenZ: '+JSON.stringify(change));
    assert.equal((await good('owner',sp+'/relays/'+relay.id,'PATCH',{version:relay.version,label:'My sending'})).label,'My sending','a rename is allowed');
@@ -112,10 +117,49 @@ test('Managed Sending full lifecycle uses isolated PostgreSQL and a mock provide
    const relay=await db.smtpRelayConnection.findUniqueOrThrow({where:{id:identity.relayId}});assert.equal(relay.status,'CONNECTED');assert.ok(Date.now()-relay.lastSuccessAt.getTime()<60000,'retested');assert.equal(sent.length,sentBefore);
    assert.ok(admin.slice(before).every(a=>a==='GET /domains/'+providerDomain),'only the shared domain recheck reached Resend');
   });
-  await t.test('Owner edits sender details; Admins cannot set up Managed Sending',async()=>{
-   const s=await good('owner',sp+'/managed');const next=await good('owner',sp+'/managed','POST',{displayName:'Acme Bakery News',replyTo:'managed-owner@example.test',postalAddress:'2 Main St, Springfield',version:s.identity.version});
-   assert.equal(next.identity.displayName,'Acme Bakery News');assert.equal(next.identity.email,s.identity.email,'the address never changes');
-   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Stale',replyTo:'managed-owner@example.test',postalAddress:'x',version:s.identity.version})).status,409,'stale version');
+  let firstJob;
+  await t.test('a second customer chooses a different identity; a taken prefix is refused in any letter case',async()=>{
+   firstJob=await db.campaignSendJob.findFirstOrThrow({where:{workspaceId:ws,state:'COMPLETED'},orderBy:{createdAt:'asc'}});
+   const other=(await good('stranger','/workspaces','POST',{name:'ABC Marketing'})).workspace.id,osp='/workspaces/'+other+'/sending';
+   const body={displayName:'ABC Marketing',replyTo:'managed-stranger@example.test',postalAddress:'9 High St, Leeds',authorized:true};
+   assert.equal((await good('stranger',osp+'/managed/prefix?prefix=ACME-BAKERY')).reason,'TAKEN');
+   const taken=await request('stranger',osp+'/managed','POST',{...body,emailPrefix:'ACME-Bakery'});assert.equal(taken.status,409);assert.equal(taken.data.code,'PREFIX_TAKEN');
+   const s=await good('stranger',osp+'/managed','POST',{...body,emailPrefix:'abc'});
+   assert.equal(s.identity.email,'abc@'+DOMAIN);assert.equal(s.identity.displayName,'ABC Marketing');
+   const mine=await good('owner',sp+'/managed');assert.equal(mine.identity.email,'acme-bakery@'+DOMAIN,'each workspace keeps its own identity');assert.equal(mine.identity.displayName,'Acme Bakery');
+   assert.equal((await request('stranger',sp+'/managed','POST',{displayName:'Hijack',emailPrefix:'hijack',replyTo:'managed-stranger@example.test',postalAddress:'x',version:mine.identity.version})).status,403,'another workspace cannot change it');
+   const stranger=await db.user.findUniqueOrThrow({where:{email:'managed-stranger@example.test'}});
+   await db.membership.create({data:{workspaceId:ws,userId:stranger.id,role:'ADMIN'}});
+   assert.equal((await request('stranger',sp+'/managed','POST',{displayName:'Admin edit',emailPrefix:'admin-edit',replyTo:'managed-owner@example.test',postalAddress:'x',version:mine.identity.version})).status,403,'an Admin cannot change it');
+   assert.equal((await request('stranger',sp+'/managed/prefix?prefix=x1')).status,403);
+   await db.membership.delete({where:{workspaceId_userId:{workspaceId:ws,userId:stranger.id}}});
+   // Two workspaces asking for the same new prefix at the same moment: exactly one gets it.
+   const theirs=await good('stranger',osp+'/managed');
+   const race=await Promise.all([request('owner',sp+'/managed','POST',{displayName:'Acme Bakery',emailPrefix:'offers',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',version:mine.identity.version}),request('stranger',osp+'/managed','POST',{...body,authorized:undefined,emailPrefix:'offers',version:theirs.identity.version})]);
+   assert.deepEqual(race.map(r=>r.status).sort(),[201,409],JSON.stringify(race.map(r=>r.data)));assert.equal(race.find(r=>r.status===409).data.code,'PREFIX_TAKEN');
+   assert.equal(await db.managedSenderIdentity.count({where:{localPart:'offers'}}),1);
+   // Put the race winner back so the next steps start from a known state.
+   const winner=race[0].status===201?{actor:'owner',path:sp,prefix:'acme-bakery',body:{displayName:'Acme Bakery',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield'}}:{actor:'stranger',path:osp,prefix:'abc',body:{...body,authorized:undefined}};
+   await good(winner.actor,winner.path+'/managed','POST',{...winner.body,emailPrefix:winner.prefix,version:(await good(winner.actor,winner.path+'/managed')).identity.version});
+   await assert.rejects(db.$executeRawUnsafe(`UPDATE "ManagedSenderIdentity" SET "localPart"='ABC-2' WHERE "workspaceId"='${other}'`),/ManagedSenderIdentity_localPart_format/,'the database refuses an unnormalized prefix');
+  });
+  await t.test('Owner changes name and prefix: new campaigns send as the new identity; history keeps the old one',async()=>{
+   await db.sendRateBucket.deleteMany({where:{key:'managed-sender-setup:'+ws}}); // the 10-per-hour save limit was used by the steps above
+   const s=await good('owner',sp+'/managed');
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Roots Multimedia',emailPrefix:'roots',replyTo:'someone@example.net',postalAddress:'1 Main St, Springfield',version:s.identity.version})).data.code,'REPLY_TO_NOT_VERIFIED');
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Email GenZ Team',emailPrefix:'roots',replyTo:'managed-owner@example.test',postalAddress:'1 Main St, Springfield',version:s.identity.version})).status,400);
+   const next=await good('owner',sp+'/managed','POST',{displayName:'Roots Multimedia',emailPrefix:'Roots',replyTo:'managed-owner@example.test',postalAddress:'2 Main St, Springfield',version:s.identity.version});
+   assert.deepEqual([next.identity.displayName,next.identity.email,next.identity.prefix],['Roots Multimedia','roots@'+DOMAIN,'roots']);
+   assert.equal((await request('owner',sp+'/managed','POST',{displayName:'Stale',emailPrefix:'stale',replyTo:'managed-owner@example.test',postalAddress:'x',version:s.identity.version})).status,409,'stale version');
+   const sender=await db.senderAddress.findUniqueOrThrow({where:{id:identity.senderAddressId}});assert.deepEqual([sender.email,sender.classifiedEmail,sender.ownerConfirmedEmail],Array(3).fill('roots@'+DOMAIN),'authorization stays bound to the new address');
+   assert.equal((await db.senderGrant.findFirstOrThrow({where:{senderAddressId:identity.senderAddressId,revokedAt:null}})).senderEmail,'roots@'+DOMAIN);
+   const audit=await db.auditEvent.findFirstOrThrow({where:{workspaceId:ws,action:'sending.managed-sender-updated'},orderBy:{createdAt:'desc'}});assert.deepEqual([audit.metadata.previousEmail,audit.metadata.email],['acme-bakery@'+DOMAIN,'roots@'+DOMAIN]);
+   const c=await campaign('Managed renamed','','Roots Multimedia');const job=(await dispatch(c)).data;assert.ok(job.id,JSON.stringify(job));await processJob(job);
+   assert.equal(sent.at(-1).from,'"Roots Multimedia" <roots@'+DOMAIN+'>','the saved identity is used at dispatch');assert.equal(sent.at(-1).reply_to,'managed-owner@example.test');
+   const old=await db.campaignSendJob.findUniqueOrThrow({where:{id:firstJob.id}});assert.deepEqual([old.snapshot.sender.email,old.snapshot.sender.name],['acme-bakery@'+DOMAIN,'Acme Bakery'],'a sent campaign keeps the identity it was sent with');
+   const oldRecipient=await db.campaignRecipient.findFirstOrThrow({where:{jobId:firstJob.id}}),env=await db.campaignApiSubmission.findUniqueOrThrow({where:{recipientId:oldRecipient.id}});
+   assert.equal(JSON.parse(decryptCredentials(ws,'campaign-api:'+oldRecipient.id,env.payloadCiphertext).body).from,'"Acme Bakery" <acme-bakery@'+DOMAIN+'>');
+   assert.equal((await good('stranger','/workspaces/'+(await db.managedSenderIdentity.findFirstOrThrow({where:{localPart:'abc'}})).workspaceId+'/sending/managed/prefix?prefix=acme-bakery')).available,true,'a released prefix can be chosen again');
   });
  }finally{await sending.onModuleDestroy();await app.close()}
 });
