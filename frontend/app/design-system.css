@@ -17,6 +17,42 @@
   --shadow-card: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .04);
   --shadow-card-hover: 0 10px 28px rgba(23, 41, 72, .10);
 }
+/* ---------- EmailGenZ brand palette ----------
+   Sampled from the logo artwork (public/brand/emailgenz-icon.png): cyan #00A8FF, azure #0078F0,
+   royal blue #0030D8 and violet #5A00F0. One gradient family, cyan -> blue -> violet, drives every
+   highlighted surface. Light and dark use the same hues and angles; dark lowers the tint and raises
+   the text tones so both themes read as the same brand. Status colours (green/amber/red) stay for
+   status only. */
+:root {
+  --brand-cyan: #3db8ff;
+  --brand-blue: #5b7cff;
+  --brand-violet: #9a74ff;
+  --brand-ink: #b3bdff;
+  --brand-border: color-mix(in srgb, var(--brand-blue) 26%, var(--border));
+  --brand-border-strong: color-mix(in srgb, var(--brand-violet) 55%, var(--brand-blue));
+  --grad-brand: linear-gradient(120deg, #2fb0ff 0%, #4f6dff 50%, #8a5cff 100%);
+  --grad-brand-action: linear-gradient(120deg, #346aea 0%, #6646e6 100%);
+  --grad-brand-action-hover: linear-gradient(120deg, #2c5fdc 0%, #5a3cd8 100%);
+  --grad-card: linear-gradient(150deg, rgba(0, 150, 240, .07) 0%, rgba(60, 80, 230, .045) 48%, rgba(110, 50, 240, .08) 100%);
+  --grad-card-strong: linear-gradient(135deg, rgba(0, 150, 240, .15) 0%, rgba(60, 80, 230, .10) 50%, rgba(110, 50, 240, .17) 100%);
+  --grad-icon: linear-gradient(135deg, rgba(61, 184, 255, .20) 0%, rgba(154, 116, 255, .22) 100%);
+  --grad-nav: linear-gradient(90deg, rgba(61, 140, 255, .16) 0%, rgba(140, 100, 255, .10) 100%);
+  --grad-text: linear-gradient(110deg, #74c9ff 0%, #93a2ff 55%, #b79dff 100%);
+}
+:root[data-theme='light'] {
+  --brand-cyan: #0a9be8;
+  --brand-blue: #2f5bea;
+  --brand-violet: #6a35ee;
+  --brand-ink: #3d44d6;
+  --grad-brand: linear-gradient(120deg, #13a6f5 0%, #3a5cf0 50%, #6c3ff0 100%);
+  --grad-brand-action: linear-gradient(120deg, #2f66ec 0%, #5b3ee6 100%);
+  --grad-brand-action-hover: linear-gradient(120deg, #255bde 0%, #5033da 100%);
+  --grad-card: linear-gradient(150deg, rgba(0, 168, 255, .075) 0%, rgba(47, 91, 234, .04) 48%, rgba(106, 53, 238, .08) 100%);
+  --grad-card-strong: linear-gradient(135deg, rgba(0, 168, 255, .11) 0%, rgba(47, 91, 234, .07) 50%, rgba(106, 53, 238, .12) 100%);
+  --grad-icon: linear-gradient(135deg, rgba(0, 168, 255, .14) 0%, rgba(106, 53, 238, .15) 100%);
+  --grad-nav: linear-gradient(90deg, rgba(47, 91, 234, .11) 0%, rgba(106, 53, 238, .07) 100%);
+  --grad-text: linear-gradient(110deg, #1268cc 0%, #3d4de6 55%, #6a35ee 100%);
+}
 body { line-height: 1.5; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 h1, h2, h3, h4 { letter-spacing: var(--heading-tracking); line-height: 1.25; }
 
@@ -194,3 +230,82 @@ input[type='checkbox'], input[type='radio'] { padding: 0 !important; }
   .billing-panel, .billing-plan { padding: 18px; }
   .billing-price strong { font-size: 30px; }
 }
+
+/* =========================================================================================
+   Brand surfaces: where the EmailGenZ gradient family is applied. Three strengths only:
+   --grad-card (every statistic / metric card), --grad-card-strong (one highlighted block per
+   page: hero, welcome, current plan, guided start) and --grad-brand (thin accents, primary
+   actions). Text always sits on the solid surface underneath, so contrast is unchanged.
+   ========================================================================================= */
+
+/* Primary actions */
+.button-primary { border-color: transparent; background: var(--grad-brand-action) var(--accent); }
+.button-primary:hover:not(:disabled) { border-color: transparent; background: var(--grad-brand-action-hover) var(--accent-hover); }
+
+/* Navigation: active item and tab underline */
+.nav-link.active { background: var(--grad-nav); }
+.nav-link.active::before { background: var(--grad-brand) var(--accent); }
+.nav-link.active, .nav-link.active .icon { color: var(--brand-ink); }
+.section-tab.active { color: var(--brand-ink); }
+.section-tab.active::after { background: var(--grad-brand) var(--accent); }
+.avatar, .top-avatar { color: #fff; background: var(--grad-brand-action); }
+
+/* Statistic and metric cards: dashboard, sending, campaigns, analytics, automations, experiments */
+.stat-card, .campaign-stat, .intelligence-metric, .automation-stats > article, .studio-metric-grid article, .sending-method-card, .sending-signal {
+  border-color: var(--brand-border); background: var(--grad-card), var(--surface);
+}
+.stat-card:hover, .sending-signal:hover, .campaign-stat:hover, .intelligence-metric:hover, .automation-stats > article:hover, .studio-metric-grid article:hover { border-color: var(--brand-border-strong); }
+
+/* Icon chips */
+.stat-icon, .campaign-stat-icon, .sending-card-icon, .sending-banner-icon, .welcome-spark {
+  color: var(--brand-ink); background: var(--grad-icon); border: 1px solid color-mix(in srgb, var(--brand-blue) 18%, transparent);
+}
+
+/* Highlighted blocks: one per page */
+.welcome-strip, .onboarding-entry, .sending-banner, .studio-hero, .automation-inspiration, .onboarding-side-note, .company-landing > .company-panel:first-child {
+  border-color: var(--brand-border); background: var(--grad-card-strong), var(--surface);
+}
+.welcome-strip, .studio-hero, .company-landing > .company-panel:first-child { position: relative; overflow: hidden; }
+.welcome-strip::after, .studio-hero::after, .company-landing > .company-panel:first-child::after {
+  content: ''; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--grad-brand); pointer-events: none;
+}
+
+/* Plans & billing */
+.billing-plan { background: var(--grad-card), var(--surface); }
+.billing-plan:hover { border-color: var(--brand-border-strong); }
+.billing-plan.is-current { border-color: var(--brand-border-strong); box-shadow: 0 0 0 1px var(--brand-border-strong), var(--shadow-card-hover); background: var(--grad-card-strong), var(--surface); overflow: hidden; }
+.billing-plan.is-current::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--grad-brand); }
+.billing-plan.is-current header .badge { color: var(--brand-ink); background: var(--grad-icon); }
+.billing-plan-soon { background: var(--surface-raised); }
+.billing-price strong { background: var(--grad-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.billing-points .icon, .billing-sources li.on .icon { color: var(--brand-ink); background: var(--grad-icon); }
+.billing-bonus { border-color: var(--brand-border); background: var(--grad-card-strong); }
+.billing-bonus .icon { background: transparent; }
+.billing-sources li.on { border-color: var(--brand-border); background: var(--grad-card), var(--surface-raised); }
+.billing-plan.is-current .billing-plan-action > p { color: var(--brand-ink); background: var(--grad-icon); }
+.billing-terms:has(input:checked) { border-color: var(--brand-border-strong); background: var(--grad-card-strong); }
+
+/* Domain setup */
+.onboarding-steps li.is-current { border-color: var(--brand-border-strong); background: var(--grad-card-strong); }
+.onboarding-steps li.is-current .onboarding-step-index { border-color: transparent; color: #fff; background: var(--grad-brand-action); }
+.dns-record-head { background: var(--grad-card), var(--surface-raised); }
+.dns-record-waiting::before { background: var(--grad-brand); opacity: 1; }
+.dns-type { color: var(--brand-ink); background: var(--grad-icon); }
+.sending-domain-card { border-color: var(--brand-border); background: var(--grad-card), var(--surface); }
+
+/* Company */
+.company-package { border-color: var(--brand-border); border-radius: var(--radius-md); background: var(--grad-card), var(--surface); transition: border-color 140ms ease; }
+.company-plan-choice { display: grid; gap: 10px; }
+.company-plan-option { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--brand-border); border-radius: var(--radius-md); background: var(--grad-card), var(--surface); line-height: 1.5; cursor: pointer; transition: border-color 140ms ease, box-shadow 140ms ease; }
+.company-plan-option > input { margin-top: 2px; }
+.company-plan-option small { color: var(--text-secondary); }
+.company-plan-option:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.company-package:hover, .company-plan-option:hover { border-color: var(--brand-border-strong); }
+.company-plan-option:has(input:checked) { border-color: var(--brand-border-strong); background: var(--grad-card-strong), var(--surface); }
+.company-package-price strong { background: var(--grad-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* Charts that used a standalone blue */
+.growth-bars span { background: linear-gradient(180deg, var(--brand-cyan), var(--brand-violet)); }
+
+/* Brand focus ring for checked controls */
+input[type='checkbox']:checked, input[type='checkbox']:indeterminate, input[type='radio']:checked { border-color: transparent; background: var(--grad-brand-action); }
