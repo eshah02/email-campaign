@@ -1007,6 +1007,20 @@ model ManagedSenderIdentity {
   @@index([platformDomain])
 }
 
+/// A Managed Sending prefix a workspace gave up (changed or deleted): held for that workspace for exactly
+/// 15 days, during which no other workspace can take it and the workspace can take it back. Written only by
+/// the database trigger on ManagedSenderIdentity (see migration 20261224120000_managed_sending). No foreign key:
+/// the hold outlives a deleted workspace.
+model ManagedPrefixReservation {
+  localPart   String   @id
+  workspaceId String
+  releasedAt  DateTime
+  expiresAt   DateTime
+
+  @@index([workspaceId])
+  @@index([expiresAt])
+}
+
 model RelayConnectionTest {
   id String @id @default(uuid())
   workspaceId String

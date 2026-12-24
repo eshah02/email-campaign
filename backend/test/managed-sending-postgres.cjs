@@ -159,7 +159,32 @@ test('Managed Sending full lifecycle uses isolated PostgreSQL and a mock provide
    const old=await db.campaignSendJob.findUniqueOrThrow({where:{id:firstJob.id}});assert.deepEqual([old.snapshot.sender.email,old.snapshot.sender.name],['acme-bakery@'+DOMAIN,'Acme Bakery'],'a sent campaign keeps the identity it was sent with');
    const oldRecipient=await db.campaignRecipient.findFirstOrThrow({where:{jobId:firstJob.id}}),env=await db.campaignApiSubmission.findUniqueOrThrow({where:{recipientId:oldRecipient.id}});
    assert.equal(JSON.parse(decryptCredentials(ws,'campaign-api:'+oldRecipient.id,env.payloadCiphertext).body).from,'"Acme Bakery" <acme-bakery@'+DOMAIN+'>');
-   assert.equal((await good('stranger','/workspaces/'+(await db.managedSenderIdentity.findFirstOrThrow({where:{localPart:'abc'}})).workspaceId+'/sending/managed/prefix?prefix=acme-bakery')).available,true,'a released prefix can be chosen again');
+  });
+  await t.test('the old prefix is held for its workspace for exactly 15 days: others are refused, the workspace can take it back, then it is free',async()=>{
+   await db.sendRateBucket.deleteMany({where:{key:{startsWith:'managed-sender-setup:'}}});
+   const other=(await db.managedSenderIdentity.findFirstOrThrow({where:{localPart:'abc'}})).workspaceId,osp='/workspaces/'+other+'/sending';
+   const hold=await db.managedPrefixReservation.findUniqueOrThrow({where:{localPart:'acme-bakery'}});
+   assert.equal(hold.workspaceId,ws);assert.equal(hold.expiresAt-hold.releasedAt,15*86400000,'exactly 15 days');assert.ok(Math.abs(hold.releasedAt-Date.now())<120000,'from the moment of the change');
+   assert.ok((await good('owner',sp+'/managed')).reservations.some(r=>r.prefix==='acme-bakery'&&r.email==='acme-bakery@'+DOMAIN),'the Owner sees what is held for the workspace');
+   // Another workspace: refused by the API, and by the database even when written directly.
+   const seen=await good('stranger',osp+'/managed/prefix?prefix=acme-bakery');assert.deepEqual([seen.available,seen.reason],[false,'HELD']);
+   const theirs=await good('stranger',osp+'/managed'),body={displayName:'ABC Marketing',replyTo:'managed-stranger@example.test',postalAddress:'9 High St, Leeds'};
+   const refused=await request('stranger',osp+'/managed','POST',{...body,emailPrefix:'acme-bakery',version:theirs.identity.version});assert.equal(refused.status,409);assert.equal(refused.data.code,'PREFIX_HELD');
+   await assert.rejects(db.$executeRawUnsafe(`UPDATE "ManagedSenderIdentity" SET "localPart"='acme-bakery' WHERE "workspaceId"='${other}'`),/MANAGED_PREFIX_RESERVED/,'the database enforces the hold');
+   await assert.rejects(db.managedSenderIdentity.update({where:{workspaceId:other},data:{localPart:'acme-bakery'}}),/MANAGED_PREFIX_RESERVED/,'and the refusal reaches the application through Prisma (mapped to PREFIX_HELD)');
+   await assert.rejects(db.$executeRawUnsafe(`UPDATE "ManagedPrefixReservation" SET "expiresAt"="releasedAt"+interval '30 days' WHERE "localPart"='acme-bakery'`),/ManagedPrefixReservation_fifteen_days/,'a hold is always exactly 15 days');
+   assert.equal((await db.managedSenderIdentity.findUniqueOrThrow({where:{workspaceId:other}})).localPart,'abc','nothing changed');
+   // The workspace takes its old prefix back; the prefix it leaves is now held for it.
+   const mine=await good('owner',sp+'/managed/prefix?prefix=acme-bakery');assert.deepEqual([mine.available,mine.reason],[true,'YOURS']);
+   const back=await good('owner',sp+'/managed','POST',{displayName:'Roots Multimedia',emailPrefix:'acme-bakery',replyTo:'managed-owner@example.test',postalAddress:'2 Main St, Springfield',version:(await good('owner',sp+'/managed')).identity.version});
+   assert.equal(back.identity.email,'acme-bakery@'+DOMAIN);assert.ok(!(await good('owner',sp+'/managed')).reservations.some(r=>r.prefix==='acme-bakery'),'no longer listed as held once taken back');
+   assert.equal((await db.managedPrefixReservation.findUniqueOrThrow({where:{localPart:'roots'}})).workspaceId,ws);
+   assert.equal((await request('stranger',osp+'/managed','POST',{...body,emailPrefix:'roots',version:theirs.identity.version})).data.code,'PREFIX_HELD');
+   // After 15 days the hold has run out: anyone can take the prefix, with no clean-up job needed.
+   await db.$executeRawUnsafe(`UPDATE "ManagedPrefixReservation" SET "releasedAt"="releasedAt"-interval '15 days 1 second',"expiresAt"="expiresAt"-interval '15 days 1 second' WHERE "localPart"='roots'`);
+   assert.equal((await good('stranger',osp+'/managed/prefix?prefix=roots')).available,true);
+   const taken=await good('stranger',osp+'/managed','POST',{...body,emailPrefix:'roots',version:theirs.identity.version});assert.equal(taken.identity.email,'roots@'+DOMAIN);
+   assert.equal((await db.managedPrefixReservation.findUniqueOrThrow({where:{localPart:'abc'}})).workspaceId,other,'the other workspace\'s old prefix is now held for it');
   });
  }finally{await sending.onModuleDestroy();await app.close()}
 });

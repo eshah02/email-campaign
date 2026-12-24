@@ -9,7 +9,7 @@ const identity={email:`acme-bakery@${DOMAIN}`,prefix:'acme-bakery',displayName:'
 const NONE={DOMAIN:{name:'Domain Sending',active:false,sources:[]},MANAGED:{name:'Managed Sending',active:false,sources:[]},GOOGLE:{name:'Google Sending',active:false,sources:[]}};
 
 // Prefixes the mocked server reports as taken by another workspace or reserved.
-const TAKEN=['abc','roots'],RESERVED=['support','admin'];
+const TAKEN=['abc','roots'],RESERVED=['support','admin'],HELD=['acme'],YOURS=['acme-old'];
 async function fixture(page:Page,o:{managed:any;role?:string;afterSave?:any}){
  const log={writes:[] as {path:string;body:any}[],errors:[] as string[],checks:[] as string[]};let current=o.managed;
  page.on('pageerror',e=>log.errors.push(e.message));
@@ -34,6 +34,8 @@ async function fixture(page:Page,o:{managed:any;role?:string;afterSave?:any}){
   if(p==='/api/workspaces/ws1/sending/managed/prefix'){const x=url.searchParams.get('prefix')||'';log.checks.push(x);
    if(TAKEN.includes(x))return ok({prefix:x,available:false,reason:'TAKEN',message:'This prefix is already used by another sender. Choose another.'});
    if(RESERVED.includes(x))return ok({prefix:x,available:false,reason:'RESERVED',message:'This prefix is reserved for EmailGenZ or system mail. Choose another.'});
+   if(HELD.includes(x))return ok({prefix:x,available:false,reason:'HELD',message:'This prefix was recently used by another sender and is held for them for 15 days. Choose another.'});
+   if(YOURS.includes(x))return ok({prefix:x,available:true,reason:'YOURS',message:'Your previous prefix, held for you until 2027-01-08. You can use it again.'});
    return ok({prefix:x,available:true,reason:current.identity?.prefix===x?'CURRENT':null,message:'Available.'});}
   if(p==='/api/workspaces/ws1/sending/managed'&&m==='POST'){current=o.afterSave||current;return ok(current);}
   if(p==='/api/billing/plans')return ok({billingEnabled:true,plans:[]});
@@ -129,9 +131,48 @@ test('Owner updates name and prefix later with the current version; the saved id
  await expect(panel.locator('.managed-sending-preview')).toContainText(`Digital Solutions <marketing@${DOMAIN}>`);
  await expect(panel.locator('#managed-prefix-status')).toHaveText('Available.');
  await panel.getByRole('button',{name:'Save sender identity'}).click();
+ // A prefix change asks first, showing both addresses and the 15-day hold; nothing is sent yet.
+ const confirm=panel.getByRole('alertdialog',{name:'Change your sending address?'});
+ await expect(confirm).toContainText(`Acme Bakery <acme-bakery@${DOMAIN}>`);
+ await expect(confirm).toContainText(`Digital Solutions <marketing@${DOMAIN}>`);
+ await expect(confirm).toContainText('stays reserved for this workspace for 15 days');
+ await expect(confirm).toContainText('no other customer can use it and you can switch back to it');
+ expect(log.writes,'nothing is saved before confirming').toEqual([]);
+ await confirm.getByRole('button',{name:'Change address'}).click();
  await expect(panel.locator('.managed-sending-address')).toContainText(`Digital Solutions <marketing@${DOMAIN}>`);
  await expect(panel.getByRole('status').filter({hasText:'Sender identity saved'})).toBeVisible();
  expect(log.writes).toEqual([{path:'/api/workspaces/ws1/sending/managed',body:{displayName:'Digital Solutions',emailPrefix:'marketing',replyTo:'owner@example.test',postalAddress:'1 Main St, Springfield',version:1}}]);
+});
+
+test('prefix change confirmation: Keep editing sends nothing; a name-only change needs no confirmation',async({page})=>{
+ const log=await fixture(page,{managed:status({identity}),afterSave:status({identity:{...identity,displayName:'Acme Bakery News',version:2}})});
+ const panel=await openManaged(page);
+ await panel.getByRole('button',{name:'Edit sender identity'}).click();
+ await panel.getByLabel('Email prefix').fill('acme-news');
+ await expect(panel.locator('#managed-prefix-status')).toHaveText('Available.');
+ await panel.getByRole('button',{name:'Save sender identity'}).click();
+ await panel.getByRole('alertdialog').getByRole('button',{name:'Keep editing'}).click();
+ await expect(panel.getByRole('alertdialog')).toHaveCount(0);
+ expect(log.writes).toEqual([]);
+ await panel.getByLabel('Email prefix').fill('acme-bakery');
+ await panel.getByLabel('Business display name').fill('Acme Bakery News');
+ await panel.getByRole('button',{name:'Save sender identity'}).click();
+ await expect(panel.locator('.managed-sending-address')).toContainText(`Acme Bakery News <acme-bakery@${DOMAIN}>`);
+ expect(log.writes.map(w=>w.body.emailPrefix)).toEqual(['acme-bakery']);
+});
+
+test('held prefixes: another sender\'s 15-day hold is refused; your own previous prefix can be taken back and is listed',async({page})=>{
+ const log=await fixture(page,{managed:status({identity,reservations:[{prefix:'acme-old',email:`acme-old@${DOMAIN}`,expiresAt:'2027-01-08T10:00:00Z'}],reservationDays:15})});
+ const panel=await openManaged(page);
+ await expect(panel.locator('.managed-sending-details')).toContainText(`acme-old@${DOMAIN} until`);
+ await panel.getByRole('button',{name:'Edit sender identity'}).click();
+ const note=panel.locator('#managed-prefix-status');
+ await panel.getByLabel('Email prefix').fill('acme');
+ await expect(note).toHaveText(/held for them for 15 days/);await expect(panel.getByRole('button',{name:'Save sender identity'})).toBeDisabled();
+ await panel.getByLabel('Email prefix').fill('acme-old');
+ await expect(note).toHaveText(/Your previous prefix, held for you/);await expect(note).toHaveClass(/managed-prefix-ok/);
+ await expect(panel.getByRole('button',{name:'Save sender identity'})).toBeEnabled();
+ expect(log.writes).toEqual([]);
 });
 
 test('a server refusal (prefix claimed meanwhile) is shown and the form stays open',async({page})=>{
@@ -141,6 +182,7 @@ test('a server refusal (prefix claimed meanwhile) is shown and the form stays op
  await panel.getByRole('button',{name:'Edit sender identity'}).click();
  await panel.getByLabel('Email prefix').fill('sales');
  await panel.getByRole('button',{name:'Save sender identity'}).click();
+ await panel.getByRole('alertdialog').getByRole('button',{name:'Change address'}).click();
  await expect(panel.getByRole('alert')).toContainText('already used by another sender');
  await expect(panel.getByLabel('Email prefix')).toHaveValue('sales');
 });

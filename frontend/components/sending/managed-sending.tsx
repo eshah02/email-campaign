@@ -10,6 +10,7 @@ type Status = {
   available: boolean; entitled: boolean; domain: string | null; domainReady: boolean;
   identity: null | { email: string; prefix: string; displayName: string; replyTo: string; postalAddress: string; senderId: string; version: number; connectionStatus: string; enabled: boolean; createdAt: string };
   replyToOptions: string[]; suggestedName: string; suggestedPrefix?: string; prefixRules?: string; blockers: string[];
+  reservations?: { prefix: string; email: string | null; expiresAt: string }[]; reservationDays?: number;
 };
 type Availability = { prefix: string; available: boolean; reason: string | null; message: string };
 
@@ -27,15 +28,17 @@ const PREFIX_RULES = 'Use 2 to 32 lowercase letters, numbers and single hyphens,
 /** The same format rule the server applies (the server also checks reserved and taken prefixes). */
 export const prefixFormatOk = (prefix: string) => /^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(prefix) && !prefix.includes('--');
 /** The From line recipients will see. The domain always comes from the server. */
+const day = (d: Date | string | number) => new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 export const senderPreview = (name: string, prefix: string, domain: string | null) => `${name.replace(/\s+/g, ' ').trim() || 'Your business name'} <${prefix || 'prefix'}@${domain || 'send.emailgenz.com'}>`;
 
 export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: string; role: string; onPlans: () => void }) {
   const base = `/workspaces/${workspaceId}/sending/managed`, owner = role === 'OWNER';
-  const [status, setStatus] = useState<Status | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [name, setName] = useState(''), [prefix, setPrefix] = useState(''), [check, setCheck] = useState<Availability | null>(null);
+  const [status, setStatus] = useState<Status | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [name, setName] = useState(''), [prefix, setPrefix] = useState(''), [check, setCheck] = useState<Availability | null>(null), [confirmChange, setConfirmChange] = useState(false);
   const load = useCallback(async () => { const s = await api<Status>(base); setStatus(s); setName(n => n || s.identity?.displayName || s.suggestedName || ''); setPrefix(p => p || s.identity?.prefix || s.suggestedPrefix || ''); return s; }, [base]);
   useEffect(() => { let alive = true; load().catch(e => alive && setError(e.message)); return () => { alive = false; }; }, [load]);
   // Live availability while the Owner types (debounced). Format problems are shown at once without asking the server.
   const ownerForm = owner && !!status?.available && status.entitled && (!status.identity || editing);
+  useEffect(() => { setConfirmChange(false); }, [prefix, editing]);
   useEffect(() => {
     setCheck(null);
     if (!ownerForm || !prefixFormatOk(prefix)) return;
@@ -47,10 +50,12 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); if (busy) return;
     const f = new FormData(e.currentTarget), identity = status?.identity;
+    // Changing the prefix changes the sending address: confirm first, showing both addresses and the 15-day hold.
+    if (identity && prefix !== identity.prefix && !confirmChange) { setConfirmChange(true); return; }
     const body: Record<string, unknown> = { displayName: name.trim(), emailPrefix: prefix, replyTo: String(f.get('replyTo') || ''), postalAddress: String(f.get('postalAddress') || '').trim() };
     if (identity) body.version = identity.version; else body.authorized = f.get('authorized') === 'on';
     setBusy(true); setError(''); setNotice('');
-    try { const s = await api<Status>(base, { method: 'POST', body: JSON.stringify(body) }); setStatus(s); setEditing(false); setNotice(identity ? 'Sender identity saved. New campaigns send as ' + senderPreview(s.identity?.displayName || '', s.identity?.prefix || '', s.domain) + '.' : 'Your Managed Sending address is ready. Choose it as the sender when you create a campaign.'); }
+    try { const s = await api<Status>(base, { method: 'POST', body: JSON.stringify(body) }); setStatus(s); setEditing(false); setConfirmChange(false); setNotice(identity ? 'Sender identity saved. New campaigns send as ' + senderPreview(s.identity?.displayName || '', s.identity?.prefix || '', s.domain) + '.' : 'Your Managed Sending address is ready. Choose it as the sender when you create a campaign.'); }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not save Managed Sending.'); }
     finally { setBusy(false); }
   }
@@ -64,7 +69,7 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
   const ready = !!identity && identity.enabled && identity.connectionStatus === 'CONNECTED' && status.domainReady && status.entitled;
   const badge = identity ? <Badge status={ready ? 'ACTIVE' : 'PENDING'}>{ready ? 'Ready to send' : 'Needs attention'}</Badge> : <Badge status="PENDING">{status.entitled ? 'Set up your address' : 'Not subscribed'}</Badge>;
   const form = ownerForm && !blockers.includes('COMPANY_WORKSPACE');
-  const prefixNote = !prefix ? null : !prefixFormatOk(prefix) ? { ok: false, text: status.prefixRules || PREFIX_RULES } : check?.prefix === prefix ? { ok: check.available, text: check.available ? (check.reason === 'CURRENT' ? 'Your current prefix.' : 'Available.') : check.message } : { ok: true, text: 'Checking availability…' };
+  const prefixNote = !prefix ? null : !prefixFormatOk(prefix) ? { ok: false, text: status.prefixRules || PREFIX_RULES } : check?.prefix === prefix ? { ok: check.available, text: check.available ? (check.reason === 'CURRENT' ? 'Your current prefix.' : check.reason === 'YOURS' ? check.message : 'Available.') : check.message } : { ok: true, text: 'Checking availability…' };
   const formBlocked = !identity && blockers.some(b => b !== 'VERIFIED_REPLY_TO_REQUIRED');
 
   return <section className="panel sending-section managed-sending" aria-busy={busy}>
@@ -78,7 +83,7 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
     {blockers.filter(b => b !== 'MANAGED_SENDING_SUBSCRIPTION_REQUIRED' || status.entitled).map(b => BLOCKERS[b] && <p key={b} className="sending-plan-note" role="note"><Icon name="shield" /><span>{BLOCKERS[b]}</span></p>)}
     {identity && !editing && <div className="managed-sending-identity">
       <div className="managed-sending-address"><span>Your sender identity</span><strong>{identity.displayName} &lt;{identity.email}&gt;</strong></div>
-      <dl className="managed-sending-details"><div><dt>Replies go to</dt><dd>{identity.replyTo}</dd></div><div><dt>Postal address in every email</dt><dd>{identity.postalAddress}</dd></div><div><dt>Connection</dt><dd>{identity.connectionStatus === 'CONNECTED' ? 'Connected' : identity.connectionStatus.toLowerCase().replaceAll('_', ' ')}</dd></div></dl>
+      <dl className="managed-sending-details"><div><dt>Replies go to</dt><dd>{identity.replyTo}</dd></div><div><dt>Postal address in every email</dt><dd>{identity.postalAddress}</dd></div>{!!status.reservations?.length && <div><dt>Previous addresses held for you</dt><dd>{status.reservations.map(r => <span key={r.prefix} className="managed-held">{r.email || r.prefix} until {day(r.expiresAt)}</span>)}</dd></div>}<div><dt>Connection</dt><dd>{identity.connectionStatus === 'CONNECTED' ? 'Connected' : identity.connectionStatus.toLowerCase().replaceAll('_', ' ')}</dd></div></dl>
       <p className="helper-copy">Choose this address as the sender when you create a campaign. Consent, unsubscribe and suppression rules, your plan limits and EmailGenZ’s list-health checks apply to every send.</p>
       {owner && <div className="sending-card-actions"><button type="button" className="button button-secondary" onClick={() => { setName(identity.displayName); setPrefix(identity.prefix); setNotice(''); setEditing(true); }}>Edit sender identity</button></div>}
     </div>}
@@ -95,7 +100,14 @@ export function ManagedSending({ workspaceId, role, onPlans }: { workspaceId: st
       <label>Business postal address<input name="postalAddress" required maxLength={300} defaultValue={identity?.postalAddress} placeholder="Street, city, postcode, country" /><small>Shown in every campaign, as anti-spam laws require.</small></label>
       {!identity && <label className="sending-check"><input type="checkbox" name="authorized" required /><span>I will only send to people who agreed to receive my email, and I accept that EmailGenZ may pause sending to protect deliverability.</span></label>}
       {identity && <p className="sending-plan-note" role="note"><Icon name="shield" /><span>Campaigns already sent keep the name and address they were sent with. Campaigns waiting to send must be reviewed and approved again to use the new identity.</span></p>}
-      <div className="modal-actions">{identity && <button type="button" className="button button-secondary" disabled={busy} onClick={() => { setEditing(false); setError(''); }}>Cancel</button>}<button className="button button-primary" disabled={busy || !status.replyToOptions.length || !!prefixNote && !prefixNote.ok}>{busy ? 'Saving…' : identity ? 'Save sender identity' : 'Create my sending address'}</button></div>
+      {identity && confirmChange && <div className="billing-confirm managed-change-confirm" role="alertdialog" aria-labelledby="managed-change-title" aria-describedby="managed-change-hold">
+        <h4 id="managed-change-title">Change your sending address?</h4>
+        <dl className="managed-sending-details"><div><dt>Current address</dt><dd>{identity.displayName} &lt;{identity.email}&gt;</dd></div><div><dt>New address</dt><dd>{senderPreview(name, prefix, status.domain)}</dd></div></dl>
+        <p id="managed-change-hold">Your current prefix <strong>{identity.prefix}</strong> stays reserved for this workspace for {status.reservationDays || 15} days, until {day(Date.now() + (status.reservationDays || 15) * 86400000)}. During that time no other customer can use it and you can switch back to it. After that, anyone can choose it.</p>
+        <p className="helper-copy">Campaigns waiting to send must be reviewed and approved again to use the new address.</p>
+        <div className="billing-confirm-actions"><button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Change address'}</button><button type="button" className="button button-quiet" disabled={busy} onClick={() => setConfirmChange(false)}>Keep editing</button></div>
+      </div>}
+      {!confirmChange && <div className="modal-actions">{identity && <button type="button" className="button button-secondary" disabled={busy} onClick={() => { setEditing(false); setError(''); }}>Cancel</button>}<button className="button button-primary" disabled={busy || !status.replyToOptions.length || !!prefixNote && !prefixNote.ok}>{busy ? 'Saving…' : identity ? 'Save sender identity' : 'Create my sending address'}</button></div>}
     </form>}
   </section>;
 }

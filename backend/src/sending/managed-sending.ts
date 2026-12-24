@@ -268,25 +268,36 @@ export function checkPrefix(raw: unknown): { prefix: string; problem: PrefixProb
   if (RESERVED.has(bare) || bare.includes('emailgenz')) return { prefix, problem: 'RESERVED' };
   return { prefix, problem: null };
 }
-const PREFIX_MESSAGES: Record<PrefixProblem | 'TAKEN', string> = {
+/** A prefix a workspace gives up is held for that workspace for exactly this many days (enforced by the database
+ *  trigger on ManagedSenderIdentity; ManagedPrefixReservation). */
+export const PREFIX_RESERVATION_DAYS = 15;
+type PrefixRefusal = PrefixProblem | 'TAKEN' | 'HELD';
+const PREFIX_MESSAGES: Record<PrefixRefusal, string> = {
   INVALID: PREFIX_RULES,
   RESERVED: 'This prefix is reserved for EmailGenZ or system mail. Choose another.',
   TAKEN: 'This prefix is already used by another sender. Choose another.',
+  HELD: `This prefix was recently used by another sender and is held for them for ${PREFIX_RESERVATION_DAYS} days. Choose another.`,
 };
-const prefixError = (reason: PrefixProblem | 'TAKEN') => new HttpException({ code: 'PREFIX_' + reason, message: PREFIX_MESSAGES[reason] }, reason === 'TAKEN' ? 409 : 400);
+const prefixError = (reason: PrefixRefusal) => new HttpException({ code: 'PREFIX_' + reason, message: PREFIX_MESSAGES[reason] }, reason === 'TAKEN' || reason === 'HELD' ? 409 : 400);
+/** The unexpired hold on a prefix, if any. */
+const activeHold = (db: any, prefix: string) => db.managedPrefixReservation.findFirst({ where: { localPart: prefix, expiresAt: { gt: new Date() } }, select: { workspaceId: true, expiresAt: true } });
 /** A starting suggestion from the workspace name; the customer can change it. */
 export function suggestedPrefix(name: string) {
   const slug = String(name || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/g, '');
   return checkPrefix(slug).problem ? '' : slug;
 }
 
-/** Whether a prefix can be used by this workspace: it is valid, not reserved, and not held by another workspace. */
+/** Whether a prefix can be used by this workspace: it is valid, not reserved, not used by another workspace and
+ *  not within another workspace's 15-day hold. A prefix this workspace gave up can be taken back while held. */
 export async function prefixAvailability(db: any, w: string, raw: unknown) {
   const { prefix, problem } = checkPrefix(raw);
   if (problem) return { prefix, available: false, reason: problem, message: PREFIX_MESSAGES[problem] };
-  const holder = await db.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } });
+  const [holder, hold] = await Promise.all([db.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } }), activeHold(db, prefix)]);
   if (holder && holder.workspaceId !== w) return { prefix, available: false, reason: 'TAKEN', message: PREFIX_MESSAGES.TAKEN };
-  return { prefix, available: true, reason: holder ? 'CURRENT' : null, message: holder ? 'This is your current prefix.' : 'Available.' };
+  if (holder) return { prefix, available: true, reason: 'CURRENT', message: 'This is your current prefix.' };
+  if (hold && hold.workspaceId !== w) return { prefix, available: false, reason: 'HELD', message: PREFIX_MESSAGES.HELD };
+  if (hold) return { prefix, available: true, reason: 'YOURS', message: 'Your previous prefix, held for you until ' + hold.expiresAt.toISOString().slice(0, 10) + '. You can use it again.', heldUntil: hold.expiresAt };
+  return { prefix, available: true, reason: null, message: 'Available.' };
 }
 
 /** Names that only claim a role or a mail system and say nothing about who is sending (letters and digits only). */
@@ -324,12 +335,13 @@ async function managedEntitled(db: any, w: string) {
 /** What the setup screen shows. Reads only. */
 export async function managedSendingStatus(db: any, w: string) {
   const domain = managedSharedDomain();
-  const [workspace, identity, platform, entitled, options] = await Promise.all([
+  const [workspace, identity, platform, entitled, options, holds] = await Promise.all([
     db.workspace.findUnique({ where: { id: w }, select: { kind: true, name: true } }),
     db.managedSenderIdentity.findUnique({ where: { workspaceId: w }, include: { sender: { select: { id: true, email: true, displayName: true, replyTo: true, postalAddress: true, version: true, disabledAt: true } }, relay: { select: { id: true, status: true, enabled: true, lastSuccessAt: true } } } }),
     domain ? db.platformSendingDomain.findUnique({ where: { domain } }) : null,
     managedEntitled(db, w),
     replyToOptions(db, w),
+    db.managedPrefixReservation.findMany({ where: { workspaceId: w, expiresAt: { gt: new Date() } }, orderBy: { expiresAt: 'asc' }, select: { localPart: true, expiresAt: true }, take: 20 }),
   ]);
   const blockers: string[] = [];
   if (!managedSendingConfigured()) blockers.push('MANAGED_SENDING_NOT_AVAILABLE');
@@ -340,6 +352,8 @@ export async function managedSendingStatus(db: any, w: string) {
   return {
     available: managedSendingConfigured(), entitled, domain,
     domainReady: !platformDomainProblems(platform).length,
+    reservations: holds.filter((h: any) => h.localPart !== identity?.localPart).map((h: any) => ({ prefix: h.localPart, email: domain ? h.localPart + '@' + domain : null, expiresAt: h.expiresAt })),
+    reservationDays: PREFIX_RESERVATION_DAYS,
     identity: identity ? { email: identity.sender.email, prefix: identity.localPart, displayName: identity.sender.displayName, replyTo: identity.replyTo, postalAddress: identity.sender.postalAddress, senderId: identity.sender.id, version: identity.sender.version, connectionStatus: identity.relay.status, enabled: !identity.disabledAt && !identity.sender.disabledAt && identity.relay.enabled, createdAt: identity.createdAt } : null,
     replyToOptions: options,
     suggestedName: workspace?.name || '',
@@ -362,6 +376,9 @@ const BLOCKER_MESSAGES: Record<string, string> = {
 
 /** A unique-index conflict on the prefix (two workspaces claiming it at the same moment). */
 const prefixConflict = (e: unknown) => (e as any)?.code === 'P2002' && JSON.stringify((e as any)?.meta?.target ?? '').includes('localPart');
+/** The database trigger refused a prefix held for another workspace (it raced past the check below). */
+const prefixHeld = (e: unknown) => /MANAGED_PREFIX_RESERVED/.test(String((e as any)?.message ?? '') + JSON.stringify((e as any)?.meta ?? ''));
+const prefixWriteError = (e: unknown) => prefixHeld(e) ? prefixError('HELD') : prefixConflict(e) ? prefixError('TAKEN') : e;
 
 /** Creates or updates the workspace's Managed Sending sender identity. Callers have checked Owner access.
  *  The From address is built from the saved prefix and MANAGED_SENDING_DOMAIN; the request cannot name a domain. */
@@ -383,7 +400,13 @@ export async function setupManagedSender(db: any, w: string, actor: string, raw:
   const requested = b.emailPrefix === undefined && existing ? { prefix: existing.localPart, problem: null } : checkPrefix(b.emailPrefix);
   if (requested.problem && requested.prefix !== existing?.localPart) throw prefixError(requested.problem);
   const prefix = requested.prefix, email = prefix + '@' + domain;
-  const takenByOther = async (tx: any) => { const holder = await tx.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } }); return !!holder && holder.workspaceId !== w; };
+  // Friendly checks; the unique index and the reservation trigger are what actually decide.
+  const refusal = async (tx: any): Promise<'TAKEN' | 'HELD' | null> => {
+    const holder = await tx.managedSenderIdentity.findUnique({ where: { localPart: prefix }, select: { workspaceId: true } });
+    if (holder && holder.workspaceId !== w) return 'TAKEN';
+    const hold = holder ? null : await activeHold(tx, prefix);
+    return hold && hold.workspaceId !== w ? 'HELD' : null;
+  };
 
   if (existing) {
     if (b.version !== existing.sender.version) fail('Sender changed. Reload before saving.', 409);
@@ -391,16 +414,17 @@ export async function setupManagedSender(db: any, w: string, actor: string, raw:
     try {
       await db.$transaction(async (tx: any) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-sender:' + w}))`;
-        if (prefixChanged && await takenByOther(tx)) throw prefixError('TAKEN');
+        const refused = prefixChanged ? await refusal(tx) : null;
+        if (refused) throw prefixError(refused);
         // A new address keeps the sender's classification, owner confirmation and grants bound to it, so sender
         // authorization keeps working; the version bump makes queued jobs and approvals of the old identity stop.
         const changed = await tx.senderAddress.updateMany({ where: { id: existing.senderAddressId, workspaceId: w, version: existing.sender.version }, data: { displayName, postalAddress, replyTo, version: { increment: 1 }, ...(prefixChanged ? { email, classifiedEmail: email, ...(existing.sender.ownerConfirmedEmail ? { ownerConfirmedEmail: email } : {}) } : {}) } });
         if (!changed.count) fail('Sender changed. Reload before saving.', 409);
         if (prefixChanged) await tx.senderGrant.updateMany({ where: { workspaceId: w, senderAddressId: existing.senderAddressId, revokedAt: null, senderEmail: previousEmail }, data: { senderEmail: email } });
         await tx.managedSenderIdentity.update({ where: { workspaceId: w }, data: { replyTo, ...(prefixChanged ? { localPart: prefix } : {}) } });
-        await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-updated', metadata: { senderId: existing.senderAddressId, displayName, ...(prefixChanged ? { previousEmail, email } : {}) } } });
+        await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-updated', metadata: { senderId: existing.senderAddressId, displayName, ...(prefixChanged ? { previousEmail, email, previousPrefixHeldDays: PREFIX_RESERVATION_DAYS } : {}) } } });
       });
-    } catch (e) { if (prefixConflict(e)) throw prefixError('TAKEN'); throw e; }
+    } catch (e) { throw prefixWriteError(e); }
     return managedSendingStatus(db, w);
   }
 
@@ -410,7 +434,8 @@ export async function setupManagedSender(db: any, w: string, actor: string, raw:
     await db.$transaction(async (tx: any) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'managed-sender:' + w}))`;
       if (await tx.managedSenderIdentity.findUnique({ where: { workspaceId: w } })) fail('Managed Sending is already set up for this workspace. Reload.', 409);
-      if (await takenByOther(tx)) throw prefixError('TAKEN');
+      const refused = await refusal(tx);
+      if (refused) throw prefixError(refused);
       await tx.smtpRelayConnection.create({ data: { id: relayId, workspaceId: w, label: 'Managed Sending', host: 'api.resend.com', port: 443, tlsMode: 'HTTPS', mode: 'RESEND', credentials: encryptCredentials(w, relayId, { platformDomain: domain }), allowedDomains: [domain], providerReference: platform.providerDomainId, webhookProvider: 'resend' } });
       await tx.senderAddress.create({ data: { id: senderId, workspaceId: w, email, displayName, replyTo, postalAddress, relayId, verificationStatus: 'MAILBOX_CONFIRMED', verifiedAt: now, confirmedRelayVersion: 1, mailboxType: 'PERSONAL', assignedUserId: actor, classifiedEmail: email, classifiedByUserId: actor, classifiedAt: now, classificationNote: 'Managed Sending address on the EmailGenZ sending domain', ownerConfirmedByUserId: actor, ownerConfirmedEmail: email, ownerConfirmedAt: now } });
       await tx.senderGrant.create({ data: { workspaceId: w, senderAddressId: senderId, userId: actor, kind: 'PERSONAL', senderEmail: email, grantedByUserId: actor } });
@@ -418,7 +443,7 @@ export async function setupManagedSender(db: any, w: string, actor: string, raw:
       await tx.workspaceSendingSetting.upsert({ where: { workspaceId: w }, create: { workspaceId: w, smtpEnabled: true }, update: { smtpEnabled: true } });
       await tx.auditEvent.create({ data: { workspaceId: w, actorUserId: actor, action: 'sending.managed-sender-created', metadata: { senderId, relayId, email, displayName, consentConfirmed: true } } });
     });
-  } catch (e) { if (prefixConflict(e)) throw prefixError('TAKEN'); throw e; }
+  } catch (e) { throw prefixWriteError(e); }
   await afterCreate(relayId);
   return managedSendingStatus(db, w);
 }

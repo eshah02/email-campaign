@@ -111,10 +111,11 @@ test('dispatch: the identity, the shared domain and a verified reply-to are all 
   assert.deepEqual(await M.managedSendingProblems(dispatchDb(),job({sender:{id:SENDER,email:'acme.abcdef@'+DOMAIN,displayName:'Acme'},snapshot:{sender:{name:'Acme',replyTo:'owner@example.org'}}}),identity),[]);
 });
 
-function setupDb({existing=null,platform=platformRow(),emails=['owner@example.org'],kind='INDIVIDUAL',taken={}}={}){
+function setupDb({existing=null,platform=platformRow(),emails=['owner@example.org'],kind='INDIVIDUAL',taken={},held={}}={}){
   const writes=[];const rec=name=>({create:async q=>{writes.push([name,q.data]);return q.data},upsert:async q=>{writes.push([name,q.create]);return q.create}});
   const db={writes,workspace:{findUnique:async()=>({kind,name:'Acme Bakery'})},platformSendingDomain:{findUnique:async()=>platform},membership:{findMany:async()=>emails.map(email=>({user:{email}}))},
     managedSenderIdentity:{findUnique:async q=>q.where.localPart?(taken[q.where.localPart]?{workspaceId:taken[q.where.localPart]}:null):q.include?null:existing,...rec('identity')},smtpRelayConnection:rec('relay'),senderAddress:rec('sender'),senderGrant:rec('grant'),workspaceSendingSetting:rec('settings'),auditEvent:rec('audit'),
+    managedPrefixReservation:{findFirst:async q=>held[q.where.localPart]?{workspaceId:held[q.where.localPart],expiresAt:new Date(Date.now()+86400000)}:null,findMany:async()=>[]},
     $executeRaw:async()=>0,$transaction:async fn=>fn(db)};
   return db;
 }
@@ -148,6 +149,11 @@ test('setup refusals: not for sale, no subscription, company workspace, unready 
   // Prefixes: required, normalized, never reserved or held by another workspace; the domain cannot be submitted.
   for(const [emailPrefix,code] of [[undefined,'PREFIX_INVALID'],['a--b','PREFIX_INVALID'],['support','PREFIX_RESERVED']])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,emailPrefix},async()=>{}),e=>status(e)===400&&e.getResponse().code===code,String(emailPrefix));
   await assert.rejects(M.setupManagedSender(setupDb({taken:{roots:randomUUID()}}),W,'u',{...body,emailPrefix:'Roots'},async()=>{}),e=>status(e)===409&&e.getResponse().code==='PREFIX_TAKEN');
+  await assert.rejects(M.setupManagedSender(setupDb({held:{roots:randomUUID()}}),W,'u',{...body,emailPrefix:'roots'},async()=>{}),e=>status(e)===409&&e.getResponse().code==='PREFIX_HELD'&&/15 days/.test(e.getResponse().message),'another workspace\'s 15-day hold');
+  const ownHold=setupDb({held:{roots:W}});await M.setupManagedSender(ownHold,W,'u',{...body,emailPrefix:'roots'},async()=>{});assert.equal(ownHold.writes.find(x=>x[0]==='identity')[1].localPart,'roots','a workspace can take back its own held prefix');
+  // The database trigger is the final word: its refusal (a race past the check) becomes the same 409.
+  const raced=setupDb();raced.$transaction=async()=>{throw Object.assign(new Error('Raw query failed. Code: `23505`. Message: `ERROR: MANAGED_PREFIX_RESERVED: this prefix is held for its previous sender`'),{code:'P2010'})};
+  await assert.rejects(M.setupManagedSender(raced,W,'u',body,async()=>{}),e=>status(e)===409&&e.getResponse().code==='PREFIX_HELD');
   for(const extra of [{domain:'evil.example'},{email:'ceo@bank.example'},{platformDomain:'evil.example'}])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,...extra},async()=>{}),e=>status(e)===400,JSON.stringify(extra));
   for(const displayName of ['Email GenZ Support','Acme ceo@bank.example'])await assert.rejects(M.setupManagedSender(setupDb(),W,'u',{...body,displayName},async()=>{}),e=>status(e)===400,displayName);
   // Billing enforced: an active Managed Sending subscription is required.
@@ -163,9 +169,12 @@ test('different customers keep different identities, each built from their own n
 });
 
 test('prefix availability: free, current for this workspace, taken by another, reserved or invalid',async()=>{
-  const other=randomUUID(),db={managedSenderIdentity:{findUnique:async q=>({roots:{workspaceId:other},mine:{workspaceId:W}})[q.where.localPart]||null}};
+  const other=randomUUID(),until=new Date(Date.now()+5*86400000),db={managedSenderIdentity:{findUnique:async q=>({roots:{workspaceId:other},mine:{workspaceId:W}})[q.where.localPart]||null},
+    managedPrefixReservation:{findFirst:async q=>{assert.ok(q.where.expiresAt.gt instanceof Date,'only unexpired holds count');return ({theirs:{workspaceId:other,expiresAt:until},old:{workspaceId:W,expiresAt:until}})[q.where.localPart]||null}}};
   assert.deepEqual(await M.prefixAvailability(db,W,'Offers'),{prefix:'offers',available:true,reason:null,message:'Available.'});
   assert.equal((await M.prefixAvailability(db,W,'mine')).reason,'CURRENT');
   assert.deepEqual([(await M.prefixAvailability(db,W,'roots')).available,(await M.prefixAvailability(db,W,'roots')).reason],[false,'TAKEN']);
-  assert.equal((await M.prefixAvailability(db,W,'admin')).reason,'RESERVED');assert.equal((await M.prefixAvailability(db,W,'a b')).reason,'INVALID');
+  assert.equal((await M.prefixAvailability(db,W,'admin')).reason,'RESERVED');
+  assert.deepEqual([(await M.prefixAvailability(db,W,'theirs')).available,(await M.prefixAvailability(db,W,'theirs')).reason],[false,'HELD'],'held for another workspace');
+  const own=await M.prefixAvailability(db,W,'old');assert.deepEqual([own.available,own.reason],[true,'YOURS'],'its own held prefix');assert.equal(M.PREFIX_RESERVATION_DAYS,15);assert.equal((await M.prefixAvailability(db,W,'a b')).reason,'INVALID');
 });
