@@ -1,7 +1,8 @@
 import { complaintThresholdReached, platformSuspend } from './sending-policy';
 import { HttpException } from '@nestjs/common';
 import { decryptCredentials, mailbox } from './security';
-import { activeSecrets } from './managed-webhook-secret';
+import { activeSecrets, sharedWebhook } from './managed-webhook-secret';
+import { managedComplaintGuard } from './managed-sending';
 import { resendSignature } from './resend-campaign';
 import { criticalResendEvent, resendEventName, safeEventId, unmatchedEvent, UNAVAILABLE, webhookLog, webhookReject, WebhookRejection, type WebhookContext } from './webhook-log';
 
@@ -11,7 +12,9 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
   if(!relay||relay.mode!=='RESEND'||relay.webhookProvider!=='resend'||!Buffer.isBuffer(raw))webhookReject(ctx,'RELAY_NOT_ELIGIBLE',403,'Invalid webhook signature');
   const tenant:WebhookContext={...ctx,workspaceId:relay.workspaceId,relayId:relay.id};
   // Unreadable stored secrets are a retryable configuration fault, not a forgery.
-  let secrets:string[]=[];try{const credentials=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');const retained=JSON.parse(credentials.previousWebhookSecrets||'[]');if(!Array.isArray(retained)||retained.length>10)throw Error();/* L3: retired keys expire after the grace period. */secrets=activeSecrets([credentials.webhookSecret||'',...retained])}catch{webhookReject(tenant,'WEBHOOK_SECRET_UNAVAILABLE',503,UNAVAILABLE)}
+  let secrets:string[]=[];let platformRelay=false;try{const credentials=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');platformRelay=!!credentials.platformDomain;if(platformRelay){secrets=(await sharedWebhook(db)).secrets}else{const retained=JSON.parse(credentials.previousWebhookSecrets||'[]');if(!Array.isArray(retained)||retained.length>10)throw Error();/* L3: retired keys expire after the grace period. */secrets=activeSecrets([credentials.webhookSecret||'',...retained])}}catch{webhookReject(tenant,'WEBHOOK_SECRET_UNAVAILABLE',503,UNAVAILABLE)}
+  // Managed Sending connections share the account webhook: their events are accepted on the shared route only.
+  if(platformRelay&&route!=='resend-managed')webhookReject(tenant,'RELAY_NOT_ELIGIBLE',403,'Invalid webhook signature');
   // On the managed route the shared signature already passed: a mismatch here
   // means the relay's stored secret drifted from the shared webhook.
   if(!secrets.some(secret=>typeof secret==='string'&&resendSignature(secret,eventId,String(headers['svix-timestamp']||''),String(headers['svix-signature']||''),raw)))webhookReject(tenant,route==='resend-managed'?'RELAY_SECRET_MISMATCH':'SIGNATURE_INVALID',403,'Invalid webhook signature');
@@ -64,7 +67,7 @@ export async function receiveResend(db:any,delivery:any,relayId:string,raw:Buffe
     await tx.campaignRecipient.update({where:{id:recipient.id},data:update});
     await tx.deliveryEvent.create({data:{workspaceId:recipient.workspaceId,campaignId:(await tx.campaignSendJob.findUniqueOrThrow({where:{id:recipient.jobId}})).campaignId,recipientId:recipient.id,contactId:recipient.contactId,contactWorkspaceId:recipient.contactId?recipient.workspaceId:null,eventType:type,occurredAt,providerEventId,details:{source:'resend',providerMessageId:data.email_id,...(bounceType?{bounceType,bounceSubType:typeof data.bounce?.subType==='string'?String(data.bounce.subType).slice(0,60):null,softBounce}:{})}}});
     if(['BOUNCED','COMPLAINED','SUPPRESSED'].includes(type))await delivery.suppress(tx,recipient.workspaceId,recipient.normalizedEmail,type==='BOUNCED'?'hard_bounce':type==='COMPLAINED'?'complaint':'manual','signed-resend-event',recipient.contactId);
-    if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await complaintThresholdReached(tx,recipient.workspaceId,setting))await platformSuspend(tx,recipient.workspaceId,'COMPLAINT_THRESHOLD',{source:'resend-webhook'})}
+    if(type==='COMPLAINED'){const setting=await tx.workspaceSendingSetting.upsert({where:{workspaceId:recipient.workspaceId},create:{workspaceId:recipient.workspaceId},update:{}});if(await complaintThresholdReached(tx,recipient.workspaceId,setting))await platformSuspend(tx,recipient.workspaceId,'COMPLAINT_THRESHOLD',{source:'resend-webhook'});if(platformRelay)await managedComplaintGuard(tx,relay)}
     return true;
   },{timeout:15000})}catch(e){
     if(e instanceof WebhookRejection)throw e;

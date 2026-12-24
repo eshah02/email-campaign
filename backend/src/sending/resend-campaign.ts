@@ -1,5 +1,7 @@
 import { gateStopped, isGateStop } from './dispatch-gate';
 import { managedVerificationKey, managedOnboardingEnabled } from './managed-provider';
+import { ManagedSendingBlocked, platformDomainProblems, platformSendingKey } from './managed-sending';
+import { sharedWebhook } from './managed-webhook-secret';
 import { resendAuthentication } from './domain-authentication';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SendMailOptions } from 'nodemailer';
@@ -21,12 +23,24 @@ export function resendSignature(secret:string,id:string,timestamp:string,signatu
 export class ResendCampaignAdapter {
   fetcher:typeof fetch=fetch;
   constructor(readonly db:any){}
-  private credentials(relay:any){const c=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');if(!/^re_[A-Za-z0-9_-]{10,200}$/.test(c.apiKey||''))fail('Resend campaign API credential is unavailable',503);return c;}
+  // Managed Sending connections hold no key: only the shared platform domain's name (see managed-sending.ts).
+  private credentials(relay:any){const c=decryptCredentials(relay.workspaceId,relay.id,relay.credentials||'');if(!c.platformDomain&&!/^re_[A-Za-z0-9_-]{10,200}$/.test(c.apiKey||''))fail('Resend campaign API credential is unavailable',503);return c;}
   private request(key:string,path:string,init:RequestInit={}){return this.fetcher(endpoint+path,{...init,redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',...init.headers}})}
   async test(relay:any){const start=Date.now();try{
     if(!resendCampaignEnabled())return {status:'RESEND_CAMPAIGNS_DISABLED',duration:0};
     try{await this.db.campaignApiSubmission.count({take:1})}catch{return {status:'RESEND_STORAGE_UNAVAILABLE',duration:Date.now()-start}}
-    const credentials=this.credentials(relay);if(!uuid.test(credentials.webhookId||'')||!credentials.webhookSecret)return {status:'RESEND_WEBHOOK_CONFIGURATION_REQUIRED',duration:0};if(!uuid.test(relay.providerReference)||relay.allowedDomains.length!==1)return {status:'RESEND_DOMAIN_CONFIGURATION_REQUIRED',duration:0};
+    const credentials=this.credentials(relay);
+    // Managed Sending: the shared domain is checked with Resend by the platform refresh (managed-sending.ts), and events
+    // arrive on the shared account webhook. This test reads only stored state and never calls Resend per customer.
+    if(credentials.platformDomain){
+      if(relay.allowedDomains.length!==1||relay.allowedDomains[0]!==credentials.platformDomain)return {status:'RESEND_DOMAIN_CONFIGURATION_REQUIRED',duration:0};
+      const platform=await this.db.platformSendingDomain.findUnique({where:{domain:credentials.platformDomain}});
+      if(!platform||platform.providerDomainId!==relay.providerReference)return {status:'RESEND_DOMAIN_CONFIGURATION_REQUIRED',duration:Date.now()-start};
+      if(platformDomainProblems(platform).length)return {status:'RESEND_DOMAIN_NOT_VERIFIED',duration:Date.now()-start};
+      try{await sharedWebhook(this.db)}catch{return {status:'RESEND_WEBHOOK_CONFIGURATION_REQUIRED',duration:Date.now()-start}}
+      return {status:'CONNECTED',duration:Date.now()-start};
+    }
+    if(!uuid.test(credentials.webhookId||'')||!credentials.webhookSecret)return {status:'RESEND_WEBHOOK_CONFIGURATION_REQUIRED',duration:0};if(!uuid.test(relay.providerReference)||relay.allowedDomains.length!==1)return {status:'RESEND_DOMAIN_CONFIGURATION_REQUIRED',duration:0};
     const verificationKey=credentials.managedDomain?await managedVerificationKey(this.db,relay,credentials):credentials.apiKey;
     const response=await this.request(verificationKey,'/domains/'+relay.providerReference);
     if(!response.ok)return {status:response.status===401||response.status===403?'RESEND_DOMAIN_READ_PERMISSION_REQUIRED':response.status===429?'RESEND_RATE_LIMITED':'RESEND_DOMAIN_CHECK_FAILED',duration:Date.now()-start};
@@ -48,7 +62,7 @@ export class ResendCampaignAdapter {
   private async submit(relay:any,body:string,idempotencyKey:string,gate:()=>Promise<void>):Promise<RelayResult>{
     if(!resendCampaignEnabled())return {state:'FAILED',errorCode:'RESEND_CAMPAIGNS_DISABLED',policy:true};
     let submitted=false;
-    try{const credentials=this.credentials(relay);if(credentials.managedDomain&&!managedOnboardingEnabled())return {state:'FAILED',errorCode:'MANAGED_SENDING_DISABLED',policy:true};const {apiKey}=credentials;await gate();submitted=true;
+    try{const credentials=this.credentials(relay);if(credentials.managedDomain&&!managedOnboardingEnabled())return {state:'FAILED',errorCode:'MANAGED_SENDING_DISABLED',policy:true};let apiKey=credentials.apiKey;if(credentials.platformDomain){try{apiKey=await platformSendingKey(this.db,credentials.platformDomain)}catch(e){return {state:'FAILED',errorCode:e instanceof ManagedSendingBlocked?e.code:'MANAGED_DOMAIN_NOT_VERIFIED',policy:true}}}await gate();submitted=true;
       const response=await this.request(apiKey,'/emails',{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body});
       if(response.ok){const data=await response.json();if(typeof data.id!=='string'||!uuid.test(data.id))return {state:'UNKNOWN',errorCode:'RESEND_ACCEPTANCE_UNCONFIRMED'};return {state:'ACCEPTED_BY_PROVIDER',providerMessageId:data.id,httpStatus:response.status}}
       // 429 is a definite refusal. Never replay ambiguous 5xx/timeouts automatically.

@@ -29,6 +29,7 @@ const terminal=['ACCEPTED_BY_RELAY','ACCEPTED_BY_PROVIDER','CAPTURED','BOUNCED',
 import { billingDispatchCheck, billingEnforced, planBuckets } from '../billing/entitlements';
 import { reserveResendAccountUnit, resendAccountProblems } from './resend-account-limits';
 import { autoApproveEligibleWorkspaces, MONITORED_SETUP_PHASES } from './auto-approval';
+import { managedIdentityForRelay, managedSendingProblems, refreshPlatformDomain } from './managed-sending';
 import { companyBuckets, companyDispatchRule, companyListAccess, companyListOwner, companyMayDispatch, companyRoom, isCompanyWorkspace } from './company-rules';
 export const LIVE_INCLUDE={sender:{include:{sendingDomain:true}},relay:true,approval:true,revision:true,campaign:true} as const;
 export function retryAt(attempt:number,now=Date.now(),random=Math.random){return new Date(now+Math.min(3600000,30000*2**Math.max(0,attempt-1))+Math.floor(random()*5000));}
@@ -115,6 +116,12 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     const bindings=[...inSetup,...unregistered.map((d:any)=>({workspaceId:d.workspaceId,sendingDomainId:d.id}))];
     for(const b of bindings){if(Date.now()>=budgetEnds||this.stopping)break;if(!this.refreshDue('managed:'+b.sendingDomainId,now,SendingService.PENDING_RECHECK_INTERVAL_MS))continue;
       try{await this.setup.onboarding.check(b.workspaceId,b.sendingDomainId,null as any);checked++;}catch{}}
+    // Managed Sending: the shared EmailGenZ domain is rechecked with Resend on the same cadence (no sending).
+    try{if(Date.now()<budgetEnds&&!this.stopping)await refreshPlatformDomain(this.db,this.setup.onboarding.provider,this.setup.onboarding.pauseProvider);}catch{}
+    // Managed Sending connections are retested here (stored state only, no Resend call), so a connection that was not
+    // connected at setup, or whose 24-hour test expired before its first campaign, recovers without customer action.
+    try{const stale=new Date(now-20*3600000);const rows=await this.db.managedSenderIdentity.findMany({where:{disabledAt:null,relay:{enabled:true,OR:[{status:{not:'CONNECTED'}},{testedVersion:null},{lastSuccessAt:null},{lastSuccessAt:{lt:stale}}]}},select:{workspaceId:true,relayId:true},take:20});
+      for(const r of rows){if(Date.now()>=budgetEnds||this.stopping)break;try{await this.setup.testRelay(r.workspaceId,r.relayId,null as any);}catch{}}}catch{}
     try{await autoApproveEligibleWorkspaces(this.db);}catch{}
     return checked;
   }
@@ -153,15 +160,21 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
     if(job.sender.disabledAt||job.sender.version!==snapshot.sender.version||job.sender.email!==snapshot.sender.email||job.sender.relayId!==job.relayId)errors.push('SENDER_CHANGED');
     if(!job.relay.enabled||job.relay.version!==job.relayVersion||job.relay.testedVersion!==job.relay.version)errors.push('RELAY_CONFIGURATION_CHANGED');
     const d=job.sender.sendingDomain||{};
-    if(job.mode!=='GMAIL'&&(d.disabledAt||d.status!=='VERIFIED'||!d.dnsVerifiedAt))errors.push('DOMAIN_NOT_OWNED');
+    // Managed Sending: the sender is on EmailGenZ's shared domain, not a customer domain. The customer-domain checks
+    // are replaced by the shared-domain and identity checks; every other check below still applies.
+    const managed=job.mode==='RESEND'?await managedIdentityForRelay(tx,job.workspaceId,job.relayId):null;
+    if(managed)errors.push(...await managedSendingProblems(tx,job,managed));
+    if(job.mode!=='GMAIL'&&!managed&&(d.disabledAt||d.status!=='VERIFIED'||!d.dnsVerifiedAt))errors.push('DOMAIN_NOT_OWNED');
     if(['SMTP','RESEND'].includes(job.mode)){
       if(checkQuota)for(const key of ['delivery:workspace-day:'+job.workspaceId,'delivery:relay-day:'+job.relayId]){const bucket=await tx.sendRateBucket.findUnique({where:{key}});const max=key.includes('workspace-day')?setting.perDay:job.relay.perDay;if(bucket&&bucket.resetAt>new Date()&&bucket.count>=max)errors.push('DAILY_SUBMISSION_LIMIT_REACHED');}
-      if(!d.challengeHash||!d.ownershipToken)errors.push('DOMAIN_REVERIFY_REQUIRED');if(!sendingConfigured()||!setting.smtpEnabled)errors.push('EXTERNAL_SENDING_DISABLED');
+      if(!managed&&(!d.challengeHash||!d.ownershipToken))errors.push('DOMAIN_REVERIFY_REQUIRED');if(!sendingConfigured()||!setting.smtpEnabled)errors.push('EXTERNAL_SENDING_DISABLED');
       if(job.relay.mode!==job.mode||job.relay.status!=='CONNECTED'||!job.relay.lastSuccessAt||Date.now()-job.relay.lastSuccessAt.getTime()>86400000)errors.push(job.mode==='RESEND'?'RESEND_CONNECTION_TEST_REQUIRED':'RELAY_TEST_REQUIRED');
       if(job.sender.verificationStatus!=='MAILBOX_CONFIRMED'||!job.sender.verifiedAt||job.sender.confirmedRelayVersion!==job.relay.version)errors.push('MAILBOX_CONFIRMATION_REQUIRED');
+      if(!managed){
       if(!job.relay.allowedDomains.includes(d.domain)||!job.relay.providerReference||job.mode==='SMTP'&&!job.relay.dkimAttested)errors.push('PROVIDER_SENDER_AUTHORIZATION_REQUIRED');
       if(!d.lastCheckedAt||Date.now()-d.lastCheckedAt.getTime()>3600000)errors.push('DNS_RECHECK_REQUIRED');
       errors.push(...domainReadiness(d,job.relay).errors.filter(code=>!errors.includes(code)));
+      }
       if(job.mode==='RESEND'&&(!resendCampaignEnabled()||job.relay.webhookProvider!=='resend'))errors.push('RESEND_CAMPAIGNS_DISABLED');
       try{publicBase(job.mode);}catch{errors.push('PUBLIC_HTTPS_UNSUBSCRIBE_ORIGIN_REQUIRED');}
     }else if(job.mode==='GMAIL'){errors.push(...await this.google.problems(job,tx,setting,checkQuota));}else if(job.relay.mode!=='CAPTURE')errors.push('CAPTURE_CONNECTION_REQUIRED');
@@ -183,7 +196,9 @@ export class SendingService implements OnModuleInit,OnModuleDestroy{
       if(c.replyTo)mailbox(c.replyTo);if(!sender!.postalAddress.trim()||!c.senderName.trim()||!renderEmail(saved.document).unsubscribe)fail('Sender identification, postal address, and unsubscribe content are required');
       const mode=sender!.relay!.mode,dueAt=b.scheduled===true?c.scheduledAt:new Date();if(!dueAt)fail('Save a future schedule before arming it');if(b.scheduled===true&&dueAt<=new Date())fail('The saved schedule time has passed and was never armed, so nothing was sent. Reschedule for a future time or send now.',409);
       const ws=await tx.workspace.findUniqueOrThrow({where:{id:w},select:{name:true}});
-      const snapshot={...saved,sender:{id:sender!.id,version:sender!.version,email:sender!.email,name:c.senderName,replyTo:c.replyTo||sender!.replyTo,postalAddress:sender!.postalAddress,domain:sender!.email.split('@')[1]},workspaceName:ws.name};
+      // Managed Sending: the shared domain always shows the sender name the Owner set up, never a per-campaign name.
+      const managedName=sender!.relay!.mode==='RESEND'&&await tx.managedSenderIdentity.findFirst({where:{workspaceId:w,relayId:sender!.relay!.id},select:{workspaceId:true}})?sender!.displayName:null;
+      const snapshot={...saved,sender:{id:sender!.id,version:sender!.version,email:sender!.email,name:managedName??c.senderName,replyTo:c.replyTo||sender!.replyTo,postalAddress:sender!.postalAddress,domain:sender!.email.split('@')[1]},workspaceName:ws.name};
       const candidate={workspaceId:w,campaign:c,approval:approval!,revision:revision!,sender:sender!,relay:sender!.relay!,actorUserId:actor,relayVersion:sender!.relay!.version,relayId:sender!.relay!.id,mode,snapshot};
       const checks=await this.problems(candidate,tx);if(checks.errors.length)dispatchBlocked(checks.errors);
       const existing=await tx.campaignSendJob.findFirst({where:{campaignId:id,revisionId:revision!.id,mode,dispatchScope:'CAMPAIGN'}});if(existing)fail('This revision already has a dispatch job. Duplicate the campaign for a deliberate new send.',409);

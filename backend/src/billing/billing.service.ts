@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { Database } from '../database';
 import { SendingSetupService } from '../sending/sending-setup.service';
 import { managedOnboardingEnabled } from '../sending/managed-provider';
-import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, PLANS, SENDING_METHODS, isBillingProduct, priceId, productForPrice, sendingCaps, type BillingProduct } from './catalog';
+import { BILLING_PRODUCTS, COMPANY_PRODUCTS, INDIVIDUAL_PRODUCTS, METHOD_NAMES, PLANS, SENDING_METHODS, isBillingProduct, managedSendingEnabled, managedSendingConfigured, planUnavailable, priceId, productForPrice, sendingCaps, type BillingProduct } from './catalog';
 import { calculateEntitlements, enforcementState, isPaid, testPurchaseHonoured, workspaceSubscriptions, type BillingEntitlements } from './entitlements';
 import { PADDLE_ID, PADDLE_WEBHOOK_EVENTS, PaddleError, WEBHOOK_PATH, appPublicUrl, billingEnabled, billingMode, clientToken, createPaddle, listAll, liveModeAllowed, paddleEnvironment, usableMode, verifyPaddleSignature, webhookSecret, type PaddleApi } from './provider';
 import { domainCapacity } from './domain-capacity';
@@ -43,8 +43,9 @@ const PAYMENT_IN_PROGRESS_MESSAGE = 'A payment for this plan is already being pr
 const cents = (v: unknown): number | null => typeof v === 'string' && /^\d{1,12}$/.test(v) ? Number(v) : typeof v === 'number' && Number.isInteger(v) ? v : null;
 /** Upgrades are charged now (prorated); downgrades take effect now and the difference is credited on the next bill. */
 const RANK: Record<BillingProduct, number> = { GOOGLE: 1, DOMAIN: 2, MANAGED: 3, COMPANY_STANDARD: 1, COMPANY_UNLIMITED: 2 };
-/** Plan changes allowed within the same family (Google ↔ Domain, Company Standard ↔ Company Unlimited). */
-const CHANGE_FAMILY: Partial<Record<BillingProduct, BillingProduct[]>> = { GOOGLE: ['DOMAIN'], DOMAIN: ['GOOGLE'], COMPANY_STANDARD: ['COMPANY_UNLIMITED'], COMPANY_UNLIMITED: ['COMPANY_STANDARD'] };
+/** Plan changes allowed within the same family (Google ↔ Domain ↔ Managed, Company Standard ↔ Company Unlimited). Managed
+ *  is offered only while it is on sale (planUnavailable). */
+const CHANGE_FAMILY: Partial<Record<BillingProduct, BillingProduct[]>> = { GOOGLE: ['DOMAIN', 'MANAGED'], DOMAIN: ['GOOGLE', 'MANAGED'], MANAGED: ['GOOGLE', 'DOMAIN'], COMPANY_STANDARD: ['COMPANY_UNLIMITED'], COMPANY_UNLIMITED: ['COMPANY_STANDARD'] };
 
 /** Owner of a Paddle subscription, resolved from the trusted BillingCheckout record (never from custom_data alone). */
 type CheckoutRow = { id: string; workspaceId: string; purchaserUserId: string; product: string; customerId: string; transactionId: string; subscriptionId: string | null; environment: string };
@@ -115,10 +116,10 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
           interval: amount === null ? null : price?.billing_cycle?.interval ?? null,
           // On sale to every signed-in customer once billing is configured (activation.ts checkoutOpen). Buying never
           // lifts the sending block: sends still need BILLING_SENDING_ACTIVATED and the sending suspension lifted.
-          available: !plan.unavailable && !!priceId(product) && checkoutOpen(),
-          comingSoon: !!plan.unavailable,
+          available: !planUnavailable(product) && !!priceId(product) && checkoutOpen(),
+          comingSoon: planUnavailable(product),
           // The approved list price (catalog.ts), shown before a price is read from Paddle. It never opens checkout.
-          listAmount: plan.unavailable ? null : plan.expectedMonthlyCents, listCurrency: 'usd', listInterval: 'month',
+          listAmount: planUnavailable(product) ? null : plan.expectedMonthlyCents, listCurrency: 'usd', listInterval: 'month',
         };
       }),
     };
@@ -158,7 +159,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       enforcement: { enforced: enforcement.enforced, overrideRefused: enforcement.overrideRefused },
       canManage: a.canManage, workspaceKind: a.kind, hasBillingAccount: subs.length > 0,
       onSale: checkoutOpen(),
-      purchasable: (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS).filter(p => !PLANS[p].unavailable),
+      purchasable: (a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS).filter(p => !planUnavailable(p)),
       subscriptions: subs.map((s: any) => {
         const plan = PLANS[s.product as BillingProduct];
         const live = !s.endedAt && s.status !== 'CANCELED';
@@ -172,7 +173,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
           // What the Owner may do from EmailGenZ (Paddle's portal covers payment methods and receipts).
           actions: !a.canManage || !live ? [] : [
             ...(s.cancelAtPeriodEnd ? ['RESUME'] : ['CANCEL']),
-            ...(s.status === 'ACTIVE' && !s.cancelAtPeriodEnd ? (CHANGE_FAMILY[s.product as BillingProduct] ?? []).filter(p => !PLANS[p].unavailable).map(p => 'CHANGE_TO_' + p) : []),
+            ...(s.status === 'ACTIVE' && !s.cancelAtPeriodEnd ? (CHANGE_FAMILY[s.product as BillingProduct] ?? []).filter(p => !planUnavailable(p)).map(p => 'CHANGE_TO_' + p) : []),
           ],
         };
       }),
@@ -220,7 +221,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const product = (raw as any)?.product;
     if (!isBillingProduct(product)) refuse('PLAN_INVALID', 'Choose a plan.', 400);
     const plan = PLANS[product as BillingProduct];
-    if (plan.unavailable) refuse('PLAN_NOT_AVAILABLE', plan.name + ' is not available yet.', 409);
+    if (planUnavailable(product as BillingProduct)) refuse('PLAN_NOT_AVAILABLE', plan.name + ' is not available yet.', 409);
     const allowed = a.kind === 'COMPANY' ? COMPANY_PRODUCTS : INDIVIDUAL_PRODUCTS;
     if (!allowed.includes(product)) refuse('PLAN_NOT_FOR_WORKSPACE', a.kind === 'COMPANY' ? 'Company workspaces use Company Standard or Company Unlimited.' : 'Company plans are bought from inside a company workspace.', 409);
     const price = priceId(product);
@@ -409,7 +410,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const row = await this.ownedSubscription(a, raw);
     const target = (raw as any)?.product;
     const current = row.product as BillingProduct;
-    if (!isBillingProduct(target) || !(CHANGE_FAMILY[current] ?? []).includes(target as BillingProduct) || PLANS[target as BillingProduct].unavailable) refuse('PLAN_CHANGE_INVALID', 'This plan cannot be changed to that plan.', 400);
+    if (!isBillingProduct(target) || !(CHANGE_FAMILY[current] ?? []).includes(target as BillingProduct) || planUnavailable(target as BillingProduct)) refuse('PLAN_CHANGE_INVALID', 'This plan cannot be changed to that plan.', 400);
     const next = target as BillingProduct;
     if (row.status !== 'ACTIVE') refuse('PLAN_CHANGE_NOT_ALLOWED', 'Plans can be changed only while the subscription is active and paid up.');
     if (row.cancelAtPeriodEnd) refuse('PLAN_CHANGE_NOT_ALLOWED', 'This subscription is set to end. Keep it first, then change the plan.');
@@ -677,7 +678,21 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const priceIds = items.map((i: any) => i?.price?.id).filter((v: any) => typeof v === 'string');
     const product = items.length === 1 ? productForPrice(priceIds[0]) : null;
     if (!product) return refuseAndRevoke({ reason: items.length === 1 ? 'UNKNOWN_PRICE' : 'UNEXPECTED_ITEMS', priceIds });
-    if (PLANS[product].unavailable) return refuseAndRevoke({ reason: 'PLAN_NOT_AVAILABLE', product });
+    // A plan that is not on sale is never granted, except to a purchase made while it was on sale: a subscription paid
+    // from a checkout opened for exactly this plan (checkouts open only while it is on sale), or a renewal of a
+    // subscription already recorded for this plan. So switching Managed Sending off stops new sales without revoking
+    // paid subscriptions, and a price swapped to an unavailable plan (in Paddle) still grants nothing.
+    // A plan change the Owner made through EmailGenZ (audited when it was requested, while the plan was on sale) counts too.
+    // If none of these hold, the event is ignored; a live recorded subscription is left as it is (never revoked for this),
+    // so a sale switched off between a plan change and its notification cannot end a paid subscription.
+    if (planUnavailable(product)) {
+      const changedByOwner = !!previous && !!await tx.billingAuditEvent.findFirst({ where: { subscriptionId: previous.id, action: 'billing.subscription.plan_changed', metadata: { path: ['to'], equals: product } }, select: { id: true } });
+      const purchasedWhileOnSale = checkout.product === product || (previous?.product === product && !previous.endedAt) || changedByOwner;
+      if (!purchasedWhileOnSale) {
+        if (previous && !previous.endedAt) { await note('billing.subscription.ignored', { reason: 'PLAN_NOT_AVAILABLE', product, kept: true }); return null; }
+        return refuseAndRevoke({ reason: 'PLAN_NOT_AVAILABLE', product });
+      }
+    }
     const company = workspace.kind === 'COMPANY';
     if (PLANS[product].company !== company) return refuseAndRevoke({ reason: 'PLAN_NOT_FOR_WORKSPACE', product });
     const scheduled = sub.scheduled_change && typeof sub.scheduled_change === 'object' ? sub.scheduled_change : null;
@@ -758,7 +773,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const prices = [] as any[];
     for (const p of BILLING_PRODUCTS) {
       const plan = PLANS[p], id = priceId(p);
-      const row: any = { product: p, env: plan.priceEnv, configured: !!id, expectedCents: plan.expectedMonthlyCents, launchesLater: !!plan.unavailable };
+      const row: any = { product: p, env: plan.priceEnv, configured: !!id, expectedCents: plan.expectedMonthlyCents, launchesLater: planUnavailable(p) };
       if (id && api) {
         try {
           const price: any = await api.request('GET', '/prices/' + id);
@@ -766,7 +781,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
           row.matches = this.priceMatches(p, price);
         } catch { row.found = false; row.matches = false; }
       } else row.matches = false;
-      if (!row.matches && !plan.unavailable) blockers.push(`${plan.priceEnv} is not an active monthly USD price of ${(plan.expectedMonthlyCents / 100).toFixed(2)} without a trial.`);
+      if (!row.matches && !planUnavailable(p)) blockers.push(`${plan.priceEnv} is not an active monthly USD price of ${(plan.expectedMonthlyCents / 100).toFixed(2)} without a trial.`);
       prices.push(row);
     }
     let webhook: any = { expectedUrl: appPublicUrl() ? appPublicUrl() + WEBHOOK_PATH : null, found: false };
@@ -792,8 +807,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     const platform = await this.db.platformSendingControl.findUnique({ where: { id: 'global' } });
     const enforcement = enforcementState();
     if (enforcement.overrideRefused) blockers.push('BILLING_ENFORCEMENT=off is set in production; it is ignored and enforcement stays on. Remove it.');
-    const managedEnabled = process.env.MANAGED_SENDING_ENABLED === 'true';
-    if (managedEnabled) blockers.push('MANAGED_SENDING_ENABLED is true, but Managed Sending is not built yet (PR3). Set it to false.');
+    // Managed Sending is optional; when switched on, report exactly what keeps it from being offered.
+    if (managedSendingEnabled() && !managedSendingConfigured()) blockers.push('MANAGED_SENDING_ENABLED is true, but Managed Sending is not fully configured (PADDLE_PRICE_MANAGED, MANAGED_DAILY_SEND_LIMIT, MANAGED_MONTHLY_SEND_LIMIT and MANAGED_SENDING_DOMAIN are all required); it stays Coming soon.');
     return {
       ready: blockers.length === 0, blockers,
       // Settings Paddle offers no API to read: confirm them in the Paddle dashboard.
@@ -804,7 +819,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       ],
       paddle: { mode, environment: paddleEnvironment(), liveModeAllowed: liveModeAllowed(), billingEnabled: billingEnabled(), clientTokenConfigured: !!clientToken(), webhookSecretConfigured: !!webhookSecret(), prices, webhook, notifications: { pending: pendingNotifications, failed: failedNotifications } },
       resend: { onboardingEnabled: managedOnboardingEnabled(), capacity },
-      caps, managedSending: { enabled: managedEnabled },
+      caps, managedSending: { enabled: managedSendingEnabled(), configured: managedSendingConfigured() },
       safety: { campaignSendingSuspended: process.env.CAMPAIGN_SENDING_SUSPENDED === 'true', platformSuspended: !!platform?.suspended, enforcement },
       activation: activationState(),
       checkoutOpen: checkoutOpen(),

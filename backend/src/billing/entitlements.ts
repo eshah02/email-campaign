@@ -131,6 +131,7 @@ export function billingEnforced(env: NodeJS.ProcessEnv = process.env) { return e
 // Sending method of a dispatch job, derived from the sender's connection.
 //   GMAIL                                   -> GOOGLE
 //   RESEND bound to a verified customer domain on EmailGenZ's campaign Resend account -> DOMAIN
+//   RESEND on EmailGenZ's shared sending domain (a Managed Sending identity)            -> MANAGED
 //   SMTP, or RESEND with a customer's own key (no EmailGenZ binding)                  -> LEGACY (retired)
 //   CAPTURE (local, never delivered)        -> null (never blocked)
 // ---------------------------------------------------------------------------------------------
@@ -141,7 +142,9 @@ export async function jobSendingMethod(tx: any, job: { workspaceId: string; mode
   if (job.mode === 'GMAIL' || mode === 'GMAIL') return 'GOOGLE';
   if (job.mode === 'RESEND' && mode === 'RESEND') {
     const binding = await tx.managedSendingDomain.findFirst({ where: { relayId: job.relayId, workspaceId: job.workspaceId }, select: { phase: true } });
-    return binding ? 'DOMAIN' : 'LEGACY';
+    if (binding) return 'DOMAIN';
+    const identity = await tx.managedSenderIdentity.findFirst({ where: { relayId: job.relayId, workspaceId: job.workspaceId }, select: { workspaceId: true } });
+    return identity ? 'MANAGED' : 'LEGACY';
   }
   return 'LEGACY';
 }

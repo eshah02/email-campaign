@@ -3,6 +3,7 @@ import { domainToASCII } from 'node:url';
 import { isIP } from 'node:net';
 import { HttpException } from '@nestjs/common';
 import { getDomain as getRegistrableDomain, parse as parseDomain } from 'tldts';
+import { managedSharedDomain } from '../billing/catalog';
 export function fail(message:string,status=400):never{throw new HttpException({message},status);}
 export const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 export function equal(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
@@ -30,6 +31,8 @@ const freeMailDomains=new Set(['gmail.com','googlemail.com','outlook.com','live.
 // Brand families registered under many country endings (hotmail.co.uk, yahoo.fr, gmx.de, yandex.ru).
 const freeMailFamilies=new Set(['hotmail','yahoo','gmx','yandex','outlook','live','web']);
 export function sendingDomainIssue(name:string):{code:string,message:string}|null{
+  // Managed Sending: EmailGenZ's shared sending domain (and anything under it) is never a customer domain.
+  const shared=managedSharedDomain();if(shared&&(name===shared||name.endsWith('.'+shared)))return {code:'DOMAIN_RESERVED',message:'That domain belongs to EmailGenZ and cannot be added. Enter a domain your business owns.'};
   const parsed=parseDomain(name,{allowPrivateDomains:true});
   if(!parsed.domain||!parsed.publicSuffix||parsed.publicSuffix===parsed.hostname)return {code:'DOMAIN_PUBLIC_SUFFIX',message:'That is a shared public domain ending (like co.uk), not your own domain. Enter your domain, for example company.co.uk.'};
   const registrable=getRegistrableDomain(name)||parsed.domain;
