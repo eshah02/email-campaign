@@ -11,6 +11,7 @@ type Variant='full'|'horizontal'|'icon';
 const ART:Record<Variant,{file:string;width:number;height:number}>={full:{file:'emailgenz-logo',width:480,height:326},horizontal:{file:'emailgenz-horizontal',width:656,height:128},icon:{file:'emailgenz-icon',width:320,height:177}};
 async function fixture(page:Page,{theme,signedIn}:{theme:Theme;signedIn:boolean}){
  const writes:string[]=[];
+ if(signedIn)await page.context().addCookies([{name:'saas_session',value:'qa-fixture',url:'http://127.0.0.1:3105'}]); // signed-in browser: / opens the application, not the public landing page
  await page.addInitScript(t=>localStorage.setItem('campaignos-theme',t),theme);
  await page.route('**/*',async route=>{
   const request=route.request(),url=new URL(request.url());if(url.origin!=='http://127.0.0.1:3105')throw Error('External request blocked in brand fixture');if(!url.pathname.startsWith('/api/'))return route.continue();

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'ignoreErrors'});});
 test.beforeEach(async({page})=>{
   await page.route('**/api/**',async route=>{const u=new URL(route.request().url()),response=await route.fetch({url:`http://127.0.0.1:4011${u.pathname}${u.search}`,headers:{...route.request().headers(),origin:'http://localhost:3000'}});await route.fulfill({response});});
-  await page.goto('/');await page.getByLabel('Email address').fill('owner@example.test');await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();fs.mkdirSync('test-results/sending-evidence',{recursive:true});
+  await page.goto('/auth/login');await page.getByLabel('Email address').fill('owner@example.test');await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();fs.mkdirSync('test-results/sending-evidence',{recursive:true});
 });
 async function navigate(page:Page,name='Sending infrastructure'){if((page.viewportSize()?.width||1440)<=800)await page.getByRole('button',{name:'Open navigation'}).click();await page.getByRole('navigation').getByRole('button',{name,exact:true}).click();}
 test('sending setup: real local connection, test, identity, encrypted credential UX and evidence',async({page})=>{
