@@ -568,6 +568,12 @@ h1, h2, h3 { font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, '
 .cos-select-check { flex: 0 0 auto; width: 15px; height: 15px; color: var(--accent-text); }
 @media (pointer: coarse) { .cos-select { min-height: 42px; } .cos-select-option { min-height: 44px; } }
 /* EmailGenZ brand: approved envelope logo. Light/dark files are swapped by theme; size via BrandLogo `size`. */
+/* Dashboard logo link to the public website: keeps the logo's size and layout, adds a pointer and a subtle hover. */
+.brand-home-link { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; line-height: 0; border-radius: 10px; cursor: pointer; transition: opacity .15s ease, transform .15s ease, filter .15s ease; }
+.brand-home-link:hover { opacity: .88; transform: translateY(-1px); filter: drop-shadow(0 4px 10px rgba(91, 124, 255, .28)); }
+.brand-home-link:active { transform: none; }
+.brand-home-link:focus-visible { outline: 2px solid var(--brand-blue, #5b7cff); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .brand-home-link, .brand-home-link:hover { transition: none; transform: none; } }
 .brand-logo { display: inline-flex; flex: 0 0 auto; align-items: center; min-width: 0; max-width: 100%; line-height: 0; }
 .brand-art { display: block; max-width: 100%; height: auto; object-fit: contain; object-position: left center; user-select: none; -webkit-user-drag: none; }
 .brand-art-on-light { display: none; }

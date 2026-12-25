@@ -202,3 +202,22 @@ for (const theme of ['light', 'dark'] as const) for (const width of [375, 768, 1
     expect(log.errors).toEqual([]);
   });
 }
+
+test('/home always shows the public website, also to signed-in visitors', async ({ page }) => {
+  const log = await fixture(page, { signedIn: true });
+  await page.context().addCookies([{ name: 'saas_session', value: 'signed-in-fixture', url: ORIGIN }]);
+  const response = await page.goto('/home');
+  expect(response?.status()).toBe(200);
+  expect(await response!.text()).toContain('mk-hero');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Email Marketing.');
+  await page.waitForTimeout(400);
+  await expect(page.locator('.app-shell, .auth-card')).toHaveCount(0);
+  expect(log.api).toEqual([]); // the website itself loads no account data
+  // In-page navigation stays on /home.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Pricing', exact: true }).click();
+  await expect(page).toHaveURL(ORIGIN + '/home#pricing');
+  await expect(page.locator('.mk')).toHaveCount(1);
+  // Not indexed: / is the canonical homepage.
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+  expect(log.errors).toEqual([]);
+});
