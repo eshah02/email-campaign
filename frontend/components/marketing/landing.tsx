@@ -98,7 +98,7 @@ export function Landing() {
           <div className="mk-hero-copy">
             <p className="mk-eyebrow"><span className="mk-pulse" aria-hidden="true" />The next generation of email marketing</p>
             <h1 id="mk-hero-title">Email Marketing. <span className="mk-grad-text">Simplified. Smarter.</span> More Powerful.</h1>
-            <p className="mk-lead">Create, manage and send professional email campaigns from one platform. Send from your own verified domain today, with Gmail and managed sending options on the way.</p>
+            <p className="mk-lead">Create, manage and send professional email campaigns from one platform. Send from your own verified domain or your own Gmail account, with managed sending on the way.</p>
             <div className="mk-hero-actions">
               <a className="mk-btn mk-btn-primary mk-btn-lg" href={SIGNUP_HREF}>Get Started Free</a>
               <a className="mk-btn mk-btn-outline mk-btn-lg" href="#features">Explore Features</a>

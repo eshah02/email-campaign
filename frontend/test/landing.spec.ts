@@ -96,7 +96,7 @@ test('application deep links and OAuth returns still open the application', asyn
   await expect(page.locator('.auth-card')).toHaveCount(0);
 });
 
-test('plan names and prices match the billing catalog; unavailable plans are marked coming soon', async ({ page }) => {
+test('plan names and prices match the billing catalog; only Managed Sending is marked coming soon', async ({ page }) => {
   await fixture(page);
   await page.goto('/#pricing');
   const catalog = fs.readFileSync(path.join(__dirname, '../../backend/src/billing/catalog.ts'), 'utf8');
@@ -107,12 +107,13 @@ test('plan names and prices match the billing catalog; unavailable plans are mar
     await expect(card, plan.name).toHaveCount(1);
     await expect(card.locator('.mk-plan-price strong')).toHaveText('$' + plan.price);
   }
-  for (const name of ['Google Sending', 'Managed Sending']) {
+  await expect(page.locator('.mk-plan .mk-badge-soon')).toHaveCount(1);
+  for (const name of ['Managed Sending']) {
     const card = page.locator('.mk-plan', { has: page.getByRole('heading', { name, exact: true }) });
     await expect(card.locator('.mk-badge-soon')).toHaveText('Coming soon');
     await expect(card.getByRole('link')).toHaveCount(0); // no subscribe link for a plan that cannot be used yet
   }
-  for (const name of ['Domain Sending', 'Company Standard', 'Company Unlimited']) {
+  for (const name of ['Google Sending', 'Domain Sending', 'Company Standard', 'Company Unlimited']) {
     const card = page.locator('.mk-plan', { has: page.getByRole('heading', { name, exact: true }) });
     await expect(card.getByRole('link', { name: 'Get started' })).toHaveAttribute('href', '/auth/signup');
   }
