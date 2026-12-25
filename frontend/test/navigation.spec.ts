@@ -19,6 +19,7 @@ const MOVED=['Audience intelligence','Experiments','Optimization','Sending infra
 type Log={requests:string[];writes:string[];errors:string[]};
 async function fixture(page:Page,{theme='light',role='OWNER',workspaces=[{id:'qa',name:'QA workspace'}]}:{theme?:string;role?:string;workspaces?:{id:string;name:string}[]}={}){
  const log:Log={requests:[],writes:[],errors:[]};
+ await page.context().addCookies([{name:'saas_session',value:'qa-fixture',url:'http://127.0.0.1:3105'}]); // signed-in browser: / opens the application, not the public landing page
  page.on('pageerror',e=>log.errors.push(e.message));
  await page.addInitScript(t=>localStorage.setItem('campaignos-theme',t),theme);
  await page.route('**/*',async route=>{

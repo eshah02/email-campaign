@@ -10,7 +10,7 @@ test.beforeEach(async({page})=>{
     const response=await route.fetch({url:`http://127.0.0.1:4011${url.pathname}${url.search}`,headers:{...route.request().headers(),origin:'http://localhost:3000'}});
     await route.fulfill({response});
   });
-  await page.goto('/');
+  await page.goto('/auth/login');
 
   await page.getByLabel('Email address').fill('owner@example.test');
   await page.getByLabel('Password',{exact:true}).fill('TestPassword!123');

@@ -18,6 +18,7 @@ async function paddleStub(page:Page){
 async function fixture(page:Page,init:Partial<State>={}){
  const s:State={enabled:true,staff:false,companies:[],workspaces:[{id:'ws1',name:'My workspace',kind:'INDIVIDUAL'}],writes:[],errors:[],...init};
  page.on('pageerror',e=>s.errors.push(e.message));
+ await page.context().addCookies([{name:'saas_session',value:'qa-fixture',url:'http://127.0.0.1:3105'}]); // signed-in browser: / opens the application, not the public landing page
  let version=1,profile={legalName:'Acme Ltd',website:'https://acme.example',postalAddress:'1 Main Street',defaultReplyTo:'hello@acme.example'};
  await page.route('**/*',async route=>{
   const r=route.request(),url=new URL(r.url());if(url.origin!=='http://127.0.0.1:3105')throw Error('External request blocked');if(!url.pathname.startsWith('/api/'))return route.continue();
