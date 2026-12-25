@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFocusTrap } from '../hooks/use-focus-trap';
 import { api } from '../lib/api';
 import { AuthPortal } from './auth/auth-portal';
@@ -96,6 +96,11 @@ const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[
   { id: 'analytics', label: 'Analytics', icon: 'chart', tabs: [{ id: 'analytics', label: 'Overview' }, { id: 'deliverability', label: 'Deliverability center' }, { id: 'alerts', label: 'Health alerts' }] },
   { id: 'reputation', label: 'Sender reputation', icon: 'layers', tabs: [{ id: 'reputation', label: 'Reputation overview' }, { id: 'suppressions', label: 'Suppression list' }] },
 ];
+// The EmailGenZ logo opens the public website in a new tab, so the dashboard session stays open here.
+// /home always shows the website; / would show signed-in users this dashboard again.
+function SiteLogoLink({ children }: { children: ReactNode }) {
+  return <a className="brand-home-link" href="/home" target="_blank" rel="noopener noreferrer" aria-label={`${BRAND.name} website (opens in a new tab)`} title={`Open the ${BRAND.name} website in a new tab`}>{children}</a>;
+}
 const sectionFor = (page: string) => sections.find(section => section.tabs.some(tab => tab.id === page));
 // Every page id is deep-linkable; '#audience' is a friendly alias for its default tab.
 const routes = new Set([...sections.flatMap(section => section.tabs.map(tab => tab.id)), 'contributors', 'settings', 'company', 'billing']);
@@ -446,13 +451,13 @@ export default function CampaignDashboard() {
   if (!user) return <AuthPortal onAuthenticated={async account => { setUser(account); await refreshWorkspaces(); }}/>;
 
   if (!workspace && page === 'company') return <main className="company-standalone">
-    <div className="company-standalone-bar"><BrandLogo variant="horizontal" size="md"/><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
+    <div className="company-standalone-bar"><SiteLogoLink><BrandLogo variant="horizontal" size="md"/></SiteLogoLink><div className="company-actions"><button className="button button-secondary" onClick={() => changePage('overview')}>{companyCopy.backToWorkspace}</button><button className="button button-ghost" onClick={logout}>{companyCopy.signOut}</button></div></div>
     <LegalAcceptanceBanner legal={user.legal} onAccepted={legal => setUser(current => current && { ...current, legal })}/>
     <CompanyModule checkout={checkout} plan={companyPlan} onPlanUsed={clearCompanyPlan} onExit={() => changePage('overview')}/>
   </main>;
 
   if (!workspace) return <main className="auth-screen">
-    <div className="auth-brand"><BrandLogo variant="full" size="lg"/></div>
+    <div className="auth-brand"><SiteLogoLink><BrandLogo variant="full" size="lg"/></SiteLogoLink></div>
     <section className="auth-card">
       <a href="/account/security">Account security</a>
       <p className="eyebrow">ONE TEAM, ONE AUDIENCE</p><h1>Create a workspace</h1>
@@ -469,7 +474,7 @@ export default function CampaignDashboard() {
   return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
     {mobileNav && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside ref={sidebarRef} role={mobileNav ? 'dialog' : undefined} aria-modal={mobileNav || undefined} aria-label="Workspace navigation" className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
-      <div className="brand-row"><BrandLogo variant={collapsed ? 'icon' : 'horizontal'} size={collapsed ? 'sm' : 'md'}/><button className="icon-button mobile-close" aria-label="Close navigation" onClick={() => setMobileNav(false)}><Icon name="close" /></button></div>
+      <div className="brand-row"><SiteLogoLink><BrandLogo variant={collapsed ? 'icon' : 'horizontal'} size={collapsed ? 'sm' : 'md'}/></SiteLogoLink><button className="icon-button mobile-close" aria-label="Close navigation" onClick={() => setMobileNav(false)}><Icon name="close" /></button></div>
       <div className="sidebar-workspace">
         {!collapsed && <span className="side-label">WORKSPACE</span>}
         <select aria-label="Select workspace" value={active} onChange={event => {if(!unsavedCampaign||window.confirm("This editor has unsaved changes. Switch workspace and discard those changes?"))setActive(event.target.value);}}>

@@ -208,3 +208,32 @@ for(const theme of ['light','dark'] as const){
   expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
  });
 }
+
+test('sidebar logo opens the public website in a new tab and leaves the dashboard as it is',async({page,context})=>{
+ await page.setViewportSize({width:1280,height:900});const log=await fixture(page);await page.goto('/#campaigns');
+ await expect(page.locator('.app-shell')).toBeVisible();
+ const link=page.locator('.sidebar .brand-row a.brand-home-link');
+ await expect(link).toHaveAttribute('href','/home');await expect(link).toHaveAttribute('target','_blank');await expect(link).toHaveAttribute('rel',/noopener/);
+ await expect(link).toHaveAccessibleName('EmailGenZ website (opens in a new tab)');
+ expect(await link.evaluate(e=>getComputedStyle(e).cursor)).toBe('pointer');
+ // Logo artwork and size are unchanged by the link.
+ const art=link.locator('.brand-art:visible');await expect(art).toHaveCount(1);expect(Math.round((await art.boundingBox())!.height)).toBe(30);
+ const [site]=await Promise.all([context.waitForEvent('page'),link.click()]);
+ await site.waitForLoadState('domcontentloaded');expect(new URL(site.url()).pathname).toBe('/home');
+ await expect(site.getByRole('heading',{level:1})).toContainText('Email Marketing.');await expect(site.locator('.app-shell')).toHaveCount(0);
+ await site.close();
+ // The dashboard tab is untouched: same page, same route, no navigation.
+ await expect(page).toHaveURL(/#campaigns$/);await expect(page.locator('.app-shell')).toBeVisible();
+ // Collapsed sidebar: the icon logo is the same link.
+ await page.getByRole('button',{name:'Collapse sidebar'}).click();
+ await expect(link).toHaveAttribute('href','/home');await expect(link.locator('.brand-logo-icon')).toBeVisible();
+ await page.getByRole('button',{name:'Expand sidebar'}).click();
+ expect(log.writes).toEqual([]);expect(log.errors).toEqual([]);
+});
+
+test('mobile navigation drawer logo is the same new-tab website link',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await fixture(page);await page.goto('/#overview');
+ await page.getByRole('button',{name:'Open navigation'}).click();
+ const link=page.locator('.sidebar .brand-row a.brand-home-link');
+ await expect(link).toBeVisible();await expect(link).toHaveAttribute('href','/home');await expect(link).toHaveAttribute('target','_blank');
+});
