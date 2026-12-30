@@ -26,6 +26,7 @@ import { BillingPage } from './billing/billing-page';
 import { LegalAcceptanceBanner, type LegalState } from './legal/legal-banner';
 import { LegalLinks } from './legal/legal-layout';
 import { copy as companyCopy } from './company/copy';
+import { marketingHomeHref } from '../lib/site-hosts';
 
 type User = { id: string; email: string; displayName: string | null; legal?: LegalState };
 type Membership = { role: string; workspace: { id: string; name: string; slug: string; kind?: 'INDIVIDUAL' | 'COMPANY' } };
@@ -99,7 +100,7 @@ const sections: { id: string; label: string; icon: string; tabs: SectionTab[] }[
 // The EmailGenZ logo opens the public website in a new tab, so the dashboard session stays open here.
 // /home always shows the website; / would show signed-in users this dashboard again.
 function SiteLogoLink({ children }: { children: ReactNode }) {
-  return <a className="brand-home-link" href="/home" target="_blank" rel="noopener noreferrer" aria-label={`${BRAND.name} website (opens in a new tab)`} title={`Open the ${BRAND.name} website in a new tab`}>{children}</a>;
+  return <a className="brand-home-link" href={marketingHomeHref()} target="_blank" rel="noopener noreferrer" aria-label={`${BRAND.name} website (opens in a new tab)`} title={`Open the ${BRAND.name} website in a new tab`}>{children}</a>;
 }
 const sectionFor = (page: string) => sections.find(section => section.tabs.some(tab => tab.id === page));
 // Every page id is deep-linkable; '#audience' is a friendly alias for its default tab.
