@@ -6,8 +6,11 @@
 //     the owner (MANAGED_SENDING_ENABLED=false) and stays "Coming soon" until it is switched on; change `available`
 //     here at the same time.
 
-export const LOGIN_HREF = '/auth/login';
-export const SIGNUP_HREF = '/auth/signup';
+import { workspaceHref } from '../../lib/site-hosts';
+
+// Login and signup live on the workspace domain once the domain split is on (lib/site-hosts.ts); relative before.
+export const LOGIN_HREF = workspaceHref('/auth/login');
+export const SIGNUP_HREF = workspaceHref('/auth/signup');
 /** localStorage key of the public site's theme. Separate from the application's `campaignos-theme`. */
 export const SITE_THEME_KEY = 'emailgenz-site-theme';
 

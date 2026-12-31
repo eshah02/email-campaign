@@ -79,6 +79,8 @@ jobs:
         run: npx playwright test -c playwright.dispatch.config.ts
       - name: Company Campaign Sending screens (mocked API, no network)
         run: npx playwright test -c playwright.company.config.ts
+      - name: Marketing / workspace domain split (own build with test domains, mocked API, no network)
+        run: npx playwright test -c playwright.domains.config.ts
       - name: Upload Playwright results
         if: failure()
         uses: actions/upload-artifact@v4

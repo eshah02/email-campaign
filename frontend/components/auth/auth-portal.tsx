@@ -5,6 +5,7 @@ import { PasswordField } from './password-field';
 import { BrandLogo } from '../brand';
 import { LegalLinks } from '../legal/legal-layout';
 import { LEGAL_VERSION } from '../../lib/legal';
+import { DOMAIN_SPLIT, marketingHomeHref } from '../../lib/site-hosts';
 type Mode='login'|'signup'|'forgot'|'reset'|'verify';
 export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenticated?:(user:any)=>Promise<void>}){
   const [config,setConfig]=useState<{registrationMode:string;emailDeliveryAvailable:boolean}|null>(null);
@@ -25,7 +26,7 @@ export function AuthPortal({mode='login',onAuthenticated}:{mode?:Mode;onAuthenti
   async function resend(){setBusy(true);setError('');try{const result=await api<any>('/auth/resend-verification',{method:'POST',body:JSON.stringify({email})});setNotice(result.message);}catch(reason){setError(reason instanceof Error?reason.message:'Unable to resend.');}finally{setBusy(false);}}
   const registrationClosed=mode==='signup'&&config?.registrationMode==='closed';
   const registrationUnavailable=mode==='signup'&&(!config||registrationClosed||!config.emailDeliveryAvailable);
-  return <main className="auth-screen"><a className="auth-brand" href="/"><BrandLogo variant="full" size="lg"/></a><section className="auth-card auth-security-card" aria-labelledby="auth-title"><p className="eyebrow">YOUR ACCOUNT, PROTECTED</p><h1 id="auth-title">{title}</h1><p className="muted">{mode==='forgot'?'We will send a recovery link if your account is eligible.':mode==='reset'?'Recovery links expire after 30 minutes and work once.':mode==='verify'?'Confirm this request to verify your email. Opening the link alone makes no changes.':mode==='signup'?'Verify your email before signing in.':'Sign in to your EmailGenZ workspace.'}</p>
+  return <main className="auth-screen"><a className="auth-brand" href={DOMAIN_SPLIT?marketingHomeHref():'/'}><BrandLogo variant="full" size="lg"/></a><section className="auth-card auth-security-card" aria-labelledby="auth-title"><p className="eyebrow">YOUR ACCOUNT, PROTECTED</p><h1 id="auth-title">{title}</h1><p className="muted">{mode==='forgot'?'We will send a recovery link if your account is eligible.':mode==='reset'?'Recovery links expire after 30 minutes and work once.':mode==='verify'?'Confirm this request to verify your email. Opening the link alone makes no changes.':mode==='signup'?'Verify your email before signing in.':'Sign in to your EmailGenZ workspace.'}</p>
     {registrationUnavailable?<p className="auth-status" role="status">{!config?'Checking registration availability…':registrationClosed?'Public registration is currently unavailable.':'Account registration is unavailable while email delivery is offline. Please try again later.'}</p>:<form className="form-stack" onSubmit={submit}>
       {mode==='signup'&&<label>Your name<input value={name} onChange={e=>setName(e.target.value)} maxLength={100} autoComplete="name"/></label>}
       {['login','signup','forgot'].includes(mode)&&<label>Email address<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} maxLength={254} autoComplete="email"/></label>}
