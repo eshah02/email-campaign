@@ -5,6 +5,9 @@ import { extensionsEnabled, openMail, outboxConfigured, sealMail } from './secur
 import { countResendAccountUnit } from '../sending/resend-account-limits';
 export function appOrigin(){const u=new URL(process.env.APP_ORIGIN||'http://localhost:3000');if(u.username||u.password||u.pathname!=='/'||u.search||u.hash||!(u.protocol==='https:'||process.env.NODE_ENV!=='production'&&u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname)))throw Error('Valid APP_ORIGIN required');return u.origin;}
 type Message={to:string;subject:string;text:string;from?:string};
+/** Verification links work for 24 hours; password reset links for 30 minutes. */
+export const VERIFY_TTL_MS=24*3600000,RESET_TTL_MS=1800000;
+const ttl=(kind:string)=>kind==='RESET'?RESET_TTL_MS:VERIFY_TTL_MS;
 // Customer-facing brand for account emails. Display text only: sender address, idempotency keys,
 // token handling and URLs are unaffected.
 export const AUTH_EMAIL_BRAND='EmailGenZ';
@@ -82,16 +85,17 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
       // provider payload. Quarantine rather than risk a second accepted message.
       if(job.attempts>0)throw new MailFailure(false,true);
       if(job.kind==='VERIFY'&&user.emailVerifiedAt)return null;
-      const expiresAt=new Date(Math.min(job.createdAt.getTime()+23*3600000,Date.now()+(job.kind==='RESET'?1800000:23*3600000)));
+      const expiresAt=new Date(Math.min(job.createdAt.getTime()+VERIFY_TTL_MS,Date.now()+ttl(job.kind)));
       if(expiresAt<=new Date())return null;
       let message:Message;
       if(['VERIFY','RESET'].includes(job.kind)){
         const token=randomToken();
-        // One token and encrypted payload per logical job. Never invalidate an
-        // existing link merely because delivery is retried or requested again.
+        // One token and encrypted payload per logical job (a delivery retry reuses the envelope above and
+        // never mints a new token). A new email replaces the links from earlier ones of the same kind.
+        await tx.authToken.updateMany({where:{userId:user.id,purpose:job.kind,consumedAt:null},data:{consumedAt:new Date()}});
         await tx.authToken.create({data:{userId:user.id,purpose:job.kind,tokenHash:digest(token),authVersion:user.authVersion,expiresAt}});
         const url=`${appOrigin()}/auth/${job.kind==='RESET'?'reset-password':'verify-email'}#token=${token}`;
-        message={to:user.email,subject:job.kind==='RESET'?authEmailSubjects.RESET:authEmailSubjects.VERIFY,text:`${job.kind==='RESET'?`Reset your ${AUTH_EMAIL_BRAND} password within 30 minutes`:`Verify your ${AUTH_EMAIL_BRAND} email within 23 hours`}:\n${url}\n\nIf you did not request this, ignore this message. Never share this link.${FOOTER}`};
+        message={to:user.email,subject:job.kind==='RESET'?authEmailSubjects.RESET:authEmailSubjects.VERIFY,text:`${job.kind==='RESET'?`Reset your ${AUTH_EMAIL_BRAND} password within 30 minutes`:`Verify your ${AUTH_EMAIL_BRAND} email within 24 hours`}:\n${url}\n\nIf you did not request this, ignore this message. Never share this link.${FOOTER}`};
       }else message={to:user.email,subject:authEmailSubjects.SECURITY,text:`Your ${AUTH_EMAIL_BRAND} password, authenticator or account sessions were changed. If this was not you, recover your account or contact your service administrator. ${AUTH_EMAIL_BRAND} will never ask for your password by email.${FOOTER}`};
       message.from=process.env.AUTH_EMAIL_FROM||'capture@example.test';
       const payload:Payload={message,authVersion:user.authVersion};
@@ -109,7 +113,7 @@ export class TransactionalEmail implements OnModuleInit,OnModuleDestroy {
       const fence={id:job.id,attempts:job.attempts+1,state:'RUNNING'};
       const claimed=await this.db.authMail.updateMany({where:{id:job.id,attempts:job.attempts,OR:[{state:'PENDING'},{state:'RUNNING',leaseUntil:{lt:now}}]},data:{state:'RUNNING',attempts:{increment:1},leaseUntil:new Date(Date.now()+60000)}});
       if(!claimed.count)return;
-      if(Date.now()-job.createdAt.getTime()>(job.kind==='RESET'?1800000:23*3600000)){
+      if(Date.now()-job.createdAt.getTime()>ttl(job.kind)){
         await this.db.authMail.updateMany({where:fence,data:{state:job.attempts?'UNCERTAIN':'EXPIRED',leaseUntil:null}});return;
       }
       let submitted=false;

@@ -22,12 +22,12 @@ test('concurrent stale lease retries share one envelope/token and cannot overwri
   const other=new TransactionalEmail(db);other.fetcher=async(_url,options)=>{assert.equal(options.body,firstBody);assert.equal(options.headers['Idempotency-Key'],key);return Response.json({id:'one'});};await other.tick();release();await first;
   assert.equal(accepted,1);assert.equal(db.rows('authToken').length,1);assert.equal(db.rows('authMailEnvelope').length,1);assert.equal(db.rows('authMail')[0].attempts,2);assert.equal(db.rows('authMail')[0].state,'DONE');
 }));
-test('verification and security messages reuse persisted payloads; another resend preserves earlier links',()=>settings(async()=>{
+test('verification and security messages reuse persisted payloads (a retry mints no new link); another resend replaces the earlier link',()=>settings(async()=>{
   for(const kind of ['VERIFY','SECURITY']){
     const {db,mail,user}=await fixture(kind);if(kind==='VERIFY')db.rows('user')[0].emailVerifiedAt=null;
     const bodies=[];mail.fetcher=async(_url,options)=>{bodies.push(options.body);if(bodies.length===1)throw Error('network');return Response.json({id:'fixture'});};
     await mail.tick();due(db);await mail.tick();assert.equal(bodies[0],bodies[1]);
-    if(kind==='VERIFY'){const old=db.rows('authToken')[0];await mail.enqueue(db,user.id,'VERIFY');await mail.tick();assert.equal(db.rows('authToken').length,2);assert.equal(old.consumedAt,null);}
+    if(kind==='VERIFY'){const old=db.rows('authToken')[0];await mail.enqueue(db,user.id,'VERIFY');await mail.tick();assert.equal(db.rows('authToken').length,2);assert.ok(old.consumedAt);assert.equal(db.rows('authToken')[1].consumedAt,null);}
   }
 }));
 test('permanent errors stop, rate limits respect retry-after, ambiguity is terminal after three attempts',()=>settings(async()=>{

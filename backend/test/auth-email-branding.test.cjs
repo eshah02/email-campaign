@@ -31,23 +31,24 @@ test('registration verification email is branded and its link still verifies the
  await mail.enqueue(db,user.id,'VERIFY'); // the exact call signup() makes inside its transaction
  await mail.tick();assert.equal(sent.length,1);const [{key,body}]=sent;
  expectBranded(body,'Verify your EmailGenZ email');assert.deepEqual(body.to,['synthetic@example.test']);
- assert.match(body.text,/^Verify your EmailGenZ email within 23 hours:\nhttps:\/\/app\.example\.test\/auth\/verify-email#token=[\w-]{43}\n\nIf you did not request this, ignore this message\. Never share this link\.\n\n— EmailGenZ$/);
+ assert.match(body.text,/^Verify your EmailGenZ email within 24 hours:\nhttps:\/\/app\.example\.test\/auth\/verify-email#token=[\w-]{43}\n\nIf you did not request this, ignore this message\. Never share this link\.\n\n— EmailGenZ$/);
  const job=db.rows('authMail')[0];assert.equal(key,'campaignos-auth/'+job.id);assert.equal(job.state,'DONE');
  const raw=body.text.match(/#token=([\w-]{43})/)[1],token=db.rows('authToken')[0];
  assert.equal(c.digest(raw),token.tokenHash);assert.equal(token.purpose,'VERIFY');
- const ttl=token.expiresAt-job.createdAt;assert.ok(ttl<=23*3600000&&ttl>23*3600000-60000);
+ const ttl=token.expiresAt-job.createdAt;assert.ok(ttl<=24*3600000&&ttl>24*3600000-60000);
  await auth.consumeToken(req,{token:raw},'VERIFY');assert.ok(db.rows('user')[0].emailVerifiedAt instanceof Date);assert.ok(token.consumedAt instanceof Date);
 }));
 
-test('resend verification uses the same branding, keeps earlier links valid and is skipped once verified',()=>settings(async()=>{
+test('resend verification uses the same branding, replaces the earlier link and is skipped once verified',()=>settings(async()=>{
  const {db,user,mail,auth,sent}=await setup({verified:false});
  await mail.enqueue(db,user.id,'VERIFY');await mail.tick();
  await auth.requestEmail(req,'synthetic@example.test','VERIFY');await mail.tick();
  assert.equal(sent.length,2);for(const s of sent)expectBranded(s.body,'Verify your EmailGenZ email');
  assert.notEqual(sent[0].key,sent[1].key);const [first,second]=db.rows('authToken');assert.equal(db.rows('authToken').length,2);
- assert.equal(first.consumedAt,null);assert.notEqual(first.tokenHash,second.tokenHash);
- const firstRaw=sent[0].body.text.match(/#token=([\w-]{43})/)[1];await auth.consumeToken(req,{token:firstRaw},'VERIFY');
- await auth.requestEmail(req,'synthetic@example.test','VERIFY');assert.equal(db.rows('authMail').length,2); // verified: nothing new queued
+ assert.ok(first.consumedAt,'the newer email replaces the earlier link');assert.equal(second.consumedAt,null);assert.notEqual(first.tokenHash,second.tokenHash);
+ const secondRaw=sent[1].body.text.match(/#token=([\w-]{43})/)[1];assert.equal((await auth.consumeToken(req,{token:secondRaw},'VERIFY')).status,'VERIFIED');
+ for(const row of db.rows('authRateBucket'))row.expiresAt=new Date(0); // past the one-minute resend cooldown
+ assert.equal((await auth.requestEmail(req,'synthetic@example.test','VERIFY')).status,'ALREADY_VERIFIED');assert.equal(db.rows('authMail').length,2); // verified: nothing new queued
 }));
 
 test('password reset email is branded; link, 30-minute expiry and reset behaviour unchanged',()=>settings(async()=>{
