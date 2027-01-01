@@ -1,5 +1,5 @@
 import { LEGAL_VERSION, legalState, requireLegalAcceptance } from '../legal/legal';
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { Prisma, User } from '@prisma/client';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
@@ -14,6 +14,10 @@ import { cookieValue,Session,setAuthenticated } from './request-security';
 import { extensionsEnabled } from './security-settings';
 type Tx=Prisma.TransactionClient;
 const neutral={message:'If the account is eligible and email delivery is available, a link will be sent. Check your inbox and spam folder.'};
+// Account emails (verification, password reset) may be requested once per address per minute.
+export const EMAIL_COOLDOWN_MS=60000;
+/** An error the sign-in screens can react to: `code` is machine-readable, `message` is shown to the user. */
+function fail(message:string,status:number,code:string):never{throw new HttpException({message,code},status);}
 const publicUser=(u:User)=>({id:u.id,email:u.email,displayName:u.displayName,emailVerified:!!u.emailVerifiedAt,legacyAccount:u.legacyAccount,mfaEnabled:!!u.mfaEnabledAt,legal:legalState(u)});
 @Injectable()
 export class AuthService {
@@ -28,12 +32,17 @@ export class AuthService {
   registrationMode(){const mode=process.env.AUTH_REGISTRATION_MODE||'closed';return mode==='allowlist'?'allowlist':mode==='open'&&(process.env.NODE_ENV!=='production'||process.env.AUTH_SECURITY_REVIEW_APPROVED==='true')?'open':'closed';}
   async lock(tx:Tx,id:string){await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'auth:'+id}))`;}
   async event(kind:string,userId?:string,subjectHash?:string){await this.db.authSecurityEvent.create({data:{kind,userId,subjectHash}});}
-  async limit(key:string,max:number,windowMs:number,progressive=false){
+  async limit(key:string,max:number,windowMs:number,progressive=false,cooldown?:{message:string;code:string}){
     const id=digest('auth-limit:'+key);
     const rows=await this.db.$queryRaw<{count:number}[]>`INSERT INTO "AuthRateBucket" ("id","count","expiresAt") VALUES (${id},1,${new Date(Date.now()+windowMs)}) ON CONFLICT ("id") DO UPDATE SET "count"=CASE WHEN "AuthRateBucket"."expiresAt" < NOW() THEN 1 ELSE "AuthRateBucket"."count"+1 END,"expiresAt"=CASE WHEN "AuthRateBucket"."expiresAt" < NOW() THEN EXCLUDED."expiresAt" ELSE "AuthRateBucket"."expiresAt" END RETURNING "count"`;
-    if(rows[0].count>max){await this.event('AUTH_THROTTLED',undefined,id);deny('Too many attempts. Try again later.',429);}
+    if(rows[0].count>max){
+      if(cooldown)fail(cooldown.message,429,cooldown.code);
+      await this.event('AUTH_THROTTLED',undefined,id);deny('Too many attempts. Try again later.',429);
+    }
     if(progressive&&rows[0].count>3)await new Promise(resolve=>setTimeout(resolve,Math.min(1500,100*2**(rows[0].count-4))));
   }
+  /** One account email per address per minute. The first request (or signup) starts the minute. */
+  async emailCooldown(kind:'VERIFY'|'RESET',address:string){await this.limit(`email-cooldown:${kind}:${address}`,1,EMAIL_COOLDOWN_MS,false,{message:'Please wait a minute before requesting another email.',code:'EMAIL_COOLDOWN'});}
   async limits(req:Request,operation:string,address?:string){await this.limit(`${operation}:network:${req.ip||req.socket?.remoteAddress||'unknown'}`,process.env.NODE_ENV==='production'?60:600,60000);if(address)await this.limit(`${operation}:subject:${address}`,operation==='login'?10:5,900000,operation==='login');}
   async authenticate(req:Request){
     const token=cookieValue(req,'saas_session');if(!token)return;
@@ -64,16 +73,22 @@ export class AuthService {
     const allowed=this.registrationMode()==='open'||(process.env.AUTH_REGISTRATION_EMAILS||'').split(',').map(v=>v.trim().toLowerCase()).includes(address);
     const hashed=await hashPassword(secret);
     if(!allowed)return neutral;
-    await this.db.$transaction(async tx=>{
+    const created=await this.db.$transaction(async tx=>{
       await this.lock(tx,address);
-      if(await tx.user.findUnique({where:{email:address}}))return;
+      // Never a second record and never a silent no-op: the earlier behaviour returned the same "link sent" answer,
+      // so people who signed up again with a new password later could not sign in with it.
+      if(await tx.user.findUnique({where:{email:address}}))return false;
       const accepted=new Date();
       const user=await tx.user.create({data:{email:address,displayName:b.name?.trim()||null,passwordHash:hashed,legacyAccount:false,legalVersion:LEGAL_VERSION,legalAcceptedAt:accepted}});
       await tx.legalAcceptance.create({data:{userId:user.id,version:LEGAL_VERSION,context:'REGISTRATION',acceptedAt:accepted}});
       await this.mail.enqueue(tx,user.id,'VERIFY');
       await tx.authSecurityEvent.create({data:{userId:user.id,kind:'REGISTRATION_CREATED'}});
+      return true;
     });
-    return neutral;
+    if(!created)fail("An account with this email already exists. Please sign in or reset your password if you've forgotten it.",409,'ACCOUNT_EXISTS');
+    // The signup email counts as the first send, so an immediate "resend" does not duplicate it.
+    await this.emailCooldown('VERIFY',address).catch(()=>{});
+    return{status:'CREATED',message:`Account created. We sent a verification link to ${address}. Open it within 24 hours, then sign in.`};
   }
   async secondFactor(tx:Tx,u:User,code:unknown){
     if(!u.mfaEnabledAt)return;
@@ -96,7 +111,7 @@ export class AuthService {
       const result=await this.db.$transaction(async tx=>{
         await this.lock(tx,user!.id);const current=await tx.user.findUniqueOrThrow({where:{id:user!.id}});
         if(current.authVersion!==user!.authVersion||current.passwordHash!==user!.passwordHash)deny();
-        if(!current.legacyAccount&&!current.emailVerifiedAt)deny('Verify your email before signing in',403);
+        if(!current.legacyAccount&&!current.emailVerifiedAt)fail('Verify your email before signing in. Check your inbox or resend the verification email.',403,'EMAIL_NOT_VERIFIED');
         await this.secondFactor(tx,current,b?.code);
         const token=await this.issue(tx,current,req);
         await tx.authSecurityEvent.create({data:{userId:current.id,kind:'LOGIN_SUCCEEDED'}});
@@ -116,19 +131,32 @@ export class AuthService {
   });}
   async requestEmail(req:Request,raw:unknown,kind:'VERIFY'|'RESET'){
     const address=email(raw);await this.limits(req,kind.toLowerCase(),address);
+    await this.emailCooldown(kind,address);
     const user=await this.db.user.findUnique({where:{email:address}});
-    if(user&&(kind==='RESET'||!user.emailVerifiedAt))await this.mail.enqueue(this.db,user.id,kind);
-    return neutral;
+    if(kind==='VERIFY'&&user?.emailVerifiedAt)return{status:'ALREADY_VERIFIED',message:'This email is already verified. You can sign in.'};
+    if(user)await this.mail.enqueue(this.db,user.id,kind);
+    // Same answer whether or not an account exists (no account discovery through these forms).
+    return kind==='VERIFY'
+      ?{status:'SENT',message:'If this email has an account waiting for verification, a new verification link is on its way. It can take a minute to arrive; check your spam folder too.'}
+      :neutral;
   }
   async consumeToken(req:Request,b:any,purpose:'RESET'|'VERIFY'){
     await this.limits(req,'confirm');
-    if(typeof b?.token!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(b.token))deny('This link is invalid or expired',400);
+    const invalid=()=>fail(purpose==='VERIFY'?'This verification link is invalid. Request a new verification email.':'This link is invalid or expired',400,'LINK_INVALID');
+    if(typeof b?.token!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(b.token))invalid();
     const token=await this.db.authToken.findUnique({where:{tokenHash:digest(b.token)}});
-    if(!token||token.purpose!==purpose)deny('This link is invalid or expired',400);
+    if(!token||token.purpose!==purpose)invalid();
     const hashed=purpose==='RESET'?await hashPassword(password(b.password)):null;
-    await this.db.$transaction(async tx=>{
+    const outcome=await this.db.$transaction(async tx=>{
       await this.lock(tx,token!.userId);
       const user=await tx.user.findUniqueOrThrow({where:{id:token!.userId}});
+      // A verification link opened again after it worked (or after the address was verified another way) is not an error.
+      if(purpose==='VERIFY'&&user.emailVerifiedAt)return 'ALREADY_VERIFIED';
+      const current=await tx.authToken.findUniqueOrThrow({where:{id:token!.id}});
+      if(purpose==='VERIFY'){
+        if(current.consumedAt)fail('This verification link was replaced by a newer one. Use the link in the most recent email, or request a new one.',410,'LINK_REPLACED');
+        if(current.expiresAt<=new Date()||current.authVersion!==user.authVersion)fail('This verification link has expired. Request a new verification email.',410,'LINK_EXPIRED');
+      }
       if(token!.authVersion!==user.authVersion)deny('This link is invalid or expired',400);
       const used=await tx.authToken.updateMany({where:{id:token!.id,consumedAt:null,expiresAt:{gt:new Date()}},data:{consumedAt:new Date()}});
       if(!used.count)deny('This link is invalid or expired',400);
@@ -137,14 +165,19 @@ export class AuthService {
         await this.secondFactor(tx,user,b.code);
         await this.assertNewPassword(tx,user,b.password);
         await this.rememberPassword(tx,user);
-        await tx.user.update({where:{id:user.id},data:{passwordHash:hashed!,authVersion:{increment:1}}});
+        // Completing a reset proves control of the mailbox, so an unverified address becomes verified.
+        await tx.user.update({where:{id:user.id},data:{passwordHash:hashed!,authVersion:{increment:1},...(user.emailVerifiedAt?{}:{emailVerifiedAt:new Date()})}});
         await tx.authSession.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:new Date()}});
         await tx.authToken.updateMany({where:{userId:user.id,consumedAt:null},data:{consumedAt:new Date()}});
         await this.mail.enqueue(tx,user.id,'SECURITY');
       }else await tx.user.update({where:{id:user.id},data:{emailVerifiedAt:new Date()}});
       await tx.authSecurityEvent.create({data:{userId:user.id,kind:purpose==='RESET'?'PASSWORD_RESET':'EMAIL_VERIFIED'}});
+      return purpose==='RESET'?'PASSWORD_RESET':'VERIFIED';
     });
-    return{message:purpose==='RESET'?'Password updated. Sign in again on each device.':'Email verified. You can now sign in.'};
+    if(outcome==='ALREADY_VERIFIED')return{status:outcome,message:'Your email is already verified.'};
+    return outcome==='PASSWORD_RESET'
+      ?{status:outcome,message:'Password updated. Sign in with your new password. Other devices have been signed out.'}
+      :{status:outcome,message:'Email verified successfully. You can now sign in.'};
   }
   async sessions(actor:Session){return{sessions:(await this.db.authSession.findMany({where:{userId:actor.sub,revokedAt:null,expiresAt:{gt:new Date()}},select:{id:true,createdAt:true,lastSeenAt:true,expiresAt:true,userAgent:true},orderBy:{createdAt:'desc'},take:100})).map(row=>({...row,current:row.id===actor.sid}))};}
   async assertNewPassword(tx:Tx,user:User,value:string){

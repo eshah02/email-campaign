@@ -34,3 +34,9 @@
 .auth-session-list small { display: block; margin-top: 8px; line-height: 1.6; }
 @media(max-width: 820px) { .account-security-grid { grid-template-columns: 1fr; }.auth-session-list li { align-items: flex-start; flex-direction: column; }.account-security .panel { padding: 18px; } }
 @media(max-width: 420px) { .auth-recovery-codes ul { grid-template-columns: 1fr; } }
+/* Follow-up actions after an auth answer: sign in / reset for an existing account, resend with a visible cooldown. */
+.auth-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.auth-actions .button { flex: 1 1 140px; justify-content: center; text-decoration: none; }
+.auth-resend { display: grid; gap: 8px; justify-items: start; margin-top: 14px; }
+.auth-resend label { width: 100%; }
+.auth-cooldown { font-size: 12px; }
