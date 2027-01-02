@@ -51,6 +51,7 @@ test('marketing domain: always the website; app pages move to the workspace', as
     ['/?google_result=connected', W + '/?google_result=connected'], ['/home', M + '/'],
   ]) expect(await raw(page, HOSTS.marketing, path), path).toMatchObject({ status: 307, location });
   expect((await raw(page, HOSTS.marketing, '/legal/terms')).status).toBe(200);
+  expect((await raw(page, HOSTS.marketing, '/privacy')).status).toBe(200);
   expect((await raw(page, HOSTS.marketing, '/#pricing')).status).toBe(200);
 });
 
@@ -66,6 +67,7 @@ test('workspace domain: always the application, not indexed, logo opens the webs
   expect(errors).toEqual([]);
   expect(await raw(page, HOSTS.workspace, '/home')).toMatchObject({ status: 307, location: M + '/' });
   expect((await raw(page, HOSTS.workspace, '/legal/privacy')).status).toBe(200);
+  expect((await raw(page, HOSTS.workspace, '/privacy')).status).toBe(200);
 
   await page.unrouteAll(); errors = await fixture(page, { signedIn: true });
   await page.context().addCookies([{ name: 'saas_session', value: 'signed-in-fixture', url: W }]);
@@ -79,7 +81,7 @@ test('workspace domain: always the application, not indexed, logo opens the webs
 test('legacy host: pages redirect, API and static files stay', async ({ page }) => {
   for (const [path, location, cookie] of [
     ['/', M + '/'], ['/', W + '/', 'saas_session=x'], ['/?google_result=connected', W + '/?google_result=connected'],
-    ['/home', M + '/'], ['/legal/privacy', M + '/legal/privacy'],
+    ['/home', M + '/'], ['/legal/privacy', M + '/legal/privacy'], ['/privacy', M + '/privacy'],
     ['/auth/login', W + '/auth/login'], ['/auth/verify-email', W + '/auth/verify-email'],
     ['/billing/pay?_ptxn=txn_qa', W + '/billing/pay?_ptxn=txn_qa'],
   ] as [string, string, string?][]) expect(await raw(page, HOSTS.legacy, path, cookie), path).toMatchObject({ status: 307, location });

@@ -33,6 +33,26 @@ for (const { slug, title } of LEGAL_PAGES) {
   });
 }
 
+test('/privacy is public and documents Google user data handling', async ({ page }) => {
+  const seen: any[] = [];
+  await mockApi(page, {}, seen);
+  const response = await page.goto('/privacy');
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
+  const body = page.locator('.legal-article');
+  for (const text of ['https://www.googleapis.com/auth/gmail.send', 'Limited Use requirements', 'Google API Services User Data Policy',
+    'We do not offer “Sign in with Google”', 'Resend', 'Data retention and account deletion', 'Third-party service providers'])
+    await expect(body).toContainText(text);
+  await expect(body.getByRole('link', { name: 'Google API Services User Data Policy' })).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy');
+  await expect(body.getByRole('link', { name: 'support@rootsmultimedia.com' }).first()).toHaveAttribute('href', 'mailto:support@rootsmultimedia.com');
+  await expect(page.locator('body')).not.toContainText(/undefined|null|lorem/i);
+  expect(seen, 'the privacy policy needs no sign-in and no API').toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  // /legal/privacy shows the same policy.
+  await page.goto('/legal/privacy');
+  await expect(page.locator('.legal-article')).toContainText('Limited Use requirements');
+});
+
 test('/legal redirects to the Terms of Service', async ({ page }) => {
   await mockApi(page, {});
   await page.goto('/legal');

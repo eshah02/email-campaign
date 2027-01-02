@@ -123,7 +123,7 @@ test('footer uses the existing legal pages and FAQ answers open', async ({ page 
   await fixture(page);
   await page.goto('/');
   const legal = page.getByRole('navigation', { name: 'Legal' });
-  await expect(legal.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/legal/privacy');
+  await expect(legal.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
   await expect(legal.getByRole('link', { name: 'Terms & Conditions' })).toHaveAttribute('href', '/legal/terms');
   const item = page.locator('.mk-faq-item').filter({ hasText: 'Can I use my own sending domain?' });
   await item.locator('summary').click();

@@ -15,7 +15,7 @@ export const LEGAL_FACTS: {
   refundWindowDays: number | null;  // refund window for first purchases, if the owner offers one
 } = {
   operatorName: null,
-  contactEmail: null,
+  contactEmail: 'support@rootsmultimedia.com',
   postalAddress: null,
   governingLaw: null,
   refundWindowDays: null,

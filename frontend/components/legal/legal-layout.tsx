@@ -22,7 +22,7 @@ export function ContactLine() {
     : <span className="legal-pending">the contact address, which has not been published yet</span>;
 }
 
-export function LegalPage({ slug, title, summary, children }: { slug: LegalSlug; title: string; summary: string; children: ReactNode }) {
+export function LegalPage({ slug, title, summary, updated, children }: { slug: LegalSlug; title: string; summary: string; updated?: string; children: ReactNode }) {
   return <div className="legal-screen">
     <header className="legal-header">
       <a href="/" className="legal-home" aria-label={`${BRAND.name} home`}><BrandLogo variant="horizontal" size="md" /></a>
@@ -34,7 +34,7 @@ export function LegalPage({ slug, title, summary, children }: { slug: LegalSlug;
       <article className="legal-article" aria-labelledby="legal-title">
         <p className="eyebrow">LEGAL</p>
         <h1 id="legal-title">{title}</h1>
-        <p className="legal-meta">Effective {legalDate} · Version {LEGAL_VERSION}</p>
+        <p className="legal-meta">Effective {legalDate} · Version {LEGAL_VERSION}{updated ? <> · Last updated {updated}</> : null}</p>
         <p className="legal-summary">{summary}</p>
         {children}
       </article>
