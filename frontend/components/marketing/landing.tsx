@@ -249,7 +249,7 @@ export function Landing() {
         </nav>
         <nav aria-label="Legal">
           <h3>Legal</h3>
-          <a href="/legal/privacy">Privacy Policy</a>
+          <a href="/privacy">Privacy Policy</a>
           <a href="/legal/terms">Terms &amp; Conditions</a>
           <a href="/legal/refunds">Refunds &amp; Cancellation</a>
           <a href="/legal/acceptable-use">Acceptable Use</a>

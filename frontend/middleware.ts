@@ -17,7 +17,7 @@ export function middleware(request: NextRequest) {
   if (site === 'single') return NextResponse.next();
   const path = request.nextUrl.pathname, params = request.nextUrl.searchParams;
   const appParams = APP_PARAMS.some(key => params.has(key));
-  const legal = path === '/legal' || path.startsWith('/legal/');
+  const legal = path === '/legal' || path.startsWith('/legal/') || path === '/privacy'; // public on the website
 
   if (site === 'marketing') {
     if (path === '/') return appParams ? to(WORKSPACE_ORIGIN, request) : NextResponse.next();
