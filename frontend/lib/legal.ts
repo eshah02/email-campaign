@@ -14,7 +14,7 @@ export const LEGAL_FACTS: {
   governingLaw: string | null;      // e.g. "the laws of England and Wales"
   refundWindowDays: number | null;  // refund window for first purchases, if the owner offers one
 } = {
-  operatorName: null,
+  operatorName: 'Roots Multimedia (SMC-Private) Limited',
   contactEmail: 'support@rootsmultimedia.com',
   postalAddress: null,
   governingLaw: null,

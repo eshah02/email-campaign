@@ -41,7 +41,8 @@ test('/privacy is public and documents Google user data handling', async ({ page
   await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
   const body = page.locator('.legal-article');
   for (const text of ['https://www.googleapis.com/auth/gmail.send', 'Limited Use requirements', 'Google API Services User Data Policy',
-    'We do not offer “Sign in with Google”', 'Resend', 'Data retention and account deletion', 'Third-party service providers'])
+    'We do not offer “Sign in with Google”', 'Resend', 'Data retention and account deletion', 'Third-party service providers',
+    'Roots Multimedia (SMC-Private) Limited', 'does not currently offer self-service account deletion', 'To have a key removed, email'])
     await expect(body).toContainText(text);
   await expect(body.getByRole('link', { name: 'Google API Services User Data Policy' })).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy');
   await expect(body.getByRole('link', { name: 'support@rootsmultimedia.com' }).first()).toHaveAttribute('href', 'mailto:support@rootsmultimedia.com');

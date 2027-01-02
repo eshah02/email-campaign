@@ -116,12 +116,12 @@ export function PrivacyPolicyContent() {
       <li>Account and workspace data is kept while your account is active.</li>
       <li>Email verification links expire after 24 hours and password reset links after 30 minutes; each can be used once.</li>
       <li>Google access tokens are kept only while the Google connection is active; disconnecting deletes them (section 3).</li>
-      <li>A Resend API key is kept, encrypted, while it is configured in your workspace. You can replace it at any time, and we delete it when the workspace is deleted or on request.</li>
+      <li>A Resend API key is kept, encrypted, while it is configured in your workspace. You can replace it in your sending settings at any time. To have a key removed, email <ContactLine /> from the email address on your account; we also delete it when the workspace is deleted.</li>
       <li>Unsubscribe and suppression records are kept while the workspace exists, so that people who opted out are not emailed again.</li>
       <li>Billing records are kept as long as tax and accounting law requires.</li>
       <li>Security events are kept to protect accounts and investigate incidents.</li>
     </ul>
-    <p>You can ask us to delete your account at any time by writing to <ContactLine /> from the email address on your account. We will delete your account, the workspaces you own and their data, including any stored Google tokens and Google user data, except records we must keep by law, such as billing records. We will confirm when deletion is complete.</p>
+    <p><strong>Deleting your account.</strong> {name} does not currently offer self-service account deletion. To delete your account, email <ContactLine /> from the email address on your account. We may ask you to confirm the request so that no one else can delete your account. We will then delete your account, the workspaces you own and their data, including any stored Google tokens, Google user data and Resend API keys, except records we must keep by law, such as billing records. We will confirm by email when deletion is complete.</p>
 
     <h2>10. Security</h2>
     <ul>
@@ -133,7 +133,7 @@ export function PrivacyPolicyContent() {
       <li>Repeated attempts are rate limited, workspace access is role-based, and important changes are recorded in an audit history.</li>
       <li>Access to production systems is restricted.</li>
     </ul>
-    <p>No system is perfectly secure, but we work to protect your information and will notify you of a breach where the law requires.</p>
+    <p>No system is perfectly secure. If a security breach affects your personal data, we will notify you and the relevant authorities where the law requires.</p>
 
     <h2>11. Cookies</h2>
     <p>We use only the cookies and browser storage needed to run the service, such as your sign-in session and a short-lived cookie that protects the Google connection step. We do not use advertising cookies. See the <a href="/legal/cookies">Cookie Policy</a>.</p>
